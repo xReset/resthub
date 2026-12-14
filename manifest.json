@@ -1,8 +1,8 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-14.1",
-    "revision":  "262f5d557152db4beaa20c2e2067118e5883d6cd",
+    "release":  "2026-12-14.0238",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
                                   "sha256":  "b614101c6e11e9cc3bef7a62865c445e4c5706b2eb3c53f2bb92f0e2b4983fc2",
@@ -205,7 +205,7 @@
                                                  "localName":  "abd_item_esp.lua"
                                              },
                   "games/link_start_hub.lua":  {
-                                                   "sha256":  "49b912dba46c7206a220c9f356c29073c4bd6e2f008a394cd41a4663b3fd1a5a",
+                                                   "sha256":  "3c19ccfc4eb65af9a15c85d5bbf8ad5b3d8b3cc3bcf323d17dbcd2c7185dde71",
                                                    "localName":  "link_start_hub.lua"
                                                },
                   "games/clover_hub.lua":  {

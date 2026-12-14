@@ -1,4 +1,4 @@
--- Link Start Hub v2026-12-13.16 (2026-12-13)
+-- Link Start Hub v2026-12-14.1 (2026-12-14)
 -- Rungs 1/2: replicated state and owned overlays. Automation calls native client
 -- functions (rung 6 indirectly); all automation boots OFF each session.
 -- Capture 126607615038559 / 2026-12-07T09:43:13Z, collection PASS:
@@ -7,7 +7,7 @@
 -- Server sees native block/sprint/gather/fishing/prompt actions, not new protocols.
 -- No movement tolerance is established: no speed/CFrame writes or remote travel.
 -- Re-inject safe: owned cleanup; End = unload, F8 = panic.
-local BUILD_VERSION = "2026-12-13.16"
+local BUILD_VERSION = "2026-12-14.1"
 if game.GameId ~= 10773025436 or game.PlaceId ~= 126607615038559 then return end
 local G, GKEY = getgenv(), "__LINK_START_HUB"
 local HOST = G.__R3ST_HOST
@@ -652,6 +652,39 @@ local function onHitResult(a)
         .. string.format(" nativeBlock=%s", tostring(nativeBlocking())), tostring(hit.mode or "unpressed"), math.floor(bestErr * 1000),
         hit.pressAt and string.format(" press=%+dms", math.floor((now - hit.pressAt) * 1000)) or "", math.floor(c.o * 1000)))
 end
+-- Admin `phantom` (Cmdr 0453) swings an invisible copy of a character at a player; two answered
+-- swings post to #possible-exploits. Only answer attackers a human could see: a live player
+-- character or a CombatBot in Workspace, not Invisible/HiddenUntil (StatSkills 1349:997,1008),
+-- with a visible body part. Anything else is logged (Q line) and ignored.
+local untrustedSeen = setmetatable({}, {__mode = "k"})
+local function trustedAttacker(model)
+    if typeof(model) ~= "Instance" or not model:IsA("Model") or not model:IsDescendantOf(workspace) then return false, "detached" end
+    local plr = Players:GetPlayerFromCharacter(model)
+    if plr then
+        if plr.Character ~= model then return false, "stale-character" end
+        if plr:GetAttribute("Invisible") == true or model:GetAttribute("Invisible") == true then return false, "invisible" end
+    elseif not CS:HasTag(model, "CombatBot") then
+        return false, "not-player-or-bot"
+    end
+    local hidden = model:GetAttribute("HiddenUntil")
+    if type(hidden) == "number" and hidden > workspace:GetServerTimeNow() then return false, "hidden" end
+    for _, name in ipairs({"Head", "Torso", "UpperTorso", "LowerTorso"}) do
+        local part = model:FindFirstChild(name)
+        if part and part:IsA("BasePart") and part.Transparency < 0.9 and part.LocalTransparencyModifier < 0.9 then
+            return true
+        end
+    end
+    return false, "no-visible-body"
+end
+local function untrusted(model, label, why)
+    local now = os.clock()
+    if (untrustedSeen[model] or 0) > now then return end
+    untrustedSeen[model] = now + 2
+    local _, _, root = character()
+    local pp = typeof(model) == "Instance" and model:IsA("Model") and model.PrimaryPart
+    local d = root and pp and (pp.Position - root.Position).Magnitude or -1
+    Log.info(string.format("Q ignored %s from %s (%s) d=%.1f", tostring(label), typeof(model) == "Instance" and model:GetFullName() or tostring(model), why, d))
+end
 local function telegraph(kind, a, b, c, d, e)
     if kind == "Hit" and type(a) == "table" and a.target == LP.Character then
         if CFG.AutoParry or CFG.AutoDodge then onHitResult(a) end
@@ -708,6 +741,8 @@ local function telegraph(kind, a, b, c, d, e)
     if kind == "Action" then
         local attacker, actionKind, moveId, weaponType, timedAs = a, b, c, d, e
         if typeof(attacker) ~= "Instance" or not attacker:IsA("Model") or attacker == LP.Character then return end
+        local okA, whyA = trustedAttacker(attacker)
+        if not okA then untrusted(attacker, "Action:" .. tostring(actionKind) .. ":" .. tostring(moveId), whyA); return end
         local plr = Players:GetPlayerFromCharacter(attacker)
         local weaponId = plr and plr:GetAttribute("WeaponId")
         local move
@@ -745,6 +780,8 @@ local function telegraph(kind, a, b, c, d, e)
         local model = a:IsA("Model") and a or a:FindFirstAncestorOfClass("Model")
         local skill = type(b) == "string" and SkillData[b] or nil
         if not model or model == LP.Character or type(skill) ~= "table" then return end
+        local okS, whyS = trustedAttacker(model)
+        if not okS then untrusted(model, kind .. ":" .. tostring(b), whyS); return end
         local follow = type(skill.followUp) == "table" and skill.followUp or nil
         local stage, windup, label = nil, nil, "Skill:" .. b
         if kind == "SkillMotion" then
