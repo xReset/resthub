@@ -190,7 +190,7 @@ assert(cacheWrites==0 and not hubRan)
 assert(ok,err)
 assert(hubRan and cache["r3st_runtime.lua"] and fetched["{module['path']}"])
 for _,m in ipairs(manifest.modules) do
-    if m.id~="{module['id']}" then assert(not fetched[m.path]) end
+    if m.path~="{module['path']}" then assert(not fetched[m.path]) end
 end
 ''')
 
