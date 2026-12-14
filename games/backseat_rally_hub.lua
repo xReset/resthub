@@ -1,4 +1,12 @@
--- Backseat Rally Hub v2026-10-28.1
+-- Backseat Rally Hub v2026-11-02.1
+-- 2026-11-02.1: release expired race-card visual recovery with owned restore.
+-- Camera persistence: local inputs survive physics handoff; apply before stock render.
+-- Proof: 0020:200-202,356-383; 0029:438-442,992. No camera/controller hooks.
+-- Fresh 2026-11-01 capture: camera 34885/config 34997 are byte-identical.
+-- Expired race card recovery: rung 2, client-created Root.Visible only.
+-- Proof: live 2026-10-31 CoDriverInviteController build/hide/Heartbeat;
+-- dump 0073:773-805. Empty timer + 10s grace; no invite state/input changes.
+-- No server traffic, hooks or console output; OFF/panic/unload releases visibility.
 -- Downforce multiplier scales private Tune.Gravity (not aerodynamic downforce).
 -- Proof: dump 0027:495,771,841,1547; stock forces/springs/landing use this value.
 -- 1x is stock; higher values shorten jumps and also change ground handling.
@@ -14,7 +22,7 @@
 -- 1437-1491; 0045:1564-1716. Stages anticheat config: 0175:153-173.
 -- Shared cached CarTune tables are never modified. RPM/audio bands unchanged.
 -- Re-inject safe: self-teardown; K unload, Delete panic. Saved state resumes.
-local BUILD_VERSION = "2026-10-28.1"
+local BUILD_VERSION = "2026-11-02.1"
 local EXPECTED_GAME = 10769543742
 local EXPECTED_PLACE = 94278659624110
 local GKEY = "__BACKSEAT_RALLY_HUB"
@@ -32,6 +40,8 @@ local Players = game:GetService("Players")
 local Http = game:GetService("HttpService")
 local SoundService = game:GetService("SoundService")
 local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local CAMERA_BIND = "R3stBackseatCameraInputs"
 local LP = Players.LocalPlayer
 
 -- CORE BEGIN
@@ -117,11 +127,31 @@ function Core.release(session)
 		session.chassis.Tune = session.base
 	end
 end
+function Core.releaseInvite(state)
+	if state.hidden and state.root and state.root.Parent and state.root.Visible == false then
+		state.root.Visible = true
+	end
+	state.root, state.emptyAt, state.hidden = nil, nil, nil
+end
+function Core.updateInvite(state, root, expired, now)
+	if state.root ~= root or not expired then Core.releaseInvite(state) end
+	if not root or not expired then return false end
+	state.root = root
+	state.emptyAt = state.emptyAt or now
+	-- Timer state, not card age: a healthy long-lived offer is never hidden.
+	if not state.hidden and now - state.emptyAt >= 10 and root.Visible then
+		root.Visible = false
+		state.hidden = true
+		return true
+	end
+	return false
+end
 -- CORE END
 
-local cfg = { profiles = {}, default = Core.profile(), muteNarrator = false, camera = Core.camera() }
+local cfg = { profiles = {}, default = Core.profile(), muteNarrator = false, camera = Core.camera(),
+	recoverExpiredRace = true }
 local S = { alive = true, live = {}, conns = {}, status = "Waiting for driver adapter",
-	revision = 0, volumes = {}, cameraAttrs = {}, cameraStatus = "Stock camera" }
+	revision = 0, volumes = {}, cameraAttrs = {}, cameraStatus = "Stock camera", invite = {} }
 local Shell
 local function loadConfig()
 	local ok, raw = pcall(readfile, CONFIG_FILE)
@@ -130,6 +160,7 @@ local function loadConfig()
 	if not decoded or type(data) ~= "table" then return end
 	cfg.default = Core.profile(data.default)
 	cfg.muteNarrator = data.muteNarrator == true
+	cfg.recoverExpiredRace = data.recoverExpiredRace ~= false
 	cfg.musicVolume = Core.volume(data.musicVolume)
 	cfg.camera = Core.camera(data.camera)
 	if type(data.profiles) == "table" then
@@ -290,20 +321,30 @@ local function cameraAttribute(key, value, additive)
 		rec = { old = LP:GetAttribute(key) }
 		S.cameraAttrs[key] = rec
 	end
+	local current = LP:GetAttribute(key)
+	if rec.applied ~= nil and current ~= rec.applied then rec.old = current end
 	local target = value + (additive and type(rec.old) == "number" and rec.old or 0)
-	if rec.applied ~= target then
+	if current ~= target then
 		LP:SetAttribute(key, target)
+	end
+	if rec.applied ~= target then
 		rec.applied = target
 		Log.info("camera attribute=" .. key .. " applied=" .. tostring(target))
 	end
 end
 local function cameraStep()
-	local c, sess = cfg.camera, S.session
-	if not c.enabled or not sess or not owned(sess.chassis) then restoreCamera(); return end
+	local c = cfg.camera
+	local controller = S.controller
+	local car = controller and controller.LocalCar
+	-- The stock camera follows LocalCar/LocalRole, not chassis/network ownership.
+	-- Race staging can temporarily suspend physics without leaving the cockpit.
+	if not c.enabled or not car or not car.Parent or controller.LocalRole ~= "Driver" then
+		restoreCamera(); return
+	end
 	cameraAttribute("FovOffset", c.fov, true)
 	cameraAttribute("CameraLean", c.lean)
 	cameraAttribute("CameraShake", c.shake)
-	local primary = sess.chassis.Car.PrimaryPart
+	local primary = car.PrimaryPart
 	local eye = primary and primary:FindFirstChild("DriverEye")
 	if not (eye and eye:IsA("Attachment")) then
 		-- Never move a BasePart, create a fallback attachment or replace the camera loop.
@@ -321,14 +362,18 @@ local function cameraStep()
 	local signature = string.format("%.4f/%.4f/%.4f", c.back, c.height, c.pitch)
 	if not S.eye then S.eye = { obj = eye, old = eye.CFrame } end
 	local rec = S.eye
-	if rec.signature ~= signature then
-		-- A later writer wins until the user makes a new camera choice.
+	if rec.signature ~= signature or eye.CFrame ~= rec.applied then
+		local choiceChanged = rec.signature ~= signature
+		-- Rebase a stock eye reset once, never compound our own offset.
+		-- Preserve the latest external baseline for OFF/unload restoration.
 		if rec.applied and eye.CFrame ~= rec.applied then rec.old = eye.CFrame end
 		local target = rec.old * CFrame.new(0, c.height, c.back) * CFrame.Angles(math.rad(c.pitch), 0, 0)
 		eye.CFrame = target
 		rec.applied, rec.signature = target, signature
-		Log.info(string.format("camera back=%.2f height=%.2f pitch=%.1f extraFov=%.1f",
-			c.back, c.height, c.pitch, c.fov))
+		if choiceChanged then
+			Log.info(string.format("camera back=%.2f height=%.2f pitch=%.1f extraFov=%.1f",
+				c.back, c.height, c.pitch, c.fov))
+		end
 	end
 	S.cameraStatus = string.format("Camera ON | extra FOV +%.0f | back %.1f | height %.1f | tilt %.0f",
 		c.fov, c.back, c.height, c.pitch)
@@ -340,6 +385,25 @@ local function setCamera(key, value)
 	cfg.camera = Core.camera(c)
 	changed()
 end
+local function inviteStep()
+	local pg = LP:FindFirstChild("PlayerGui")
+	local gui = pg and pg:FindFirstChild("RallyInvite")
+	local root = gui and gui:FindFirstChild("Root")
+	local card = root and root:FindFirstChild("Card")
+	local timer = card and card:FindFirstChild("Timer")
+	local body = card and card:FindFirstChild("Body")
+	local label = body and body:FindFirstChild("Label")
+	-- Exact dumped hierarchy and race label; leave co-driver/other cards alone.
+	-- show() reuses this Root; a non-empty timer releases our override next tick.
+	local expired = cfg.recoverExpiredRace and gui and gui:IsA("ScreenGui") and gui.Enabled
+		and root and root:IsA("GuiObject") and timer and timer:IsA("Frame")
+		and label and label:IsA("TextLabel")
+		and string.gsub(label.Text, "%s", "") == "RACECHALLENGE"
+		and timer.Size.X.Scale == 0 and timer.Size.X.Offset == 0
+	if Core.updateInvite(S.invite, root, expired == true, os.clock()) then
+		Log.info("race card hidden: timer empty for 10s; invite state unchanged")
+	end
+end
 local function panic()
 	if not S.alive then return end
 	cfg.default.enabled = false
@@ -347,12 +411,15 @@ local function panic()
 	cfg.muteNarrator = false
 	cfg.musicVolume = nil
 	cfg.camera.enabled = false
+	cfg.recoverExpiredRace = false
+	Core.releaseInvite(S.invite)
 	restoreCamera()
 	changed()
 end
 local function destroy()
 	if not S.alive then return end
 	S.alive = false
+	if S.cameraBound then RunService:UnbindFromRenderStep(CAMERA_BIND); S.cameraBound = nil end
 	if S.worker then pcall(task.cancel, S.worker); S.worker = nil end
 	saveNow()
 	for _, conn in ipairs(S.conns) do pcall(function() conn:Disconnect() end) end
@@ -360,6 +427,7 @@ local function destroy()
 	restoreAudio()
 	restoreMusic()
 	restoreCamera()
+	Core.releaseInvite(S.invite)
 	if Shell then Shell.destroy() end
 	if G[GKEY] == S.handle then G[GKEY] = nil end
 	Log.info("unloaded; owned tune and narrator state restored")
@@ -426,7 +494,7 @@ local function main()
 	W.button(camera, "Restore stock camera", "Disables adjustments and restores owned camera settings.", function()
 		cfg.camera = Core.camera(); restoreCamera(); changed()
 	end)
-	W.note(camera, "Driver only; independent of Tuning ON. Distance moves the eye back, not the car. Negative tilt looks down. Stock FOV still changes with speed and caps at 120 degrees.")
+	W.note(camera, "Driver only; stays applied through physics handoffs and race staging. Independent of Tuning ON. Distance moves the eye back, not the car. Negative tilt looks down. Stock FOV still changes with speed and caps at 120 degrees.")
 	W.note(camera, "Raised view is experimental: the cockpit camera has no chase-camera wall avoidance and can hide the car body. Reset if the view clips.")
 	local audio = Shell.page("Audio")
 	W.section(audio, "Pace-note narrator")
@@ -443,8 +511,17 @@ local function main()
 		cfg.musicVolume = nil; changed()
 	end)
 	local settings = Shell.page("Settings")
+	W.section(settings, "Race notifications")
+	W.toggle(settings, { label = "Hide expired race challenges", key = "recoverExpiredRace",
+		get = function() return cfg.recoverExpiredRace end,
+		set = function(v)
+			cfg.recoverExpiredRace = v
+			if not v then Core.releaseInvite(S.invite) end
+			changed()
+		end })
+	W.note(settings, "Visual recovery only: hides a race card after its timer stays empty for 10 seconds. Never accepts or declines; game input bindings stay unchanged. A non-empty frozen timer is not treated as expired.")
 	W.section(settings, "Restore")
-	W.button(settings, "Panic restore", "Turns off tunes, camera, narrator mute and music override. Delete does the same.", panic)
+	W.button(settings, "Panic restore", "Turns off tunes, camera, audio overrides and race-card recovery. Delete does the same.", panic)
 	W.note(settings, "K unloads and restores stock without forgetting saved choices.")
 	Shell.ready()
 	S.handle = { build = BUILD_VERSION, embedded = true, destroy = destroy, panic = panic,
@@ -457,7 +534,8 @@ local function main()
 		elseif input.KeyCode == Enum.KeyCode.K then task.spawn(destroy) end
 	end)
 	Log.info("boot " .. BUILD_VERSION .. " embedded=true narratorMute=" .. tostring(cfg.muteNarrator)
-		.. " camera=" .. tostring(cfg.camera.enabled) .. " extraFov=" .. tostring(cfg.camera.fov))
+		.. " camera=" .. tostring(cfg.camera.enabled) .. " extraFov=" .. tostring(cfg.camera.fov)
+		.. " expiredRaceRecovery=" .. tostring(cfg.recoverExpiredRace))
 	S.worker = task.spawn(function()
 		local ok, err = xpcall(function()
 			local ps = LP:WaitForChild("PlayerScripts", 10)
@@ -470,11 +548,19 @@ local function main()
 			if not S.alive then return end
 			assert(type(controller.GetChassis) == "function", "unsupported CarController")
 			S.controller = controller
+			-- Stock RallyCockpitCamera runs at Camera + 1 (dump 0029:992).
+			-- Small input-only work each frame prevents a stock-view flash on rebind.
+			RunService:BindToRenderStep(CAMERA_BIND, Enum.RenderPriority.Camera.Value, function()
+				if not S.alive then return end
+				local cameraOK, cameraErr = xpcall(cameraStep, debug.traceback)
+				if not cameraOK then Log.err("camera", cameraErr); destroy() end
+			end)
+			S.cameraBound = true
 			while S.alive do
 				tuneStep()
 				audioStep()
 				musicStep()
-				cameraStep()
+				inviteStep()
 				if S.dirtyAt and os.clock() - S.dirtyAt >= 0.4 then saveNow() end
 				-- Detect seat/build changes at 10 Hz; never rewrite a stable tune per frame.
 				task.wait(0.1)

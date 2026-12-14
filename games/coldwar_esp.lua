@@ -1,3 +1,4 @@
+-- Shared Hub shell v2026-10-30.1 (2026-10-30)
 --------------------------------------------------------------------------
 -- coldwar_esp.lua — Cold War [MOUNTED MGs] PlaceId 13687899540  BUILD 2026-09-09.1
 -- Dump: game_dumps/13687899540/2026-08-23T12-14-15Z_1787487255975_2E90B2DD-...
@@ -177,7 +178,7 @@ local __HUBENV = (type(getgenv) == "function" and getgenv()) or _G
 local HOST = (type(__HUBENV.__R3ST_HOST) == "table"
 	and typeof(__HUBENV.__R3ST_HOST.host) == "Instance") and __HUBENV.__R3ST_HOST or nil
 
-local BUILD_VERSION = "2026-09-09.1"
+local BUILD_VERSION = "2026-10-30.1"
 local CONFIG_FILE = "coldwar_esp_config.json"
 
 if GENV[GKEY] and type(GENV[GKEY].destroy) == "function" then
@@ -223,6 +224,7 @@ end
 
 GENV[GKEY] = GENV[GKEY] or {}
 local ESP = GENV[GKEY]
+ESP.build = BUILD_VERSION
 
 --------------------------------------------------------------------------
 -- Config
@@ -323,9 +325,8 @@ local function saveConfig()
 		snapshot[k] = CFG[k]
 	end
 	local ok, encoded = pcall(HttpService.JSONEncode, HttpService, snapshot)
-	if ok then
-		pcall(writefile, CONFIG_FILE, encoded)
-	end
+	if not ok then return false, encoded end
+    return pcall(writefile, CONFIG_FILE, encoded)
 end
 
 readConfig()
@@ -1516,388 +1517,78 @@ local function mk(class, props, parent)
 	return i
 end
 
-local function paintToggle(btn, on)
-	btn.Text = on and "ON" or "OFF"
-	btn.BackgroundColor3 = on and COL.on or COL.off
-	btn.TextColor3 = on and Color3.fromRGB(255, 255, 255) or COL.dim
-end
-
-local ROW_H = 22
-local function header(parent, y, text)
-	mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, y + 4),
-		Size = UDim2.new(1, -20, 0, 14),
-		Font = Enum.Font.GothamBold, TextSize = 10,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = COL.dim, Text = string.upper(text),
-	}, parent)
-	return y + 20
-end
-
-local function addRow(parent, y, label, key, extra)
-	mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, y),
-		Size = UDim2.new(1, -78, 0, 18),
-		Font = Enum.Font.GothamMedium, TextSize = 12,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = COL.text, Text = label,
-	}, parent)
-	local btn = mk("TextButton", {
-		Position = UDim2.new(1, -66, 0, y),
-		Size = UDim2.fromOffset(52, 18),
-		BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11,
-		AutoButtonColor = false, Text = "",
-	}, parent)
-	mk("UICorner", { CornerRadius = UDim.new(0, 3) }, btn)
-	paintToggle(btn, CFG[key])
-	btn.MouseButton1Click:Connect(function()
-		CFG[key] = not CFG[key]
-		paintToggle(btn, CFG[key])
-		if extra then
-			local adjusted = extra(CFG[key])
-			if type(adjusted) == "boolean" then
-				CFG[key] = adjusted
-				paintToggle(btn, adjusted)
-			end
-		end
-		saveConfig()
-	end)
-	return y + ROW_H
-end
-
-local function addCycleRow(parent, y, label, key, options, extra)
-	mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, y),
-		Size = UDim2.new(1, -90, 0, 18),
-		Font = Enum.Font.GothamMedium, TextSize = 12,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = COL.text, Text = label,
-	}, parent)
-	local btn = mk("TextButton", {
-		Position = UDim2.new(1, -78, 0, y), Size = UDim2.fromOffset(64, 18),
-		BorderSizePixel = 0, BackgroundColor3 = COL.off, TextColor3 = COL.text,
-		Font = Enum.Font.GothamBold, TextSize = 11,
-		AutoButtonColor = false, Text = tostring(CFG[key]),
-	}, parent)
-	mk("UICorner", { CornerRadius = UDim.new(0, 3) }, btn)
-	btn.MouseButton1Click:Connect(function()
-		local at = 1
-		for i, opt in ipairs(options) do
-			if opt == CFG[key] then
-				at = i
-				break
-			end
-		end
-		CFG[key] = options[at % #options + 1]
-		btn.Text = CFG[key]
-		if extra then
-			extra(CFG[key])
-		end
-		saveConfig()
-	end)
-	return y + ROW_H
-end
-
-local function addStepRow(parent, y, label, key, step, fmt, extra)
-	mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, y),
-		Size = UDim2.fromOffset(104, 18),
-		Font = Enum.Font.GothamMedium, TextSize = 12,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = COL.text, Text = label,
-	}, parent)
-	local value = mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(1, -96, 0, y),
-		Size = UDim2.fromOffset(44, 18),
-		Font = Enum.Font.GothamBold, TextSize = 11,
-		TextColor3 = COL.dim, Text = string.format(fmt, CFG[key]),
-	}, parent)
-	local function bump(delta)
-		local nv = CFG[key] + delta
-		if VALIDATORS[key](nv) then
-			CFG[key] = nv
-			value.Text = string.format(fmt, nv)
-			if extra then
-				extra(nv)
-			end
-			saveConfig()
-		end
-	end
-	local minus = mk("TextButton", {
-		Position = UDim2.new(1, -50, 0, y), Size = UDim2.fromOffset(20, 18),
-		BorderSizePixel = 0, BackgroundColor3 = COL.off, TextColor3 = COL.text,
-		Font = Enum.Font.GothamBold, TextSize = 12, AutoButtonColor = false, Text = "-",
-	}, parent)
-	local plus = mk("TextButton", {
-		Position = UDim2.new(1, -26, 0, y), Size = UDim2.fromOffset(20, 18),
-		BorderSizePixel = 0, BackgroundColor3 = COL.off, TextColor3 = COL.text,
-		Font = Enum.Font.GothamBold, TextSize = 12, AutoButtonColor = false, Text = "+",
-	}, parent)
-	mk("UICorner", { CornerRadius = UDim.new(0, 3) }, minus)
-	mk("UICorner", { CornerRadius = UDim.new(0, 3) }, plus)
-	minus.MouseButton1Click:Connect(function() bump(-step) end)
-	plus.MouseButton1Click:Connect(function() bump(step) end)
-	return y + ROW_H
-end
-
-local function addSliderRow(parent, y, label, key, minValue, maxValue, step, fmt, extra)
-	mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, y), Size = UDim2.fromOffset(94, 18),
-		Font = Enum.Font.GothamMedium, TextSize = 12,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = COL.text, Text = label,
-	}, parent)
-	local bar = mk("TextButton", {
-		Position = UDim2.new(0, 106, 0, y + 5), Size = UDim2.fromOffset(72, 8),
-		BackgroundColor3 = COL.off, BorderSizePixel = 0,
-		AutoButtonColor = false, Text = "", Active = true,
-	}, parent)
-	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, bar)
-	local fill = mk("Frame", {
-		Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = COL.on,
-		BorderSizePixel = 0,
-	}, bar)
-	mk("UICorner", { CornerRadius = UDim.new(1, 0) }, fill)
-	local value = mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(1, -48, 0, y), Size = UDim2.fromOffset(42, 18),
-		Font = Enum.Font.GothamBold, TextSize = 11,
-		TextColor3 = COL.dim, Text = "",
-	}, parent)
-	local pending = CFG[key]
-	local function preview(v)
-		pending = math.clamp(math.floor((v / step) + 0.5) * step, minValue, maxValue)
-		fill.Size = UDim2.new((pending - minValue) / (maxValue - minValue), 0, 1, 0)
-		value.Text = string.format(fmt, pending)
-	end
-	local function fromX(x)
-		local alpha = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
-		preview(minValue + (maxValue - minValue) * alpha)
-	end
-	local function commit()
-		if CFG[key] == pending then return end
-		CFG[key] = pending
-		if extra then extra(pending) end
-		saveConfig()
-	end
-	preview(CFG[key])
-	local dragging = false
-	bar.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging = true
-			fromX(input.Position.X)
-		end
-	end)
-	S.conns["sliderMove_" .. key] = UserInputService.InputChanged:Connect(function(input)
-		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-			fromX(input.Position.X)
-		end
-	end)
-	S.conns["sliderEnd_" .. key] = UserInputService.InputEnded:Connect(function(input)
-		if dragging and input.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging = false
-			commit()
-		end
-	end)
-	return y + ROW_H
-end
-
+-- HUB_UI_BEGIN
 local function buildUI()
-	local parent = getParent()
-	local hostIsLayer = typeof(parent) == "Instance" and parent:IsA("LayerCollector")
-	if hostIsLayer and parent:IsA("ScreenGui") then
-		S.uiHost = parent
-		S.uiHostDisplayOrder = parent.DisplayOrder
-		parent.DisplayOrder = 2147483647
-		if typeof(gethiddenproperty) == "function" and typeof(sethiddenproperty) == "function" then
-			local ok, oldValue = pcall(gethiddenproperty, parent, "OnTopOfCoreBlur")
-			if ok then
-				S.uiHostOnTop = oldValue
-				S.uiHostOnTopKnown = true
-				pcall(sethiddenproperty, parent, "OnTopOfCoreBlur", true)
-			end
-		end
-	end
-	if ESP.folderName then
-		local old = parent:FindFirstChild(ESP.folderName)
-		if old then
-			old:Destroy()
-		end
-	end
-	ESP.folderName = blandName("UI")
-	S.folder = mk("Folder", { Name = ESP.folderName }, parent)
-
-	local guiParent = S.folder
-	-- Potassium gethui() returns a ScreenGui — never nest another one under it.
-	if not hostIsLayer then
-		guiParent = mk("ScreenGui", {
-			Name = blandName("SG"), ResetOnSpawn = false,
-			ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 55,
-		}, S.folder)
-	end
-
-	local root = mk("Frame", {
-		Size = UDim2.fromOffset(230, 400),
-		Position = UDim2.new(CFG.UiXScale, CFG.UiXOffset, CFG.UiYScale, CFG.UiYOffset),
-		BackgroundColor3 = COL.bg, BackgroundTransparency = 0.04,
-		BorderSizePixel = 0, Active = true, Visible = CFG.UiVisible,
-	}, guiParent)
-	S.root = root
-	mk("UICorner", { CornerRadius = UDim.new(0, 6) }, root)
-	mk("UIStroke", { Color = COL.stroke, Thickness = 1 }, root)
-	if HOST then
-		root.Position = UDim2.new()
-		root.Visible = true
-		root.Parent = HOST.host
-		-- Our own teardown destroys S.folder; ride that signal so a reparented panel
-		-- can never outlive the module inside the hub.
-		S.folder.Destroying:Connect(function() pcall(function() root:Destroy() end) end)
-	end
-
-	if not HOST then
-		local dragging, start, startPos
-		root.InputBegan:Connect(function(input)
-			-- Header-only drag keeps slider gestures from moving the whole panel.
-			if input.UserInputType == Enum.UserInputType.MouseButton1
-				and input.Position.Y <= root.AbsolutePosition.Y + 42 then
-				dragging = true
-				start = input.Position
-				startPos = root.Position
-				input.Changed:Connect(function()
-					if input.UserInputState == Enum.UserInputState.End then
-						dragging = false
-						CFG.UiXScale = root.Position.X.Scale
-						CFG.UiXOffset = root.Position.X.Offset
-						CFG.UiYScale = root.Position.Y.Scale
-						CFG.UiYOffset = root.Position.Y.Offset
-						saveConfig()
-					end
-				end)
-			end
-		end)
-		S.conns.drag = UserInputService.InputChanged:Connect(function(input)
-			if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-				local d = input.Position - start
-				root.Position = UDim2.new(
-					startPos.X.Scale, startPos.X.Offset + d.X,
-					startPos.Y.Scale, startPos.Y.Offset + d.Y
-				)
-			end
-		end)
-	end
-
-	mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, 8), Size = UDim2.new(1, -20, 0, 16),
-		Font = Enum.Font.GothamBold, TextSize = 13,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = COL.text, Text = "COLD WAR  " .. BUILD_VERSION,
-	}, root)
-	mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, 25), Size = UDim2.new(1, -20, 0, 12),
-		Font = Enum.Font.Gotham, TextSize = 10,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = COL.dim, Text = "RShift hide | K unload | RMB soft aim",
-	}, root)
-
-	local scroll = mk("ScrollingFrame", {
-		Position = UDim2.new(0, 0, 0, 42),
-		Size = UDim2.new(1, 0, 1, -48),
-		BackgroundTransparency = 1, BorderSizePixel = 0,
-		ScrollBarThickness = 3,
-		ScrollBarImageColor3 = COL.stroke,
-		-- Active=true or the wheel never reaches it (check_hub R13).
-		Active = true, ScrollingDirection = Enum.ScrollingDirection.Y,
-		CanvasSize = UDim2.fromOffset(0, 0),
-	}, root)
-
-	local y = 4
-	y = header(scroll, y, "Enemies")
-	y = addRow(scroll, y, "Chams (outline)", "EnemyChams", updateChams)
-	y = addRow(scroll, y, "Names", "EnemyNames")
-	y = addRow(scroll, y, "Health bars", "EnemyHealth")
-	y = addRow(scroll, y, "Distance", "EnemyDistance")
-
-	y = header(scroll, y, "Allies")
-	y = addRow(scroll, y, "Chams (outline)", "AllyChams", updateChams)
-	y = addRow(scroll, y, "Names", "AllyNames")
-	y = addRow(scroll, y, "Health bars", "AllyHealth")
-
-	y = header(scroll, y, "Render distance")
-	y = addStepRow(scroll, y, "Max dist", "MaxDist", 128, "%d")
-
-	y = header(scroll, y, "Soft aim")
-	y = addRow(scroll, y, "Enable (hold RMB)", "SoftAim", function(on)
-		Log.info("soft aim toggle=" .. tostring(on))
-		if not on then
-			S.stickyPlayer = nil
-		end
-	end)
-	y = addCycleRow(scroll, y, "Aim part", "AimPart", { "Head", "Torso", "Closest" }, function(v)
-		S.stickyPlayer = nil
-		Log.info("aim part=" .. v)
-	end)
-	y = addRow(scroll, y, "Drop + lead comp", "Ballistics")
-	y = addRow(scroll, y, "Show FOV ring", "ShowAimFov")
-	y = addSliderRow(scroll, y, "Shared FOV (px)", "AimFov", 10, 2400, 10, "%d")
-	y = addStepRow(scroll, y, "Strength %", "AimStrength", 5, "%d")
-	y = addStepRow(scroll, y, "Max step px", "AimMaxStepPx", 2, "%d")
-	y = addRow(scroll, y, "Silent redirect", "SilentAim", function(on)
-		if on then
-			if not installSilentAim() then
-				Log.info("silent aim toggle=false")
-				return false
-			end
-		else
-			restoreSilentAim()
-		end
-		Log.info("silent aim toggle=" .. tostring(CFG.SilentAim))
-		return on
-	end)
-	y = addStepRow(scroll, y, "Silent max angle", "SilentMaxAngle", 1, "%d°")
-
-	y = header(scroll, y, "Recoil / speed")
-	y = addStepRow(scroll, y, "Recoil cut %", "RecoilCut", 10, "%d", function(nv)
-		if nv > 0 then
-			installRecoil()
-		end
-		Log.info("recoil cut=" .. tostring(nv) .. "%")
-	end)
-	y = addStepRow(scroll, y, "Speed %", "SpeedBoost", 5, "%d", function(nv)
-		Log.info("speed boost=" .. tostring(nv) .. "%")
-	end)
-	y = addSliderRow(scroll, y, "Vehicle speed", "VehicleSpeed", 100, 300, 10, "%d%%", function()
-		applyVehicleSpeed()
-	end)
-	y = addRow(scroll, y, "ADS diagnostic", "AdsProbe")
-
-	y = header(scroll, y, "Movement")
-	y = addRow(scroll, y, "C cycles stance", "StanceCycle", function(on)
-		Log.info("stance cycle=" .. tostring(on))
-	end)
-
-	scroll.CanvasSize = UDim2.fromOffset(0, y + 8)
-
-	mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 1, -16), Size = UDim2.new(1, -20, 0, 12),
-		Font = Enum.Font.Gotham, TextSize = 9,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = COL.dim, Text = "speed, vehicles + recoil are visible to others",
-	}, root)
+    local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+    assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
+    S.folder = mk("Folder", { Name = blandName("Visuals") }, getParent())
+    local Shell
+    Shell = Kit.moduleShell({
+        id = "cold-war", title = "Cold War", version = BUILD_VERSION,
+        tabs = { "Awareness", "Aim", "Movement" }, cfg = CFG,
+        save = saveConfig, conns = S.conns, keep = { S.folder },
+        onUnload = function() return ESP.destroy() end,
+        onSettings = function() Shell.show("Movement") end,
+    })
+    S.shell, S.root = Shell, Shell.root
+    ESP.flush = function() return Shell.W.flush() end
+    local W = Shell.W
+    local awareness, aim, movement = Shell.page("Awareness"), Shell.page("Aim"), Shell.page("Movement")
+    W.section(awareness, "Enemies")
+    W.toggle(awareness, { label = "Chams (outline)", key = "EnemyChams", set = updateChams })
+    W.toggle(awareness, { label = "Names", key = "EnemyNames" })
+    W.toggle(awareness, { label = "Health bars", key = "EnemyHealth" })
+    W.toggle(awareness, { label = "Distance", key = "EnemyDistance" })
+    W.section(awareness, "Allies")
+    W.toggle(awareness, { label = "Chams (outline)", key = "AllyChams", set = updateChams })
+    W.toggle(awareness, { label = "Names", key = "AllyNames" })
+    W.toggle(awareness, { label = "Health bars", key = "AllyHealth" })
+    W.section(awareness, "Render distance")
+    W.slider(awareness, { label = "Max dist", key = "MaxDist", min = 50, max = 4096, step = 128 })
+    W.section(aim, "Soft aim")
+    W.toggle(aim, { label = "Enable (hold RMB)", key = "SoftAim", set = function(on)
+        if not on then S.stickyPlayer = nil end
+        Log.info("soft aim toggle=" .. tostring(on))
+    end })
+    W.section(aim, "Aim part")
+    W.segmented(W.note(aim, ""), { names = { "Head", "Torso", "Closest" },
+        get = function() return CFG.AimPart end,
+        set = function(v) CFG.AimPart = v; S.stickyPlayer = nil; Log.info("aim part=" .. v); saveConfig() end })
+    W.toggle(aim, { label = "Drop + lead comp", key = "Ballistics" })
+    W.toggle(aim, { label = "Show FOV ring", key = "ShowAimFov" })
+    W.slider(aim, { label = "Shared FOV (px)", key = "AimFov", min = 10, max = 2400, step = 10 })
+    W.slider(aim, { label = "Strength %", key = "AimStrength", min = 1, max = 100, step = 5 })
+    W.slider(aim, { label = "Max step px", key = "AimMaxStepPx", min = 1, max = 200, step = 2 })
+    W.toggle(aim, { label = "Silent redirect", key = "SilentAim", set = function(on)
+        if on then
+            if not installSilentAim() then return false, "Silent adapter unavailable" end
+        else restoreSilentAim() end
+        Log.info("silent aim toggle=" .. tostring(on))
+        return true
+    end })
+    W.slider(aim, { label = "Silent max angle", key = "SilentMaxAngle", min = 1, max = 20, step = 1 })
+    W.section(movement, "Recoil / speed")
+    W.slider(movement, { label = "Recoil cut %", key = "RecoilCut", min = 0, max = 100, step = 10,
+        set = function(v) CFG.RecoilCut = v; if v > 0 then installRecoil() end end })
+    W.slider(movement, { label = "Speed %", key = "SpeedBoost", min = 100, max = 160, step = 5 })
+    W.slider(movement, { label = "Vehicle speed", key = "VehicleSpeed", min = 100, max = 300, step = 10,
+        set = function(v) CFG.VehicleSpeed = v; applyVehicleSpeed() end })
+    W.toggle(movement, { label = "ADS diagnostic", key = "AdsProbe" })
+    W.section(movement, "Movement")
+    W.toggle(movement, { label = "C cycles stance", key = "StanceCycle" })
+    W.note(movement, "Speed, vehicles and recoil remain visible gameplay changes.")
+    Shell.ready()
 end
+-- HUB_UI_END
 
 --------------------------------------------------------------------------
 -- Teardown — every touched thing restored (potassium-dev §5.5)
 --------------------------------------------------------------------------
 local function teardown()
+	if S.shell then
+		local ok, why = S.shell.destroy()
+		if ok == false then return false, why end
+	end
 	S.alive = false
 	restoreSilentAim()
 	restoreVehicleSpeed()

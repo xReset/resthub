@@ -1,3 +1,4 @@
+-- Shared Hub shell v2026-10-30.1 (2026-10-30)
 -- Volleyball Legends Hub v2026-09-01.6 (2026-09-01)
 -- Rungs 1, 2, 5 and 6. Server sees normal BallService interactions from Auto Hit and
 -- our character motion while air movement is enabled. Client hitboxes are locally enlarged.
@@ -11,7 +12,7 @@
 --            .2 fix directional/auto-tilt precedence; add rate-limited feature telemetry.
 --            .1 local embedded module with combat, hitbox, movement and look ESP controls.
 
-local BUILD_VERSION = "2026-09-01.6"
+local BUILD_VERSION = "2026-10-30.1"
 local GKEY = "__VBL_HUB"
 local EXPECTED_PLACE = 73956553001240
 local EXPECTED_GAME = 6931042565
@@ -62,17 +63,18 @@ end
 -- Rung-6 automation never resumes without a fresh per-session choice.
 cfg.autoHit = false
 
-local savePending = false
-local function saveConfig()
-    if savePending then return end
-    savePending = true
-    task.delay(0.5, function()
-        savePending = false
-        local ok, raw = pcall(HttpService.JSONEncode, HttpService, cfg)
-        if ok then pcall(writefile, CONFIG_FILE, raw) end
-    end)
-end
+-- CONFIG_WRITER_BEGIN
+local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
+if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
 
+        local snapshot = cfg
+        local ok, payload = pcall(HttpService.JSONEncode, HttpService, snapshot)
+        if not ok then return false, payload end
+        return pcall(writefile, CONFIG_FILE, payload)
+end})
+local saveConfig, flushConfig, closeConfig = configOwner.save, configOwner.flush, configOwner.close
+-- CONFIG_WRITER_END
 local state = {
     alive = true, conns = {}, hitboxes = {}, esp = {}, lastHit = 0,
     lastTiltLog = 0, lastAirLog = 0, lastCooldownLog = 0,
@@ -369,33 +371,32 @@ RunService:BindToRenderStep(ROTATE_BIND, Enum.RenderPriority.Last.Value, functio
     end
 end)
 
-local CoreGui = game:GetService("CoreGui")
-if type(cloneref) == "function" then local ok, copy = pcall(cloneref, CoreGui); if ok then CoreGui = copy end end
-local screen = Instance.new("ScreenGui")
-screen.Name = "VBL_" .. tostring(math.random(1000, 9999))
-screen.ResetOnSpawn = false
-screen.IgnoreGuiInset = true
-screen.DisplayOrder = 2147483647
-screen.Parent = CoreGui
-local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(760, 610)
-panel.Position = UDim2.new(0.5, -380, 0.5, -305)
-panel.BackgroundColor3 = Color3.fromRGB(9, 9, 11)
-panel.BorderSizePixel = 0
-panel.Parent = screen
-local body = Instance.new("ScrollingFrame")
-body.Position = UDim2.fromOffset(18, 76)
-body.Size = UDim2.new(1, -36, 1, -130)
-body.BackgroundTransparency = 1
-body.BorderSizePixel = 0
-body.ScrollBarThickness = 4
-body.Parent = panel
-
-local Kit = (HOST and HOST.ui) or loadfile("../scripts/r3st_ui.lua")()
-local H = Kit.host({ screen = screen, root = panel })
-local W = Kit.bind({ live = {}, conns = state.conns, cfg = cfg, save = saveConfig })
-W.header(panel, { title = "Volleyball Legends", version = BUILD_VERSION, subtitle = "Dump-backed match assists", gameId = EXPECTED_GAME, placeId = EXPECTED_PLACE })
-W.page(body, { width = 720 })
+-- HUB_UI_BEGIN
+local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
+local Shell
+Shell = Kit.moduleShell({
+    id = "volleyball-legends", title = "Volleyball Legends", version = BUILD_VERSION,
+    cfg = cfg, save = function() return saveConfig(true) end, conns = state.conns,
+    tabs = { "Main" },
+    onUnload = function()
+        local handle = getgenv()[GKEY]
+        if handle and type(handle.destroy) == "function" then return handle.destroy() end
+    end,
+    onSettings = function() Shell.show("Main") end,
+})
+local W, H = Shell.W, Shell.host
+local screen, panel, inner = Shell.screen, Shell.root, Shell.inner
+state.shell = Shell
+state.flush = function()
+    local ok, why = flushConfig()
+    if ok == false then return false, why end
+    return Shell.W.flush()
+end
+state.screen = screen
+state.panel = panel
+local body = Shell.page("Main")
+local page = body
 W.section(body, "Combat")
 W.toggle(body, { label = "Directional hit", key = "directionalHit", set = function(v) cfg.directionalHit = v end })
 W.toggle(body, { label = "Court aim", desc = "Targets the clearest safe lane on the opponent half.", key = "courtAim", set = function(v) cfg.courtAim = v end })
@@ -408,25 +409,33 @@ W.slider(body, { label = "Reaction radius", min = 5, max = 25, step = 1, key = "
 W.slider(body, { label = "Perfect distance", min = 1, max = 8, step = 1, key = "perfectDistance", get = function() return cfg.perfectDistance end, set = function(v) cfg.perfectDistance = v end, fmt = function(v) return string.format("%d studs", v) end })
 W.section(body, "Hitbox")
 W.toggle(body, { label = "Expand hitboxes", key = "expandHitboxes", set = function(v) cfg.expandHitboxes = v end })
-W.slider(body, { label = "Hitbox scale", min = 1, max = 4, step = 0.1, get = function() return cfg.hitboxScale end, set = function(v) cfg.hitboxScale = v end, fmt = function(v) return string.format("%.1fx", v) end })
+W.slider(body, { label = "Hitbox scale", key = "hitboxScale", min = 1, max = 4, step = 0.1, get = function() return cfg.hitboxScale end, set = function(v) cfg.hitboxScale = v end, fmt = function(v) return string.format("%.1fx", v) end })
 W.toggle(body, { label = "No cooldown", key = "noCooldown", set = function(v) cfg.noCooldown = v end })
-W.slider(body, { label = "No cooldown delay", min = 0, max = 1, step = 0.05, get = function() return cfg.cooldownDelay end, set = function(v) cfg.cooldownDelay = v end, fmt = function(v) return string.format("%.2fs", v) end })
+W.slider(body, { label = "No cooldown delay", key = "cooldownDelay", min = 0, max = 1, step = 0.05, get = function() return cfg.cooldownDelay end, set = function(v) cfg.cooldownDelay = v end, fmt = function(v) return string.format("%.2fs", v) end })
 W.section(body, "Movement")
 W.toggle(body, { label = "Move in air", key = "moveInAir", set = function(v) cfg.moveInAir = v end })
 W.toggle(body, { label = "Mid-air rotation", key = "midAirRotation", set = function(v) cfg.midAirRotation = v end })
-W.slider(body, { label = "Air speed", min = 1, max = 3, step = 0.1, get = function() return cfg.airSpeed end, set = function(v) cfg.airSpeed = v end, fmt = function(v) return string.format("%.1fx", v) end })
+W.slider(body, { label = "Air speed", key = "airSpeed", min = 1, max = 3, step = 0.1, get = function() return cfg.airSpeed end, set = function(v) cfg.airSpeed = v end, fmt = function(v) return string.format("%.1fx", v) end })
 W.section(body, "Visuals")
 W.toggle(body, { label = "Enemy look ESP", key = "enemyLookEsp", set = function(v) cfg.enemyLookEsp = v end })
 W.note(body, "Auto roll and infinite lucky spins are omitted: rolls and spin balances are server-authoritative (0528.lua:637-718).")
 body.CanvasSize = UDim2.fromOffset(0, W.height(body))
 
+Shell.ready()
+-- HUB_UI_END
 local function panic()
     cfg.autoHit = false; cfg.moveInAir = false; cfg.midAirRotation = false
     cfg.directionalHit = false; cfg.courtAim = false; cfg.autoTilt = false; cfg.diveAimbot = false
     saveConfig(); Log.info("panic")
 end
 local function destroy()
-    if not state.alive then return end
+	if not state.alive then return true end
+	local saved, saveError = flushConfig()
+	if saved == false then return false, saveError end
+	if state.shell then
+		local ok, why = state.shell.destroy()
+		if ok == false then return false, why end
+	end
     state.alive = false
     panic()
     RunService:UnbindFromRenderStep(ROTATE_BIND)
@@ -439,6 +448,7 @@ local function destroy()
     for _, c in ipairs(state.conns) do pcall(function() c:Disconnect() end) end
     if screen then screen:Destroy() end
     G[GKEY] = nil
+	closeConfig()
     Log.info("unloaded " .. BUILD_VERSION)
 end
 H.hideBind(function() panel.Visible = not panel.Visible end)
@@ -446,7 +456,7 @@ connect(UserInputService.InputBegan, function(input, processed)
     if processed then return end
     if input.KeyCode == Enum.KeyCode.P then panic() elseif input.KeyCode == Enum.KeyCode.K then destroy() end
 end)
-G[GKEY] = { destroy = destroy, build = BUILD_VERSION }
+G[GKEY] = { flush = state.flush, destroy = destroy, build = BUILD_VERSION }
 Log.info(string.format("boot %s autoHit=OFF resumed directional=%s courtAim=%s autoTilt=%s hitbox=%s cooldown=%s air=%s rotate=%s esp=%s",
     BUILD_VERSION, tostring(cfg.directionalHit), tostring(cfg.courtAim), tostring(cfg.autoTilt), tostring(cfg.expandHitboxes),
     tostring(cfg.noCooldown), tostring(cfg.moveInAir), tostring(cfg.midAirRotation), tostring(cfg.enemyLookEsp)))

@@ -1,3 +1,4 @@
+-- Shared Hub shell v2026-10-30.1 (2026-10-30)
 --------------------------------------------------------------------------
 -- operation_one_esp.lua -- Operation One (PlaceId 72920620366355) player ESP + gun duck + optional soft aim
 -- op1-2026-08-19.1-gunduck (2026-08-19)
@@ -48,7 +49,7 @@ local __HUBENV = (type(getgenv) == "function" and getgenv()) or _G
 local HOST = (type(__HUBENV.__R3ST_HOST) == "table"
 	and typeof(__HUBENV.__R3ST_HOST.host) == "Instance") and __HUBENV.__R3ST_HOST or nil
 
-local BUILD_VERSION = "op1-2026-08-19.1-gunduck" -- bump on every deploy: the log line proves which build is live
+local BUILD_VERSION = "2026-10-30.1" -- bump on every deploy: the log line proves which build is live
 local CONFIG_FILE = "operation_one_esp_config.json"
 local LEGACY_STATE_FILE = "operation_one_esp.state"
 
@@ -122,6 +123,7 @@ end
 
 GENV[GKEY] = GENV[GKEY] or {}
 local ESP = GENV[GKEY]
+ESP.build = BUILD_VERSION
 
 local DEFAULTS = {
 	Chams = true,
@@ -910,6 +912,10 @@ local function armGunDuck()
 end
 
 local function teardown()
+	if S.shell then
+		local ok, why = S.shell.destroy()
+		if ok == false then return false, why end
+	end
 	S.alive = false
 	if S.hb then
 		S.hb:Disconnect()
@@ -1617,289 +1623,49 @@ local function paintToggle(btn, on)
 	btn.TextColor3 = on and Color3.fromRGB(255, 255, 255) or COL.dim
 end
 
-local function addRow(parent, y, label, get, set, extra)
-	mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, y),
-		Size = UDim2.new(1, -78, 0, 18),
-		Font = Enum.Font.GothamMedium,
-		TextSize = 12,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = COL.text,
-		Text = label,
-	}, parent)
-
-	local btn = mk("TextButton", {
-		Position = UDim2.new(1, -62, 0, y),
-		Size = UDim2.fromOffset(52, 18),
-		BorderSizePixel = 0,
-		Font = Enum.Font.GothamBold,
-		TextSize = 11,
-		AutoButtonColor = false,
-		Text = "",
-	}, parent)
-	mk("UICorner", { CornerRadius = UDim.new(0, 3) }, btn)
-	paintToggle(btn, get())
-	btn.MouseButton1Click:Connect(function()
-		set(not get())
-		paintToggle(btn, get())
-		if extra then
-			extra()
-		end
-		saveConfig()
-	end)
-	return btn
-end
-
-local function addChoiceRow(parent, y, label, text, click)
-	mk("TextLabel", {
-		BackgroundTransparency = 1, Position = UDim2.new(0, 10, 0, y),
-		Size = UDim2.new(1, -90, 0, 18), Font = Enum.Font.GothamMedium,
-		TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = COL.text, Text = label,
-	}, parent)
-	local btn = mk("TextButton", {
-		Position = UDim2.new(1, -76, 0, y), Size = UDim2.fromOffset(66, 18),
-		BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 11,
-		AutoButtonColor = false, BackgroundColor3 = COL.off,
-		TextColor3 = COL.text, Text = text(),
-	}, parent)
-	mk("UICorner", { CornerRadius = UDim.new(0, 3) }, btn)
-	btn.MouseButton1Click:Connect(function()
-		click()
-		btn.Text = text()
-		saveConfig()
-	end)
-end
-
-local function addFovRow(parent, y)
-	mk("TextLabel", {
-		BackgroundTransparency = 1, Position = UDim2.new(0, 10, 0, y),
-		Size = UDim2.fromOffset(70, 18), Font = Enum.Font.GothamMedium,
-		TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = COL.text, Text = "Aim FOV",
-	}, parent)
-	local value = mk("TextLabel", {
-		BackgroundTransparency = 1, Position = UDim2.new(1, -72, 0, y),
-		Size = UDim2.fromOffset(34, 18), Font = Enum.Font.GothamBold,
-		TextSize = 11, TextColor3 = COL.text, Text = tostring(CFG.AimFov) .. " deg",
-	}, parent)
-	local function stepButton(x, text, delta)
-		local btn = mk("TextButton", {
-			Position = UDim2.new(1, x, 0, y), Size = UDim2.fromOffset(18, 18),
-			BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12,
-			BackgroundColor3 = COL.off, TextColor3 = COL.text, Text = text,
-		}, parent)
-		mk("UICorner", { CornerRadius = UDim.new(0, 3) }, btn)
-		btn.MouseButton1Click:Connect(function()
-			CFG.AimFov = math.clamp(CFG.AimFov + delta, 2, 45)
-			value.Text = tostring(CFG.AimFov) .. " deg"
-			S.stickyChar = nil
-			Log.info("aim fov=" .. tostring(CFG.AimFov))
-			saveConfig()
-		end)
-	end
-	stepButton(-94, "-", -2)
-	stepButton(-28, "+", 2)
-end
-
-local function addStrengthRow(parent, y)
-	mk("TextLabel", {
-		BackgroundTransparency = 1, Position = UDim2.new(0, 10, 0, y),
-		Size = UDim2.fromOffset(70, 18), Font = Enum.Font.GothamMedium,
-		TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = COL.text, Text = "Strength",
-	}, parent)
-	local value = mk("TextLabel", {
-		BackgroundTransparency = 1, Position = UDim2.new(1, -72, 0, y),
-		Size = UDim2.fromOffset(34, 18), Font = Enum.Font.GothamBold,
-		TextSize = 11, TextColor3 = COL.text, Text = tostring(CFG.AimStrength) .. "%",
-	}, parent)
-	local function stepButton(x, text, delta)
-		local btn = mk("TextButton", {
-			Position = UDim2.new(1, x, 0, y), Size = UDim2.fromOffset(18, 18),
-			BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12,
-			BackgroundColor3 = COL.off, TextColor3 = COL.text, Text = text,
-		}, parent)
-		mk("UICorner", { CornerRadius = UDim.new(0, 3) }, btn)
-		btn.MouseButton1Click:Connect(function()
-			CFG.AimStrength = math.clamp(CFG.AimStrength + delta, 1, 100)
-			value.Text = tostring(CFG.AimStrength) .. "%"
-			Log.info("aim strength=" .. tostring(CFG.AimStrength))
-			saveConfig()
-		end)
-	end
-	stepButton(-94, "-", -1)
-	stepButton(-28, "+", 1)
-end
-
+-- HUB_UI_BEGIN
 local function buildUI()
-	wipeEsp()
-	local folder = ensureFolder()
-	local gui = mk("ScreenGui", {
-		Name = blandName("SG"),
-		ResetOnSpawn = false,
-		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-		DisplayOrder = 55,
-	}, folder)
-	S.gui = gui
-
-	local root = mk("Frame", {
-		-- 296 (last row top) + 18 (row height) + 10 pad.
-		Size = UDim2.fromOffset(210, 324),
-		Position = UDim2.new(0, 14, 0.30, 0),
-		BackgroundColor3 = COL.bg,
-		BackgroundTransparency = 0.04,
-		BorderSizePixel = 0,
-		Active = true,
-		Visible = CFG.UiVisible,
-	}, gui)
-	S.root = root
-	mk("UICorner", { CornerRadius = UDim.new(0, 6) }, root)
-	mk("UIStroke", { Color = COL.stroke, Thickness = 1 }, root)
-	if HOST then
-		root.Position = UDim2.new()
-		root.Visible = true
-		root.Parent = HOST.host
-		-- Our own teardown destroys folder; ride that signal so a reparented panel
-		-- can never outlive the module inside the hub.
-		folder.Destroying:Connect(function() pcall(function() root:Destroy() end) end)
-	end
-
-	if not HOST then
-		local dragging, start, startPos
-		root.InputBegan:Connect(function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton1 then
-				dragging = true
-				start = input.Position
-				startPos = root.Position
-				input.Changed:Connect(function()
-					if input.UserInputState == Enum.UserInputState.End then
-						dragging = false
-					end
-				end)
-			end
-		end)
-		S.dragInput = UserInputService.InputChanged:Connect(function(input)
-			if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-				local d = input.Position - start
-				root.Position = UDim2.new(
-					startPos.X.Scale,
-					startPos.X.Offset + d.X,
-					startPos.Y.Scale,
-					startPos.Y.Offset + d.Y
-				)
-			end
-		end)
-	end
-
-	mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, 8),
-		Size = UDim2.new(1, -20, 0, 16),
-		Font = Enum.Font.GothamBold,
-		TextSize = 13,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = COL.text,
-		Text = "OP1 ESP",
-	}, root)
-
-	mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 10, 0, 26),
-		Size = UDim2.new(1, -20, 0, 12),
-		Font = Enum.Font.Gotham,
-		TextSize = 10,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = COL.dim,
-		Text = "RShift hide | K unload",
-	}, root)
-
-	addRow(root, 46, "Chams", function()
-		return CFG.Chams
-	end, function(v)
-		CFG.Chams = v
-	end, sweepEsp)
-
-	addRow(root, 68, "Healthbars", function()
-		return CFG.Healthbars
-	end, function(v)
-		CFG.Healthbars = v
-	end, sweepEsp)
-
-	addRow(root, 90, "Names", function()
-		return CFG.Names
-	end, function(v)
-		CFG.Names = v
-	end, sweepEsp)
-
-	addRow(root, 112, "Arrows", function()
-		return CFG.Arrows
-	end, function(v)
-		CFG.Arrows = v
-	end, sweepEsp)
-
-	addRow(root, 134, "Tracers", function()
-		return CFG.Tracers
-	end, function(v)
-		CFG.Tracers = v
-	end, sweepEsp)
-
-	addRow(root, 156, "Utility", function()
-		return CFG.Utility
-	end, function(v)
-		CFG.Utility = v
-	end, sweepEsp)
-
-	addRow(root, 178, "Gun duck", function()
-		return CFG.GunDuck
-	end, function(v)
-		CFG.GunDuck = v
-		applyGunDuck()
-	end)
-
-	mk("Frame", {
-		Position = UDim2.new(0, 10, 0, 200),
-		Size = UDim2.new(1, -20, 0, 1),
-		BackgroundColor3 = COL.stroke,
-		BackgroundTransparency = 0.2,
-		BorderSizePixel = 0,
-	}, root)
-
-	addRow(root, 208, "Soft aim", function()
-		return CFG.SoftAim
-	end, function(v)
-		CFG.SoftAim = v
-		Log.info("soft aim toggle=" .. tostring(v))
-		if not v then
-			S.stickyChar = nil
-		end
-	end)
-
-	addChoiceRow(root, 230, "Aim part", function()
-		return CFG.AimPart
-	end, function()
-		if CFG.AimPart == "Closest" then
-			CFG.AimPart = "Head"
-		elseif CFG.AimPart == "Head" then
-			CFG.AimPart = "Body"
-		else
-			CFG.AimPart = "Closest"
-		end
-		S.stickyChar = nil
-		Log.info("aim part=" .. CFG.AimPart)
-	end)
-
-	addFovRow(root, 252)
-
-	addStrengthRow(root, 274)
-
-	addRow(root, 296, "Show FOV", function()
-		return CFG.ShowAimFov
-	end, function(v)
-		CFG.ShowAimFov = v
-	end)
+    wipeEsp()
+    local folder = ensureFolder()
+    local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+    assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
+    local Shell
+    Shell = Kit.moduleShell({
+        id = "operation-one", title = "Operation One", version = BUILD_VERSION,
+        tabs = { "Awareness", "Aim" }, cfg = CFG, save = saveConfig,
+        conns = {}, keep = { folder }, onUnload = teardown,
+        onSettings = function() Shell.show("Aim") end,
+    })
+    S.shell, S.root, S.gui = Shell, Shell.root, Shell.screen
+    ESP.flush = function() return Shell.W.flush() end
+    local W = Shell.W
+    local awareness, aim = Shell.page("Awareness"), Shell.page("Aim")
+    W.section(awareness, "ESP")
+    for _, item in ipairs({
+        { "Chams", "Chams" }, { "Healthbars", "Healthbars" }, { "Names", "Names" },
+        { "Arrows", "Arrows" }, { "Tracers", "Tracers" }, { "Utility", "Utility" },
+    }) do
+        W.toggle(awareness, { label = item[1], key = item[2], set = sweepEsp })
+    end
+    W.toggle(awareness, { label = "Gun duck", key = "GunDuck",
+        set = function(v) CFG.GunDuck = v; applyGunDuck() end })
+    W.section(aim, "Soft aim")
+    W.toggle(aim, { label = "Soft aim", key = "SoftAim", set = function(v)
+        CFG.SoftAim = v
+        if not v then S.stickyChar = nil end
+        Log.info("soft aim toggle=" .. tostring(v))
+    end })
+    W.section(aim, "Aim part")
+    W.segmented(W.note(aim, ""), { names = { "Closest", "Head", "Body" },
+        get = function() return CFG.AimPart end,
+        set = function(v) CFG.AimPart = v; S.stickyChar = nil; Log.info("aim part=" .. v); saveConfig() end })
+    W.slider(aim, { label = "FOV", key = "AimFov", min = 2, max = 45, step = 1,
+        set = function(v) CFG.AimFov = v; S.stickyChar = nil end })
+    W.slider(aim, { label = "Strength", key = "AimStrength", min = 1, max = 100, step = 1 })
+    W.toggle(aim, { label = "Show FOV", key = "ShowAimFov" })
+    Shell.ready()
 end
+-- HUB_UI_END
 
 buildUI()
 armGunDuck()

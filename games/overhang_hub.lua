@@ -1,3 +1,4 @@
+-- Shared Hub shell v2026-10-30.1 (2026-10-30)
 -- Overhang Hub v2026-09-02.4 (2026-09-02)
 -- Rungs 2-4. Grab assist resizes client grab sensors; local rods use the game's
 -- own predicted WorldPipe path and send no remote. Server sees resulting player motion only.
@@ -8,7 +9,7 @@
 --            .3 run shared-kit live painters so toggles animate after clicks.
 --            .2 preserve settled rods beyond the stock 40-second Debris cap.
 
-local BUILD_VERSION = "2026-09-02.4"
+local BUILD_VERSION = "2026-10-30.1"
 local EXPECTED_PLACE = 125633828844867
 local EXPECTED_GAME = 9878210988
 local GKEY = "__OVERHANG_HUB"
@@ -61,17 +62,18 @@ cfg.grabExtra = math.clamp(cfg.grabExtra, 0, 10)
 cfg.rodCooldown = math.clamp(cfg.rodCooldown, 0, 2)
 cfg.rodDuration = math.clamp(cfg.rodDuration, 15, 180)
 
-local savePending = false
-local function saveConfig()
-	if savePending then return end
-	savePending = true
-	task.delay(0.5, function()
-		savePending = false
-		local ok, raw = pcall(HttpService.JSONEncode, HttpService, cfg)
-		if ok then pcall(writefile, CONFIG_FILE, raw) end
-	end)
-end
+-- CONFIG_WRITER_BEGIN
+local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
+if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
 
+        local snapshot = cfg
+        local ok, payload = pcall(HttpService.JSONEncode, HttpService, snapshot)
+        if not ok then return false, payload end
+        return pcall(writefile, CONFIG_FILE, payload)
+end})
+local saveConfig, flushConfig, closeConfig = configOwner.save, configOwner.flush, configOwner.close
+-- CONFIG_WRITER_END
 local state = {
 	alive = true, conns = {}, originals = {}, scripts = {}, localRods = {},
 	lastThrow = 0, throws = 0, status = "Ready", screen = nil,
@@ -236,7 +238,13 @@ local function stopFeatures()
 end
 local destroy
 destroy = function()
-	if not state.alive then return end
+	if not state.alive then return true end
+	local saved, saveError = flushConfig()
+	if saved == false then return false, saveError end
+	if state.shell then
+		local ok, why = state.shell.destroy()
+		if ok == false then return false, why end
+	end
 	state.alive = false
 	stopFeatures()
 	if toolConn then toolConn:Disconnect() end
@@ -247,6 +255,7 @@ destroy = function()
 		state.panel:Destroy()
 	end
 	if G[GKEY] == state then G[GKEY] = nil end
+	closeConfig()
 	Log.info("unloaded " .. BUILD_VERSION)
 end
 state.destroy, state.build = destroy, BUILD_VERSION
@@ -263,58 +272,32 @@ connect(UserInputService.InputBegan, function(input, processed)
 	if not processed and input.KeyCode == Enum.KeyCode.K then destroy() end
 end)
 
-local Kit = (HOST and HOST.ui) or loadfile("../scripts/r3st_ui.lua")()
-local screen
-local panel = Instance.new("Frame")
-panel.Name = "OverhangPanel"
-panel.Size = UDim2.fromOffset(760, 560)
-panel.Position = UDim2.new(0.5, -380, 0.5, -280)
-panel.BackgroundColor3 = Kit.COL.bg
-panel.BorderSizePixel = 0
-
--- Hosted modules create no LayerCollector: the panel is reparented directly
--- into hub.lua's identity-gated content host. ScreenGui exists only for the
--- required direct-injection fallback when __R3ST_HOST is absent.
-if not HOST then
-	screen = Instance.new("ScreenGui")
-	screen.Name = "R3ST_Overhang_" .. tostring(math.random(1000, 9999))
-	screen.ResetOnSpawn = false
-	screen.IgnoreGuiInset = true
-	screen.DisplayOrder = 2147483647
-	screen.ZIndexBehavior = Enum.ZIndexBehavior.Global
-	screen.Parent = CoreGui
-	panel.Parent = screen
-	state.screen = screen
+-- HUB_UI_BEGIN
+local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
+local Shell
+Shell = Kit.moduleShell({
+    id = "overhang", title = "Overhang", version = BUILD_VERSION,
+    cfg = cfg, save = function() return saveConfig(true) end, conns = state.conns,
+    tabs = { "Main" },
+    onUnload = function()
+        local handle = getgenv()[GKEY]
+        if handle and type(handle.destroy) == "function" then return handle.destroy() end
+    end,
+    onSettings = function() Shell.show("Main") end,
+})
+local W, H = Shell.W, Shell.host
+local screen, panel, inner = Shell.screen, Shell.root, Shell.inner
+state.shell = Shell
+state.flush = function()
+    local ok, why = flushConfig()
+    if ok == false then return false, why end
+    return Shell.W.flush()
 end
+state.screen = screen
 state.panel = panel
-local H = Kit.host({ screen = screen, root = panel })
-local inner = Instance.new("Frame")
-inner.BackgroundTransparency = 1
-inner.Position = UDim2.fromOffset(H.hosted and 12 or 18, H.hosted and 8 or 14)
-inner.Size = UDim2.new(1, H.hosted and -24 or -36, 1, H.hosted and -16 or -28)
-inner.Parent = panel
-local live = {}
-local W = Kit.bind({ live = live, conns = state.conns, cfg = cfg, save = saveConfig })
-connect(RunService.RenderStepped, function()
-	for _, paint in ipairs(live) do
-		local ok, err = pcall(paint)
-		if not ok then Log.warn("ui paint failed: " .. tostring(err)) end
-	end
-end)
-W.header(inner, { title = "Overhang", version = BUILD_VERSION,
-	subtitle = "Native grab assistance and client-local climbing rods.", gameId = EXPECTED_GAME, placeId = EXPECTED_PLACE })
-local page = Instance.new("ScrollingFrame")
-page.Name = "Main"
-page.BackgroundTransparency = 1
-page.BorderSizePixel = 0
-page.Position = UDim2.fromOffset(0, 116)
-page.Size = UDim2.new(1, 0, 1, -164)
-page.ScrollBarThickness = 3
-page.ScrollBarImageColor3 = Kit.COL.line
-page.CanvasSize = UDim2.new()
-page.Parent = inner
-W.page(page, { width = 700 })
-
+local body = Shell.page("Main")
+local page = body
 W.section(page, "Climbing")
 W.toggle(page, { label = "Grab assist", key = "grabAssist",
 	desc = "Extends the same local GrabBox and HangBox sensors used by low-FPS compensation." })
@@ -334,7 +317,9 @@ W.note(page, "Local rods are visible only to you and may be corrected by the ser
 W.statusRow(page, function() return string.format("Status: %s  •  Local throws: %d", state.status, state.throws) end)
 
 page.CanvasSize = UDim2.fromOffset(0, W.height(page))
-W.footer(inner, { onUnload = destroy, onSettings = function() end, hint = "K = panic unload" })
+
+Shell.ready()
+-- HUB_UI_END
 H.hideBind(function() panel.Visible = not panel.Visible end)
 saveConfig()
 Log.info(string.format("boot %s hosted=%s grab=%s localRods=%s", BUILD_VERSION, tostring(H.hosted), tostring(cfg.grabAssist), tostring(cfg.localRods)))

@@ -1,3 +1,4 @@
+-- Shared Hub shell v2026-10-30.1 (2026-10-30)
 --------------------------------------------------------------------------
 -- Fisch Hub v2026-09-04.16 -- Autofish + pacing limits + vendor ESP
 --
@@ -43,7 +44,7 @@
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 --------------------------------------------------------------------------
 
-local BUILD_VERSION = "fisch-2026-09-04.16"
+local BUILD_VERSION = "2026-10-30.1"
 local EXPECTED_PLACE = 131716211654599
 local EXPECTED_GAME = 5750914919
 local GKEY = "__FISCH_HUB"
@@ -143,24 +144,19 @@ pcall(function()
 	end
 end)
 
-local savePending = false
-local function saveConfig()
-	savePending = false
-	local ok, err = pcall(function()
-		if type(isfolder) == "function" and not isfolder("configs") and type(makefolder) == "function" then
-			makefolder("configs")
-		end
-		writefile(CONFIG_PATH, HttpService:JSONEncode(CFG))
-	end)
-	if not ok then Log.err("config save", err) end
-	return ok
-end
-
-local function queueSave()
-	if savePending then return end
-	savePending = true
-	task.delay(0.5, saveConfig)
-end
+-- CONFIG_WRITER_BEGIN
+local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
+if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
+        if type(isfolder) == "function" and not isfolder("configs") and type(makefolder) == "function" then makefolder("configs") end
+        local snapshot = CFG
+        local ok, payload = pcall(HttpService.JSONEncode, HttpService, snapshot)
+        if not ok then return false, payload end
+        return pcall(writefile, CONFIG_PATH, payload)
+end})
+local saveConfig, flushConfig, closeConfig = configOwner.save, configOwner.flush, configOwner.close
+-- CONFIG_WRITER_END
+local function queueSave() return saveConfig() end
 
 local S = {
 	alive = true,
@@ -947,7 +943,13 @@ end
 
 local destroy
 destroy = function()
-	if not S.alive then return end
+	if not S.alive then return true end
+	local saved, saveError = flushConfig()
+	if saved == false then return false, saveError end
+	if S.shell then
+		local ok, why = S.shell.destroy()
+		if ok == false then return false, why end
+	end
 	S.alive = false
 	stopAuto("Unloaded")
 	espTeardown()
@@ -955,6 +957,7 @@ destroy = function()
 	table.clear(S.conns)
 	if S.screen then pcall(function() S.screen:Destroy() end) end
 	if G[GKEY] == S then G[GKEY] = nil end
+	closeConfig()
 	Log.info("destroy")
 end
 
@@ -991,176 +994,39 @@ new = Kit.new or function(class, props, parent)
 	return inst
 end
 
--- Same window as every other R3ST module (gd2 pattern): one bar, one body.
--- The hub owns its own "Reload module" button on the host page strip above us;
--- we draw no second one. Standalone builds the identical body under gethui().
+-- HUB_UI_BEGIN
 local HOST = G.__R3ST_HOST
-local embed = type(HOST) == "table" and typeof(HOST.host) == "Instance" and HOST or nil
-local screen
-local root
-
-if embed then
-	root = new("Frame", {
-		Name = "FischBody",
-		BackgroundColor3 = COL.bg,
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		Size = UDim2.fromOffset(760, 560),
-	}, embed.host)
-	-- NEVER the hub's host. destroy() calls S.screen:Destroy(), so pointing this
-	-- at embed.host made every unload -- K, a reload, a re-inject -- delete the
-	-- hub's own R3ST_Host_fisch frame. The next mount then parented a perfectly
-	-- healthy panel into an orphaned frame: visible, correct size, rendering
-	-- nowhere, with no error and no destroy line in any log. That was the "UI
-	-- disappears" bug (hub S6.1 r7 -- teardown never destroys the hub host).
-	S.screen = root
-else
-	screen = new("ScreenGui", {
-		Name = "R3ST_Fisch_" .. tostring(math.random(1000, 9999)),
-		ResetOnSpawn = false,
-		IgnoreGuiInset = true,
-		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-	})
-	local host
-	pcall(function()
-		if type(gethui) == "function" then host = gethui() end
-	end)
-	if host and host:IsA("LayerCollector") then
-		root = new("Frame", {
-			Name = "FischBody",
-			BackgroundColor3 = COL.bg,
-			BorderSizePixel = 0,
-			Size = UDim2.fromOffset(760, 560),
-			Position = UDim2.new(0.5, CFG.panelX, 0.5, CFG.panelY),
-			ZIndex = 50,
-		}, host)
-	else
-		screen.Parent = host or LP:FindFirstChildOfClass("PlayerGui") or CoreGui
-		root = new("Frame", {
-			Name = "FischBody",
-			BackgroundColor3 = COL.bg,
-			BorderSizePixel = 0,
-			Size = UDim2.fromOffset(760, 560),
-			Position = UDim2.new(0.5, CFG.panelX, 0.5, CFG.panelY),
-		}, screen)
-	end
-	S.screen = screen
-	local blur = new("BlurEffect", { Name = "R3ST_Fisch_Blur", Size = 4 }, game:GetService("Lighting"))
-	table.insert(S.conns, game:GetService("Lighting").ChildRemoved:Connect(function()
-		if blur.Parent ~= game:GetService("Lighting") then blur:Destroy() end
-	end)) -- teardown safety: our blur dies with the connection set
-end
-S.root = root
-
-if not embed then
-	new("UICorner", { CornerRadius = UDim.new(0, 10) }, root)
-	new("UIStroke", { Color = COL.line, Thickness = 1 }, root)
-	-- drag
-	local dragging, dragStart, startPos
-	root.InputBegan:Connect(function(i)
-		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-			dragging, dragStart, startPos = true, i.Position, root.Position
-		end
-	end)
-	table.insert(S.conns, UserInputService.InputChanged:Connect(function(i)
-		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-			local d = i.Position - dragStart
-			root.Position = UDim2.fromOffset(startPos.X.Offset + d.X, startPos.Y.Offset + d.Y)
-		end
-	end))
-	table.insert(S.conns, UserInputService.InputEnded:Connect(function(i)
-		dragging = false
-	end))
-end
-
--- Title bar: identical to the hub window — "R3ST HUB | <game>" + build stamp.
-local bar = new("Frame", {
-	BackgroundColor3 = COL.panel,
-	BorderSizePixel = 0,
-	Size = UDim2.new(1, 0, 0, 58),
-}, root)
-new("UICorner", { CornerRadius = UDim.new(0, 10) }, bar)
-new("Frame", { BackgroundColor3 = COL.panel, BorderSizePixel = 0,
-	Position = UDim2.fromOffset(0, 46), Size = UDim2.new(1, 0, 0, 12) }, bar)
-new("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 4),
-	Size = UDim2.fromOffset(140, 28), Font = Enum.Font.GothamBold, TextSize = 18,
-	TextColor3 = COL.text, TextXAlignment = Enum.TextXAlignment.Left, Text = "R3ST HUB" }, bar)
-new("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(158, 4),
-	Size = UDim2.fromOffset(240, 28), Font = Enum.Font.GothamMedium, TextSize = 15,
-	TextColor3 = COL.dim, TextXAlignment = Enum.TextXAlignment.Left, Text = "|   Fisch" }, bar)
-new("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 29),
-	Size = UDim2.fromOffset(300, 20), Font = Enum.Font.GothamMedium, TextSize = 10,
-	TextColor3 = COL.dim, TextXAlignment = Enum.TextXAlignment.Left, Text = BUILD_VERSION }, bar)
-local hideBtn = new("TextButton", {
-	BackgroundTransparency = 1, Position = UDim2.new(1, -48, 0, 8),
-	Size = UDim2.fromOffset(34, 34), Font = Enum.Font.GothamBold,
-	TextSize = 14, TextColor3 = COL.dim, Text = "-", AutoButtonColor = false,
-}, bar)
-hideBtn.Visible = not embed
-if not embed then
-	hideBtn.MouseButton1Click:Connect(function()
-		root.Visible = not root.Visible
-	end)
-end
-
--- Embedded: fill the hub's host and scale to fit, exactly like gd2.
-if embed then
-	local uiScale = new("UIScale", { Scale = 1 }, root)
-	root.AnchorPoint = Vector2.new(0.5, 0.5)
-	root.Position = UDim2.fromScale(0.5, 0.5)
-	local function refit()
-		local hs = embed.host.AbsoluteSize
-		if hs.X < 8 or hs.Y < 8 then return end
-		uiScale.Scale = math.min(1, hs.X / 760, hs.Y / 560)
-	end
-	refit()
-	task.defer(refit)
-	table.insert(S.conns, embed.host:GetPropertyChangedSignal("AbsoluteSize"):Connect(refit))
-end
-
--- Body panel (dark, card-like) — same shape as every other module window.
-local body = new("Frame", {
-	BackgroundColor3 = COL.panel,
-	BorderSizePixel = 0,
-	Position = UDim2.fromOffset(10, 68),
-	Size = UDim2.new(1, -20, 1, -78),
-}, root)
-new("UICorner", { CornerRadius = UDim.new(0, 8) }, body)
-new("UIStroke", { Color = COL.line, Thickness = 1 }, body)
-
-local inner = new("Frame", {
-	BackgroundTransparency = 1,
-	Position = UDim2.fromOffset(18, 14),
-	Size = UDim2.new(1, -36, 1, -28),
-}, body)
-
-local live = {}
-local W = Kit.bind({ live = live, conns = S.conns, cfg = CFG, save = queueSave, guard = guard })
-table.insert(S.conns, RunService.RenderStepped:Connect(function()
-	for _, paint in ipairs(live) do
-		local ok, err = pcall(paint)
-		if not ok then Log.err("ui paint", err) end
-	end
-	espStep()
-end))
-W.header(inner, {
-	title = "Fisch",
-	version = BUILD_VERSION,
-	subtitle = "Automatic cast, shake, and reel control using Fisch's live fishing controllers.",
+assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
+local Shell
+Shell = Kit.moduleShell({
+    onMove = function(x, y) CFG.panelX, CFG.panelY = x, y; saveConfig() end,
+    id = "fisch", title = "Fisch", version = BUILD_VERSION,
+    cfg = CFG, save = function() return saveConfig(true) end, conns = S.conns,
+    tabs = { "Main" },
+    onUnload = function()
+        local handle = getgenv()[GKEY]
+        if handle and type(handle.destroy) == "function" then return handle.destroy() end
+    end,
+    onSettings = function() Shell.show("Main") end,
+    guard = guard,
 })
+if not Shell.hosted then
+    Shell.root.AnchorPoint = Vector2.new(0, 0)
+    Shell.root.Position = UDim2.new(0.5, CFG.panelX, 0.5, CFG.panelY)
+end
 
-local page = Instance.new("ScrollingFrame")
-page.Name = "Main"
-page.BackgroundTransparency = 1
-page.BorderSizePixel = 0
-page.Position = UDim2.fromOffset(0, 96)
-page.Size = UDim2.new(1, 0, 1, -144)
-page.ScrollBarThickness = 3
-page.ScrollBarImageColor3 = COL.line
-page.CanvasSize = UDim2.new()
-page.Parent = inner
-W.page(page, { width = 700 })
-
+local W, H = Shell.W, Shell.host
+local screen, panel, inner = Shell.screen, Shell.root, Shell.inner
+local embed = HOST
+local root = panel
+S.screen, S.root, S.shell = screen, root, Shell
+S.flush = function()
+    local ok, why = flushConfig()
+    if ok == false then return false, why end
+    return Shell.W.flush()
+end
+local page = Shell.page("Main")
+table.insert(S.conns, RunService.RenderStepped:Connect(espStep))
 W.section(page, "Autofish")
 W.toggle(page, {
 	label = "Autofish",
@@ -1328,12 +1194,10 @@ task.spawn(function()
 end)
 
 page.CanvasSize = UDim2.fromOffset(0, Kit.height(page))
-W.footer(inner, {
-	onUnload = destroy,
-	onSettings = function() end,
-	hint = "K = panic unload",
-})
 
+
+Shell.ready()
+-- HUB_UI_END
 if CFG.espVendors then
 	-- Rungs 1-2 resume the user's last state; only rung-6 features boot OFF
 	-- (potassium-dev S0.2b). The panel shows it armed and the boot line names it.

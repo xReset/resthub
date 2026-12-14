@@ -1,38 +1,23 @@
--- R3ST Hub v2026-10-29.3 (2026-10-29)
+-- R3ST Hub v2026-12-13.2 (2026-12-13)
+-- 2026-12-13.2: tag the Hub screen and remove orphaned RBXH_ windows after takeover.
+-- 2026-12-13.1: teardown is best-effort (never leaves the old Hub lingering); new Hub ends prior modules.
+-- .2: register PRIMAL: EVOLVED CLOVER (ESP + native auto eat/drink).
+-- .1: register Link Start combat, quest awareness and life-skill assistants.
+-- .3: register RoSiege [BETA] hub module.
+-- .2: update Super Power Training Simulator description.
+-- 2026-12-06.1: register Super Power Training Simulator hub module.
+-- 2026-11-23.1: register Survive 99 Nights hub module.
+-- 2026-11-15.1: Register STAND OUT awareness, native prompts, Auto Garden and local movement.
+-- 2026-11-09.1: register Tower Defense Simulator adaptive native Commander CTA chaining.
+-- 2026-11-08.1: register Attack on Titan Revolution awareness and client gear adapters.
+-- 2026-11-05.1: register SERESGENUS chest/resource awareness and native autosprint.
+-- 2026-11-02.3: ship Bey rewards routing with readable shared controls and recoverable navigation.
+-- 2026-11-02.2: route Aero basketball by universe, retaining the separate legacy adapter.
+-- 2026-11-02.1: register Playground Basketball tutorial/Park Hub controls.
 -- Client UI shell. Re-inject safe; RightShift show/hide; K unload.
--- Changelog:
--- 2026-10-29.3 Manual reports send bounded build metadata, never raw logs or player identity.
--- 2026-10-29.2 Reload once after teleports (no Admin autostart); black/purple notifications.
--- 2026-10-29.1 Register Vantage ESP, held softaim and normal grounded bhop.
--- 2026-10-27.2 Add RoChess local Stockfish module; keep its backend outside the Hub.
--- 2026-10-27.1 Stage shell before teardown; honest reload readiness and opt-in frame captures.
--- 2026-10-26.13-public Keep private report destinations out of public source.
--- 2026-10-26.12-quests Ship Clover profession trials, hymn solver and quest map assistance.
--- 2026-10-26.11-studio Short full-size motion; no row scaling or per-frame minimize reflow.
--- 2026-10-26.10-studio Port approved Studio UI; preserve current game registry and controllers.
--- 2026-10-26.6 Register Bike Universe tuning, stunts and local crash guards.
--- 2026-10-26.5 Register evidence-backed Clover RPG controls and gathering.
--- 2026-10-26.9-studio Sidebar slides at fixed width; clip viewport avoids per-frame page reflow.
--- 2026-10-26.7-studio Spring window/press motion, directional pages, sliding nav and toast.
--- 2026-10-26.6-studio Hideable sidebar, category chips, two-line rows, toast, hotkeys.
--- 2026-10-26.5-studio Iris accent shell, sectioned nav, primary actions, gold stars.
--- 2026-10-26.5 Register evidence-backed Clover RPG controls and gathering.
--- 2026-10-26.4 Suspend hidden settings polling; disable zero-strength blur.
--- 2026-10-26.3 Expand Rally power/grip/brake ranges; keep speed/stability caps.
--- 2026-10-26.2 Add Rally music volume and applied-tune readouts.
--- 2026-10-26.1 Register Backseat Rally tuning and pace-note mute.
--- 2026-10-24.3 Embed Critical Strike in the hub.
--- 2026-10-24.2 Embed Gakuran, Counter Blox, Flee the Facility; drop ten modules.
--- 2026-10-24.1 Unify page layouts, kit settings, navigation and interaction motion.
--- 2026-10-20.5 Remove Combat Warriors registration.
--- 2026-10-20.2 Register Banknote ESP and WideOpen.
--- 2026-10-19.1 Register A Bizarre Day : Classic.
--- 2026-09-23.1 Register Project Slayers 2.
--- .52 Register Twisted.
--- .51 Restore Auto-start Admin setting.
--- .50 Auto-start Admin except in Critical Strike.
+-- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
-local BUILD_VERSION = "2026-10-29.3"
+local BUILD_VERSION = "2026-12-13.2"
 local Runtime
 for _, path in ipairs({ "../scripts/r3st_runtime.lua", "r3st_runtime.lua", "scripts/r3st_runtime.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -62,6 +47,7 @@ local connections = {}
 local screen
 local destroy
 local saveQueued, saveGeneration = false, 0
+local shared = { fallbacks = {} }
 local favoritesMigrated = false
 local rowRefresh = {} -- page name -> function, called when favorites change
 local toggleShown -- show/hide the whole hub, with motion (RightShift)
@@ -215,7 +201,7 @@ state = {
 	autoOpen = true,
 	autoAdmin = true, -- rejoin is automatic, so the ] bar comes back with the hub
 	reduceMotion = false,
-	teleportRecovery = true, -- queue one Hub reload for match/server transfers
+	teleportRecovery = false, -- opt-in: queue one Hub reload for match/server transfers
 	navHidden = false, -- Ctrl+B or the header menu button slides the sidebar away
 }
 local function connect(signal, fn)
@@ -236,8 +222,58 @@ local function pruneConnections()
 	for i = #connections, count + 1, -1 do connections[i] = nil end
 end
 local REGISTRY = {
+	{ id = "tower-defense-simulator", moduleKey = "TowerDefenseSimulator", name = "Tower Defense Simulator", cat = "Strategy",
+		placeId = 3260590327, placeIds = { 3260590327, 5591597781 }, gameId = 1176784616,
+		file = "tower_defense_simulator_hub.lua", embed = true, gkey = "__TDS_HUB",
+		desc = "Adaptive Commander CTA chain using native ability input; session OFF, owned level 2+ towers only.",
+	},
+	{ id = "attack-on-titan-revolution", moduleKey = "AttackOnTitanRevolution", name = "Attack on Titan Revolution", cat = "Combat",
+		placeId = 14012874501, gameId = 4658598196,
+		file = "attack_on_titan_revolution_hub.lua", embed = true, gkey = "__AOTR_HUB",
+		desc = "Titan/player/nape ESP; experimental client gas and nape-contact adapters. No infinite blades bypass.",
+	},
+	{ id = "blade-ball", moduleKey = "BladeBall", name = "Blade Ball", cat = "Combat",
+		placeId = 16281300371, gameId = 4777817887,
+		file = "blade_ball_hub.lua", embed = true, gkey = "__BLADE_BALL_HUB",
+		desc = "Auto block: ping/speed-timed native Block input on the ball targeting you.",
+	},
+	{ id = "the-survival-games", moduleKey = "TheSurvivalGames", name = "The Survival Games", cat = "Survival",
+		placeId = 72106829458460, gameId = 10773741560,
+		file = "the_survival_games_hub.lua", embed = true, gkey = "__SURVIVAL_GAMES_HUB",
+		desc = "Player chams, friend colors, health bars, native parry assist, ranged soft aim and landing camera controls.",
+	},
+	{ id = "primal-evolved", moduleKey = "PrimalEvolved", name = "PRIMAL: EVOLVED CLOVER", cat = "Survival",
+		placeId = 125045292314887, gameId = 10775092853,
+		file = "primal_evolved_hub.lua", embed = true, gkey = "__PRIMALEVOLVED",
+		desc = "Player/creature/sleeper/material/loot ESP and native auto eat/drink. No movement edits.",
+	},
+	{ id = "seresgenus", moduleKey = "Seresgenus", name = "SERESGENUS: EPHEMERALITY [Open-BETA]", cat = "Survival",
+		placeId = 78942134381053, gameId = 10768824785,
+		file = "seresgenus_hub.lua", embed = true, gkey = "__SERESGENUS",
+		desc = "World chest, resource and drop awareness; normal native autosprint. No pickup or durability bypass.",
+	},
+	{ id = "bey-rivals", moduleKey = "BeyRivals", name = "Bey Rivals", cat = "Combat",
+		placeId = 79726149410614, gameId = 10770254650,
+		file = "bey_rivals_hub.lua", embed = true, gkey = "__BEY_RIVALS_HUB",
+		desc = "Eligible reward claims; combat automation blocked pending live observer proof.",
+	},
+	{ id = "basketball-aero", moduleKey = "BasketballAero", name = "Basketball (Aero)", cat = "Sports",
+		placeId = 119587547774646, gameId = 7529591378,
+		file = "playground_basketball.lua", embed = true, gkey = "__PLAYGROUND_BASKETBALL",
+		desc = "Universe-wide Aero adapter: local stamina and keyboard dribble input delay; no shot/steal automation.",
+	},
+	{ id = "playground-basketball", moduleKey = "PlaygroundBasketball", name = "Playground Basketball", cat = "Sports",
+		placeId = 119734765127607, placeIds = { 119734765127607, 18474347948 }, gameId = 6260656796,
+		file = "playground_basketball.lua", embed = true, gkey = "__PLAYGROUND_BASKETBALL",
+		desc = "Experimental shot/dunk timing, local stamina lock, dribble input delay and reach attempts.",
+	},
+	{ id = "drive-highway", moduleKey = "DriveHighway", name = "DRIVE:Highway", cat = "Vehicle",
+		placeId = 120511086614436, gameId = 10768476566, file = "drive_highway_hub.lua", embed = true,
+		gkey = "__DRIVE_HIGHWAY_HUB",
+		desc = "Saved per-car tuning, predictive auto-braking, local contact guard, paint preview and player names.",
+	},
 	{ id = "rochess", moduleKey = "RoChess", name = "RoChess", cat = "Sports",
-		placeId = 139717576471404, gameId = 10768845402, file = "rochess_hub.lua",
+		placeId = 139717576471404, placeIds = { 139717576471404, 130878180532794 }, gameId = 10768845402, file = "rochess_hub.lua",
 		embed = true, gkey = "__ROCHESS_HUB", desc = "Local Stockfish with live board recovery, Elo and move timing." },
 	{ id = "bike-universe", moduleKey = "BikeUniverse", name = "Bike Universe", cat = "Vehicle",
 		placeId = 98628861455414, gameId = 10768284407, file = "bike_universe_hub.lua", embed = true,
@@ -301,9 +337,22 @@ local REGISTRY = {
 		gkey = "__SELL_ORES_HUB",
 		desc = "Auto roll with profit-aware ore buying, crate/furnace chains, upgrades and floors.",
 	},
+	{ id = "super-power-training-simulator", moduleKey = "SPTS", name = "Super Power Training Simulator",
+		cat = "Simulator", placeId = 2202352383, gameId = 767752328, file = "spts_hub.lua", embed = true,
+		gkey = "__SPTS_HUB",
+		desc = "Background MS/JF/PP training at max request rate, free movement, zone teleports with stat requirements.",
+	},
+	{ id = "rosiege", moduleKey = "Rosiege", name = "RoSiege [BETA]", cat = "Shooter",
+		placeId = 125149437999491, gameId = 10775229467, file = "rosiege_hub.lua", embed = true,
+		gkey = "__ROSIEGE", desc = "Enemy chams with names, health bars and last-seen markers; recoil reduction slider.",
+	},
 	{ id = "overhang", moduleKey = "Overhang", name = "Overhang", cat = "Adventure",
 		placeId = 125633828844867, gameId = 9878210988, file = "overhang_hub.lua", embed = true,
 		gkey = "__OVERHANG_HUB", desc = "Native grab assistance and client-local climbing rods.",
+	},
+	{ id = "bizarre-run", moduleKey = "BizarreRun", name = "A Bizarre Run", cat = "Racing",
+		placeId = 108055619068945, gameId = 9867225552, file = "bizarre_run_hub.lua", embed = true,
+		gkey = "__BIZARRE_RUN_HUB", desc = "Horse no-crash, stay mounted, stamina, speed, cooldowns and player ESP.",
 	},
 	{ id = "illegal-soccer", moduleKey = "IllegalSoccer", name = "Illegal Soccer", cat = "Sports",
 		placeId = 126987974021910, gameId = 10155360168, file = "illegal_soccer_hub.lua",
@@ -318,6 +367,16 @@ local REGISTRY = {
 		gameId = 7497471789, file = "mafia_hub.lua", embed = true, gkey = "__MAFIA_HUB",
 		desc = "Disguise-to-username roster, life-state ESP, round and vote readout.",
 	},
+	{ id = "violence-district", moduleKey = "ViolenceDistrict", name = "Violence District", cat = "Survival",
+		placeId = 93978595733734, gameId = 6739698191, file = "violence_district_hub.lua",
+		embed = true, gkey = "__VIOLENCE_DISTRICT_HUB",
+		desc = "Survivor/hunter tracking, generator checks and categorized interactable ESP.",
+	},
+	{ id = "ninety-nine-nights", moduleKey = "NinetyNineNights", name = "Survive 99 Nights",
+		cat = "Survival", placeId = 126509999114328, gameId = 7326934954,
+		file = "ninety_nine_nights_hub.lua", embed = true, gkey = "__NINETYNINENIGHTS",
+		desc = "Kill/chop aura, auto fuel, bring food/items, eat/heal, chests, ESP, movement, teleports.",
+	},
 	{ id = "evade", moduleKey = "Evade", name = "Evade", cat = "Survival", placeId = 9872472334,
 		gameId = 3647333358, file = "evade_kit.lua", embed = true, gkey = "__EVADE_KIT",
 		desc = "Bhop, first-person body, revive and awareness kit.",
@@ -330,6 +389,11 @@ local REGISTRY = {
 	{ id = "counterblox", moduleKey = "Counterblox", name = "Counter Blox", cat = "Shooter",
 		placeId = 301549746, gameId = 115797356, file = "counterblox_esp.lua",
 		embed = true, gkey = "__CB_ESP", desc = "Player and bomb ESP.",
+	},
+	{ id = "stand-out", moduleKey = "StandOut", name = "STAND OUT", cat = "RPG",
+		placeId = 128828638194450, gameId = 8172250815, file = "stand_out_hub.lua",
+		embed = true, gkey = "__STAND_OUT_HUB",
+		desc = "Awareness/objectives, dash/backward sprint, native escape/meteor prompts, Auto Garden and D'Arby advice.",
 	},
 	{ id = "cold-war", moduleKey = "ColdWar", name = "Cold War", cat = "Shooter",
 		placeId = 13687899540,
@@ -380,6 +444,11 @@ local REGISTRY = {
 		gkey = "__ABD_ITEM_ESP",
 		desc = "Dropped-item ESP including Banknotes, arrows, fruits and "
 			.. "masks; saved filters, music and collection sweep.",
+	},
+	{ id = "link-start", moduleKey = "LinkStart", name = "Link Start", cat = "RPG",
+		placeId = 126607615038559, gameId = 10773025436,
+		file = "link_start_hub.lua", embed = true, gkey = "__LINK_START_HUB",
+		desc = "Timed mob parry, quest-priority ESP, native autosprint, gathering skill checks, hook/reel assist and teleport gates.",
 	},
 	{ id = "clover-rpg", moduleKey = "CloverRPG", name = "Clover RPG", cat = "RPG",
 		placeId = 8248288152, placeIds = {8248288152, 8248164019}, gameId = 3164482049,
@@ -471,21 +540,27 @@ local function saveConfig(force)
 	if not alive or (not force and not state.autosave) then return end
 	local function write()
 		local ok, raw = pcall(HttpService.JSONEncode, HttpService, state)
-		if not ok then return false, raw end
-		return pcall(writefile, CONFIG_FILE, raw)
+		local saved, reason = false, raw
+		if ok then saved, reason = pcall(writefile, CONFIG_FILE, raw) end
+		if saved then shared.saveError = nil else shared.saveError = tostring(reason) end
+		if root then root:SetAttribute("R3ST_SaveError", shared.saveError) end
+		if not saved and launchToast then setLaunchToast("Hub settings were not saved. Try Save configuration again.", true) end
+		return saved, reason
 	end
 	if force then
+		saveGeneration += 1
 		local ok, reason = write()
-		if ok then saveGeneration += 1; saveQueued = false end
+		saveQueued = not ok
 		return ok, reason
 	end
-	if saveQueued then return end
+	if saveQueued and not shared.saveError then return end
 	saveQueued = true
+	shared.saveError = nil
 	local generation = saveGeneration
 	task.delay(0.4, function()
 		if not alive or generation ~= saveGeneration then return end
-		saveQueued = false
-		write()
+		local ok = write()
+		saveQueued = not ok
 	end)
 end
 loadConfig()
@@ -540,22 +615,22 @@ end
 local function interactive(hit, surface, base, opts)
 	opts = opts or {}
 	local edge = surface:FindFirstChildOfClass("UIStroke")
-	local inside, down = false, false
+	local inside, down, focused = false, false, false
 	local function paint()
 		local normal = type(base) == "function" and base() or C[base or "panel"]
 		local lifted = opts.hover and opts.hover() or C.rowHover
 		tween(
 			surface,
 			{ BackgroundColor3 = down and (opts.hover and normal or C.line)
-				or (inside and lifted or normal) },
+				or ((inside or focused) and lifted or normal) },
 			MOTION.fast
 		)
 		if surface:GetAttribute("R3ST_Nav") then
-			tween(surface, { BackgroundTransparency = (inside or down) and 0.3 or 1 }, MOTION.fast)
+			tween(surface, { BackgroundTransparency = (inside or focused or down) and 0.3 or 1 }, MOTION.fast)
 		end
 		if edge then
 			local rest = opts.edge and opts.edge() or C.line
-			tween(edge, { Color = down and C.accent
+			tween(edge, { Color = (down or focused) and C.accent
 				or (inside and (rest == C.line and C.lineStrong or rest) or rest) }, MOTION.fast)
 		end
 	end
@@ -568,7 +643,10 @@ local function interactive(hit, surface, base, opts)
 		down = false
 		paint()
 	end)
-	-- Press sinks the surface; release springs it back.
+	-- Native keyboard/gamepad selection receives the same feedback as hover.
+	connect(hit.SelectionGained, function() focused = true; paint() end)
+	connect(hit.SelectionLost, function() focused = false; down = false; paint() end)
+	-- Keep the existing small press feedback within the kit's motion contract.
 	local function press(on)
 		if surface.AbsoluteSize.X > 240 or surface.AbsoluteSize.Y > 80 then return end
 		local s = surface:FindFirstChildOfClass("UIScale")
@@ -577,7 +655,7 @@ local function interactive(hit, surface, base, opts)
 		if on then
 			tween(s, { Scale = 0.98 }, 0.08)
 		else
-			tween(s, { Scale = 1 }, MOTION.spring, "spring")
+			tween(s, { Scale = 1 }, MOTION.base)
 		end
 	end
 	connect(hit.MouseButton1Down, function()
@@ -692,6 +770,7 @@ screen = mk("ScreenGui", {
 	ZIndexBehavior = Enum.ZIndexBehavior.Global, DisplayOrder = 2147483647,
 }, core)
 pcall(sethiddenproperty, screen, "OnTopOfCoreBlur", true)
+pcall(function() screen:SetAttribute("R3STHubScreen", BUILD_VERSION) end)
 blur = mk("BlurEffect", { Name = screen.Name .. "_Blur", Size = state.blur }, Lighting)
 local shade = mk(
 	"Frame",
@@ -748,28 +827,15 @@ local brand = label(header, "R3ST <font transparency=\"0.45\">HUB</font>",
 	UDim2.fromOffset(116, 34), UDim2.fromOffset(102, 15), 20, C.text, true)
 brand.RichText = true
 brand.Font = FONT.heavy
--- Session pill: which game this inject matched, with a live dot.
-local experienceLabel = mk("Frame", {
-	Name = "R3ST_SessionPill", AutomaticSize = Enum.AutomaticSize.X,
-	Size = UDim2.fromOffset(0, 28), Position = UDim2.fromOffset(226, 18),
-	BackgroundColor3 = activeEntry and C.accentSoft or C.card, BorderSizePixel = 0,
-}, header)
-round(experienceLabel, 13)
-local pillEdge = stroke(experienceLabel)
-pillEdge.Color = activeEntry and C.accent or C.line
-pillEdge.Transparency = activeEntry and 0.55 or 0
-mk("UIPadding", { PaddingLeft = UDim.new(0, 24), PaddingRight = UDim.new(0, 12) }, experienceLabel)
-local pillDot = mk("Frame", {
-	Size = UDim2.fromOffset(7, 7), AnchorPoint = Vector2.new(0, 0.5),
-	Position = UDim2.new(0, -13, 0.5, 0), BorderSizePixel = 0,
-	BackgroundColor3 = activeEntry and C.good or C.faint,
-}, experienceLabel)
-round(pillDot, 4)
-local pillText = label(experienceLabel,
-	activeEntry and activeEntry.name or "Unsupported place",
-	UDim2.fromOffset(0, 28), UDim2.new(), 13, activeEntry and C.text or C.dim, true)
-pillText.AutomaticSize = Enum.AutomaticSize.X
-mk("UISizeConstraint", { MaxSize = Vector2.new(320, 28) }, experienceLabel)
+shared.versionLabel = label(header, "", UDim2.fromOffset(400, 18), UDim2.fromOffset(103, 42), 12, C.dim)
+shared.versionLabel.Name = "R3ST_BuildLabel"
+shared.versionLabel.Font = FONT.body
+shared.versionLabel.TextTruncate = Enum.TextTruncate.AtEnd
+shared.buildLabel = function()
+	shared.versionLabel.Text = "Hub v" .. BUILD_VERSION
+end
+shared.buildLabel()
+-- Game identity belongs to the sidebar and module header, not a second pill.
 local minimize = iconButton(header, "minus", UDim2.fromOffset(36, 34), UDim2.new(1, -92, 0, 15))
 local close, closeIcon =
 	iconButton(header, "close", UDim2.fromOffset(36, 34), UDim2.new(1, -48, 0, 15))
@@ -918,24 +984,47 @@ local function applyThumbnail(imageObj, entry)
 end
 local function unmountModule(id)
 	local record = mountedModules[id]
-	if not record then return end
+	if not record then return true end
 	local handle = G[record.gkey]
 	if type(handle) == "table" then
 		local fn = handle.detach or handle.destroy or handle.unload
-		if type(fn) == "function" then pcall(fn) end
+		if type(fn) == "function" then
+			local ok, result, reason = pcall(fn)
+			if not ok or result == false then return false, tostring(reason or result) end
+		end
 	end
 	local persistent = type(handle) == "table" and type(handle.detach) == "function"
 	hubLog("info", (persistent and "detached " or "unmounted ") .. record.name)
 	mountedModules[id] = nil
 	if lastMounted and lastMounted.id == id then lastMounted = nil end
+	return true
 end
-local function unmountAll()
-	for id in pairs(mountedModules) do
-		unmountModule(id)
+local function unmountAll(force)
+	-- Reject known save failures before stopping any other controller (unless forced).
+	for _, record in pairs(mountedModules) do
+		local handle = G[record.gkey]
+		if type(handle) == "table" and type(handle.flush) == "function" then
+			local ok, result, reason = pcall(handle.flush)
+			if not ok or result == false then
+				if not force then return false, tostring(reason or result) end
+				hubLog("warn", "flush failed for " .. record.name .. ": " .. tostring(reason or result))
+			end
+		end
 	end
+	for id, record in pairs(mountedModules) do
+		local ok, reason = unmountModule(id)
+		if ok == false then
+			if not force then return false, reason end
+			hubLog("warn", "forced unmount of " .. record.name .. " after: " .. tostring(reason))
+			mountedModules[id] = nil
+		end
+	end
+	if force then lastMounted = nil end
+	return true
 end
 local function runModule(entry, host, fresh)
-	local ok, err, touched = Runtime.runModule({ globals = G, entry = entry, host = host,
+	local ok, err, touched, recovered = Runtime.runModule({ globals = G, entry = entry, host = host,
+		fallbacks = shared.fallbacks,
 		fresh = fresh, load = loadModule, transport = host and {
 			host = host, width = host.AbsoluteSize.X > 0 and host.AbsoluteSize.X or CONTENT_W - 24,
 			height = host.AbsoluteSize.Y > 0 and host.AbsoluteSize.Y or BODY_H - 24,
@@ -943,13 +1032,15 @@ local function runModule(entry, host, fresh)
 			contract = SHELL_CONTRACT, ui = UIKit, back = function() setPage("Home") end,
 		} or nil })
 	if not ok then
-		if touched and entry.id then mountedModules[entry.id] = nil end
+		if touched and not recovered and entry.id then mountedModules[entry.id] = nil end
+		if shared.buildLabel then shared.buildLabel() end
 		hubLog("warn", entry.file .. ": " .. tostring(err)); return false, err
 	end
 	if host and entry.gkey then
 		lastMounted = { gkey = entry.gkey, name = entry.name, id = entry.id }
 		mountedModules[entry.id] = lastMounted
 	end
+	if shared.buildLabel then shared.buildLabel() end
 	hubLog("info", "module mounted " .. entry.file .. "; gameplay outcomes not verified")
 	if entry.placeId then noteRecent(entry) end
 	return true
@@ -1032,15 +1123,15 @@ local function makeGameRow(parent, entry, y, width)
 		row,
 		ready and "Supported here" or "Join to use",
 		UDim2.fromOffset(104, 24), UDim2.new(1, -96, 0.5, 0), 13,
-		ready and C.good or C.faint, ready
+		ready and C.good or C.dim, ready
 	)
 	status.AnchorPoint = Vector2.new(1, 0.5)
 	status.TextXAlignment = Enum.TextXAlignment.Right
 	local category = mk("TextLabel", {
 		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -212, 0.5, 0),
 		Size = UDim2.fromOffset(0, 26), AutomaticSize = Enum.AutomaticSize.X,
-		BackgroundColor3 = C.accentSoft, BorderSizePixel = 0, Text = entry.cat or "",
-		TextColor3 = C.accentText, Font = FONT.bold, TextSize = 12,
+		BackgroundColor3 = C.row, BorderSizePixel = 0, Text = entry.cat or "",
+		TextColor3 = C.dim, Font = FONT.semi, TextSize = 12,
 	}, row)
 	round(category, 13)
 	mk("UIPadding", { PaddingLeft = UDim.new(0, 11), PaddingRight = UDim.new(0, 11) }, category)
@@ -1102,8 +1193,9 @@ local function scrollList(parent, pos, size)
 	}, parent)
 	return list
 end
-local function emptyState(parent, title, body, iconName)
-	local card = card(parent, UDim2.new(1, -SPACE.sm, 0, 96))
+local function emptyState(parent, title, body, iconName, action)
+	local card = card(parent, UDim2.new(1, -SPACE.sm, 0, action and 152 or 96))
+	card.Name = "R3ST_EmptyState"
 	-- Icon tile on the left so an empty page reads as intentional, not broken.
 	local tile = mk("Frame", {
 		Size = UDim2.fromOffset(40, 40), Position = UDim2.fromOffset(16, 18),
@@ -1116,6 +1208,11 @@ local function emptyState(parent, title, body, iconName)
 	local b = label(card, body, UDim2.new(1, -88, 0, 48), UDim2.fromOffset(72, 40), 13, C.dim)
 	b.TextWrapped = true
 	b.TextYAlignment = Enum.TextYAlignment.Top
+	if action then
+		local recover = button(card, action.label, UDim2.new(1, -88, 0, 40), UDim2.fromOffset(72, 100))
+		recover.Name = "R3ST_EmptyAction"
+		connect(recover.Activated, action.run)
+	end
 	return card
 end
 local function newPage(name)
@@ -1142,16 +1239,18 @@ local home = newPage("Home")
 pageHeader(home, "Home")
 local search = mk("TextBox", {
 	Size = UDim2.fromOffset(240, 40), Position = UDim2.new(1, -260, 0, 18), BackgroundColor3 = C.bg,
-	BorderSizePixel = 0, PlaceholderText = "Search by name, category or feature   (Ctrl+F)",
+	Name = "R3ST_Search", BorderSizePixel = 0,
+	PlaceholderText = "Search games, categories or features (Ctrl+F)",
 	Text = "",
-	TextColor3 = C.text, PlaceholderColor3 = C.faint, Font = FONT.semi, TextSize = 15,
+	TextColor3 = C.text, PlaceholderColor3 = C.dim, Font = FONT.semi, TextSize = 15,
 	ClearTextOnFocus = false,
 }, home)
 search.TextXAlignment = Enum.TextXAlignment.Left
 mk("UIPadding", {
 	PaddingLeft = UDim.new(0, 38), PaddingRight = UDim.new(0, 40),
 }, search)
-local searchIcon = icon(home, "search", 17, C.dim, UDim2.fromOffset(37, 76))
+-- UIPadding also offsets child layout: compensate so adornments stay in the gutters.
+local searchIcon = icon(search, "search", 17, C.dim, UDim2.fromOffset(14 - 38, 12))
 if searchIcon and #searchIcon:GetChildren() == 0 then
 	-- Keep the glyph inside the kit icon frame when older kits lack search.
 	local lens = mk("Frame", {
@@ -1180,17 +1279,22 @@ connect(search.MouseEnter, function() searchHover = true; paintSearch() end)
 connect(search.MouseLeave, function() searchHover = false; paintSearch() end)
 -- Clear: appears only with a query, one click restores the full list.
 local searchClear = mk("TextButton", {
-	Name = "R3ST_SearchClear", Size = UDim2.fromOffset(28, 28),
-	Position = UDim2.new(1, -58, 0, 76), BackgroundColor3 = C.row, BorderSizePixel = 0,
+	Name = "R3ST_SearchClear", Size = UDim2.fromOffset(40, 40),
+	Position = UDim2.new(1, 0, 0, 0), BackgroundColor3 = C.bg, BorderSizePixel = 0,
 	Text = "", AutoButtonColor = false, Visible = false, ZIndex = 3,
-}, home)
-round(searchClear, 7)
-local clearIcon = icon(searchClear, "close", 12, C.dim, UDim2.fromScale(0.5, 0.5),
+}, search)
+searchClear:SetAttribute("R3ST_Label", "Clear search")
+round(searchClear, 10)
+interactive(searchClear, searchClear, "bg")
+local clearIcon = icon(searchClear, "close", 14, C.dim, UDim2.fromScale(0.5, 0.5),
 	Vector2.new(0.5, 0.5))
 if clearIcon then clearIcon.ZIndex = 4 end
 connect(searchClear.MouseEnter, function() iconColor(clearIcon, C.text) end)
 connect(searchClear.MouseLeave, function() iconColor(clearIcon, C.dim) end)
-connect(searchClear.Activated, function() search.Text = "" end)
+connect(searchClear.Activated, function()
+	search.Text = ""
+	search:CaptureFocus()
+end)
 -- Category chips: one tap narrows the list; they combine with the search text.
 local chipStrip = mk("ScrollingFrame", {
 	Name = "R3ST_CategoryChips", Position = UDim2.fromOffset(24, 118),
@@ -1210,25 +1314,25 @@ round(featured, 12)
 stroke(featured)
 icon(featured, "bolt", 17, C.accentText, UDim2.fromOffset(16, 16))
 label(
-	featured, "Jump back in", UDim2.fromOffset(300, 26), UDim2.fromOffset(40, 12), 18, C.text,
+	featured, "Jump back in", UDim2.new(1, -220, 0, 26), UDim2.fromOffset(40, 12), 18, C.text,
 	true
 )
 local sessionDesc = label(
 	featured,
-	activeEntry and (activeEntry.name .. " is ready here — open its tab in the sidebar")
-		or "No module matches this PlaceId. Cards below stay browsable and inert.",
+	activeEntry and (activeEntry.name .. " is available in this server.")
+		or "Join a supported game to use its module. You can browse all games below.",
 	UDim2.new(1, -28, 0, 18), UDim2.fromOffset(16, 40), 13,
 	C.dim
 )
 if activeEntry then
 	local open = primaryButton(
-		featured, "Open " .. activeEntry.name,
-		UDim2.fromOffset(230, 38), UDim2.new(1, -246, 0, 14)
+		featured, "Open module",
+		UDim2.fromOffset(148, 38), UDim2.new(1, -164, 0, 12)
 	)
 	open.TextSize = 15
 	connect(open.Activated, function() openGame(activeEntry) end)
 end
-sessionDesc.Size = UDim2.new(1, activeEntry and -270 or -28, 0, 18)
+sessionDesc.Size = UDim2.new(1, -32, 0, 18)
 sessionDesc.TextTruncate = Enum.TextTruncate.AtEnd
 local featuredScroll = mk("ScrollingFrame", {
 	Position = UDim2.fromOffset(8, 68), Size = UDim2.new(1, -16, 0, 116),
@@ -1333,10 +1437,12 @@ end
 for _, entry in ipairs(homeOrder) do
 	gameRows[entry.name] = makeGameRow(allList, entry, 0, -8)
 end
-local noResults = emptyState(allList, "No matching games",
-	"Try a shorter name, another category, or clear the search.", "search")
-noResults.Visible = false
 local homeFilter = { cat = "All", first = nil, chips = {} }
+local noResults = emptyState(allList, "No matching games",
+	"Try another name or reset the search and category.", "search", {
+		label = "Reset filters", run = function() homeFilter.reset() end,
+	})
+noResults.Visible = false
 local function refreshHomeList()
 	local q = string.lower(search.Text):match("^%s*(.-)%s*$")
 	searchClear.Visible = search.Text ~= ""
@@ -1357,7 +1463,7 @@ local function refreshHomeList()
 		end
 	end
 	noResults.Visible = shown == 0
-	allList.CanvasSize = UDim2.fromOffset(0, shown == 0 and 100 or y)
+	allList.CanvasSize = UDim2.fromOffset(0, shown == 0 and 160 or y)
 	local scope = homeFilter.cat == "All" and "All games" or homeFilter.cat
 	resultCount.Text = (shown == registryCount) and (scope .. " · " .. tostring(shown))
 		or (scope .. " · " .. tostring(shown) .. " of " .. tostring(registryCount))
@@ -1374,6 +1480,7 @@ do
 			local on = name == homeFilter.cat
 			tween(chip, { BackgroundColor3 = on and C.accent or C.card,
 				TextColor3 = on and C.white or C.dim }, MOTION.fast)
+			chip:SetAttribute("R3ST_Selected", on)
 			chip:FindFirstChildOfClass("UIStroke").Color = on and C.accent or C.line
 		end
 	end
@@ -1399,6 +1506,14 @@ do
 			refreshHomeList()
 			allList.CanvasPosition = Vector2.new()
 		end)
+	end
+	homeFilter.reset = function()
+		homeFilter.cat = "All"
+		search.Text = ""
+		paintChips()
+		refreshHomeList()
+		allList.CanvasPosition = Vector2.new()
+		search:CaptureFocus()
 	end
 	paintChips()
 end
@@ -1428,11 +1543,10 @@ rowRefresh.Favorites = function()
 	if y == 0 then
 		emptyState(
 			favList, "Nothing starred yet",
-			"Star any game on Home. Up to six session shortcuts keep "
-				.. "your current game, favorites and recent launches close.",
-			"starOn"
+			"Star games on Home to keep them close.",
+			"starOn", { label = "Browse games", run = function() setPage("Home") end }
 		)
-		y = 100
+		y = 160
 	end
 	favList.CanvasSize = UDim2.fromOffset(0, y)
 end
@@ -1456,11 +1570,10 @@ local function refreshRecent()
 	if y == 0 then
 		emptyState(
 			recentList, "No launches recorded",
-			"A module is added here the moment the hub successfully "
-				.. "loads it — embedded or standalone.",
-			"clock"
+			"Modules appear here after they load successfully.",
+			"clock", { label = "Browse games", run = function() setPage("Home") end }
 		)
-		y = 100
+		y = 160
 	end
 	recentList.CanvasSize = UDim2.fromOffset(0, y)
 end
@@ -1475,8 +1588,10 @@ connect(clearRecent.Activated, function()
 end)
 local function makeHostPage(name, entry, subtitle)
 	local p = newPage(name)
-	local status = pageHeader(p, name, subtitle, true)
-	status.Size = UDim2.new(1, -180, 0, 16)
+	-- The module owns its heading. This strip is only for loading and errors.
+	local status = label(p, "", UDim2.new(1, -180, 0, 22),
+		UDim2.fromOffset(20, 10), 14, C.dim)
+	status.Visible = false
 	local reload = button(p, "Reload module", UDim2.fromOffset(130, 26), UDim2.new(1, -146, 0, 9))
 	reload.TextSize = 13
 	reload.Name = "R3ST_Reload_" .. tostring(entry.id)
@@ -1509,17 +1624,19 @@ local function makeHostPage(name, entry, subtitle)
 	hostPages[entry.id] = { page = p, host = host, reload = reload, entry = entry }
 	local function mount(force)
 		if mountedModules[entry.id] and not force then return true end
-		status.Text = "loading " .. entry.file .. "..."
+		status.Text = "Loading " .. entry.name .. "…"
 		status.TextColor3 = C.dim
+		status.Visible = true
 		local live = ensureHost()
 		local ok, err = runModule(entry, live, force and true or false)
 		if ok then
-			status.Text = "●  " .. entry.file .. " embedded · " .. (entry.desc or "")
-			status.TextColor3 = C.good
+			status.Text = ""
+			status.Visible = false
 			if rowRefresh.Recent then rowRefresh.Recent() end
 		else
 			status.Text = tostring(err)
 			status.TextColor3 = C.bad
+			status.Visible = true
 			-- Preserve a working panel after a compile/preflight failure.
 			if #ensureHost():GetChildren() == 0 then
 				emptyState(ensureHost(), "Could not load " .. entry.file, tostring(err))
@@ -1723,9 +1840,10 @@ if UIKit then
 		conns = connections, live = {}, cfg = state,
 		isVisible = function() return UIKit.isVisible(settingsScroll) end,
 		save = function()
-			if alive then saveConfig(true) end
+			if alive then return saveConfig(true) end
 		end,
 	})
+	shared.settings = widgets
 	widgets.page(settingsScroll, { width = CONTENT_W - 2 * SPACE.xl, columns = 1 })
 	widgets.section(settingsScroll, "Appearance")
 	local themeRow = widgets.note(settingsScroll, "")
@@ -1771,8 +1889,8 @@ if UIKit then
 			end,
 		},
 		{
-			section = "Configuration", label = "Autosave", key = "autosave",
-			desc = "Hub and modules keep separate config files.",
+			section = "Configuration", label = "Autosave Hub layout", key = "autosave",
+			desc = "Game settings keep their own save rules.",
 		},
 		{
 			section = "Configuration", label = "Auto-start Admin", key = "autoAdmin",
@@ -1847,7 +1965,7 @@ do
 		{ "Config", CONFIG_FILE },
 		{ "Log", "logs/rbx_hub.log" },
 		{ "Keys", "RightShift show/hide  ·  K unload hub and any embedded module" },
-		{ "Posture", "Rung 2 — client-created UI only. No remotes, no game state." },
+		{ "Posture", "UI shell; loaded modules and anti-idle can send input or change game state." },
 	}
 	local y = 0
 	for _, f in ipairs(facts) do
@@ -2058,21 +2176,43 @@ do
 	end)
 	hubLog("info", "anti-idle armed (always-on, no toggle)")
 end
-destroy = function()
-	if not alive then return end
-	if saveQueued then saveConfig(true) end
-	profiler.stop("Hub unloaded")
+shared.flush = function()
+	if shared.settings then
+		local ok, reason = shared.settings.flush()
+		if ok == false then return false, reason end
+	end
+	if saveQueued then return saveConfig(true) end
+	return true
+end
+destroy = function(force)
+	-- force == true (replacement Hub / unload): every step runs even if an earlier one throws,
+	-- so a single bad module can no longer leave the whole Hub resident.
+	if not alive then return true end
+	force = force == true
+	local okFlush, saved, reason = pcall(shared.flush)
+	if not okFlush or saved == false then
+		if not force then return false, tostring(okFlush and reason or saved) end
+		hubLog("warn", "save flush failed during forced unload: " .. tostring(okFlush and reason or saved))
+	end
+	local okUnmount, stopped, why = pcall(unmountAll, force)
+	if not okUnmount or stopped == false then
+		if not force then return false, tostring(okUnmount and why or stopped) end
+		hubLog("warn", "unmount error during forced unload: " .. tostring(okUnmount and why or stopped))
+	end
 	alive = false
-	toast.cancel()
-	if handoff.disarm() then hubLog("info", "teleport handoff voided by unload") end -- no-op if a replacement owns it
-	unmountAll()
+	pcall(profiler.stop, "Hub unloaded")
+	pcall(toast.cancel)
+	pcall(function()
+		if handoff.disarm() then hubLog("info", "teleport handoff voided by unload") end -- no-op if a replacement owns it
+	end)
 	for _, c in ipairs(connections) do
 		pcall(function() c:Disconnect() end)
 	end
-	if screen then screen:Destroy() end
-	if blur then blur:Destroy() end
+	if screen then pcall(function() screen:Destroy() end) end
+	if blur then pcall(function() blur:Destroy() end) end
 	if G[GKEY] and G[GKEY].destroy == destroy then G[GKEY] = nil end
 	G[HOST_KEY] = nil
+	return true
 end
 local RELOAD_LOG = "logs/r3st_reload.log"
 local function reloadWrite(text)
@@ -2267,14 +2407,14 @@ local function sendReport()
 	return false, "receiver returned " .. tostring(code)
 end
 local api = {
-	flush = function() if saveQueued then return saveConfig(true) end end,
+	flush = shared.flush,
 	destroy = destroy, build = BUILD_VERSION, reload = reload, status = hubStatus,
 	targets = reloadTargets, inspect = hubInspect, contract = SHELL_CONTRACT, logFile = RELOAD_LOG,
 	report = sendReport, reportPreview = buildReport, profile = profiler,
 	notify = setLaunchToast, handoff = function() return handoff.status(state.teleportRecovery) end,
 }
 if UIKit and UIKit.resizeGrip then
-	UIKit.resizeGrip(root, {
+	shared.resize, shared.resizeConns = UIKit.resizeGrip(root, {
 		min = Vector2.new(MIN_W, MIN_H),
 		onCommit = function()
 			fit()
@@ -2282,6 +2422,7 @@ if UIKit and UIKit.resizeGrip then
 			saveConfig(true)
 		end,
 	})
+	for _, connection in ipairs(shared.resizeConns or {}) do connections[#connections + 1] = connection end
 end
 local shown = true
 do
@@ -2325,7 +2466,7 @@ do
 	root.Visible = false
 	toggleShown(true)
 end
-connect(close.Activated, destroy)
+connect(close.Activated, function() destroy(true) end)
 local minimized, restoreH = false, H
 connect(minimize.Activated, function()
 	minimized = not minimized
@@ -2387,7 +2528,7 @@ connect(UIS.InputBegan, function(i, gp)
 		return
 	end
 	if ctrl then return end
-	if i.KeyCode == Enum.KeyCode.K then destroy() end
+	if i.KeyCode == Enum.KeyCode.K then destroy(true) end
 end)
 do
 	local navToggle =
@@ -2411,7 +2552,7 @@ do
 		local mini = root:GetAttribute("R3ST_Minimized") == true
 		if w == lastW and h == lastH and hidden == lastHidden and mini == lastMinimized then return end
 		lastW, lastH, lastHidden, lastMinimized = w, h, hidden, mini
-		local d = (animate and not state.reduceMotion and not mini) and 0.24 or 0
+		local d = (animate and not state.reduceMotion and not mini) and MOTION.base or 0
 		navTicket += 1
 		local ticket = navTicket
 		sidebar.Visible = not mini and (not hidden or d > 0)
@@ -2428,7 +2569,6 @@ do
 			end)
 		end
 		iconColor(navToggle:FindFirstChild("R3ST_Icon"), hidden and C.accentText or C.dim)
-		experienceLabel.Visible = w >= 700
 		local short = h < 620
 		featured.Visible = not short
 		resultCount.Position = UDim2.fromOffset(24, short and 164 or 366)
@@ -2511,6 +2651,44 @@ handoff.watch(game:GetService("Players").LocalPlayer, game:GetService("TeleportS
 	if failed then setLaunchToast("Teleport failed — Hub reload stays armed", true)
 	elseif saveQueued then saveConfig(true) end
 end)
+-- Runtime calls this only when the previous Hub's own destroy threw: end every module it
+-- may have left running (registry + general rows) and any orphaned Hub GUI.
+function scope.endPrior(why)
+	hubLog("warn", "old Hub teardown failed (" .. tostring(why) .. "); ending its modules")
+	local seen = {}
+	for _, list in ipairs({ REGISTRY, GENERAL }) do
+		for _, entry in ipairs(list) do
+			local key = entry.gkey
+			local handle = key and not seen[key] and G[key]
+			seen[key or ""] = true
+			if type(handle) == "table" and entry.id ~= "admin" then
+				local fn = handle.destroy or handle.unload
+				if type(fn) == "function" then
+					local ok, err = pcall(fn)
+					hubLog(ok and "info" or "warn", "ended prior " .. tostring(entry.name) .. (ok and "" or (": " .. tostring(err))))
+				end
+				if G[key] == handle then G[key] = nil end
+			end
+		end
+	end
+	if UIKit and UIKit.sweepHubGuis then pcall(UIKit.sweepHubGuis, screen) end
+end
+-- Runs after every takeover: an old Hub whose screen:Destroy() threw leaves an orphaned
+-- window. Hub screens are RBXH_<n> (pre-12-13 builds carry no tag); keep only ours.
+function scope.afterTakeover()
+	local Lighting = game:GetService("Lighting")
+	for _, parent in ipairs({ core, CoreGui }) do
+		for _, child in ipairs(parent and parent:GetChildren() or {}) do
+			if child ~= screen and child:IsA("ScreenGui")
+				and (child:GetAttribute("R3STHubScreen") ~= nil or child.Name:match("^RBXH_%d+$")) then
+				local ok = pcall(function() child:Destroy() end)
+				hubLog(ok and "info" or "warn", "removed orphaned Hub window " .. child.Name)
+				local oldBlur = Lighting:FindFirstChild(child.Name .. "_Blur")
+				if oldBlur then pcall(function() oldBlur:Destroy() end) end
+			end
+		end
+	end
+end
 api.ready = true
 -- If the swap still fails, release gives the queued loader back to the resident Hub.
 if state.teleportRecovery and armHandoff() then scope.own(handoff.release) end

@@ -1,3 +1,4 @@
+-- Shared Hub shell v2026-10-30.1 (2026-10-30)
 -- Azure Latch Hub v2026-09-02.7 (2026-09-02)
 -- Rungs 1-2 and 6. ESP/status are client-only. Gameplay hooks alter existing use packets only.
 -- Server sees stronger kick power and potentially faster action cadence while those toggles are ON.
@@ -16,7 +17,7 @@
 --            .2 BLR-style gameplay, tuning, awareness and live-state sections.
 --            .1 embedded R3ST panel with player and ball awareness.
 
-local BUILD_VERSION = "2026-09-02.7"
+local BUILD_VERSION = "2026-10-30.1"
 local GKEY = "__AZURE_LATCH_HUB"
 local EXPECTED_PLACE = 94647229517154
 local EXPECTED_GAME = 6945584306
@@ -71,17 +72,18 @@ cfg.noTackleCooldown = false
 cfg.stockFullPower = false
 cfg.shotPower = false
 cfg.correctCurve = false
-local savePending = false
-local function saveConfig()
-    if savePending then return end
-    savePending = true
-    task.delay(0.5, function()
-        savePending = false
-        local ok, raw = pcall(HttpService.JSONEncode, HttpService, cfg)
-        if ok then pcall(writefile, CONFIG_FILE, raw) end
-    end)
-end
+-- CONFIG_WRITER_BEGIN
+local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
+if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
 
+        local snapshot = cfg
+        local ok, payload = pcall(HttpService.JSONEncode, HttpService, snapshot)
+        if not ok then return false, payload end
+        return pcall(writefile, CONFIG_FILE, payload)
+end})
+local saveConfig, flushConfig, closeConfig = configOwner.save, configOwner.flush, configOwner.close
+-- CONFIG_WRITER_END
 local state = { alive = true, conns = {}, playerMarks = {}, powerEdits = 0, cooldownSkips = 0, bypasses = 0, curves = 0 }
 local clientFolder = ReplicatedStorage:WaitForChild("client")
 local BaseClient = require(clientFolder:WaitForChild("baseClient"))
@@ -245,31 +247,33 @@ connect(RunService.Heartbeat, function(dt)
     if cfBall and cfBall:IsA("CFrameValue") then ballAnchor.CFrame = cfBall.Value end
 end)
 
-local screen = Instance.new("ScreenGui")
-screen.Name = "AzureLatch_" .. tostring(math.random(1000, 9999))
-screen.ResetOnSpawn = false
-screen.IgnoreGuiInset = true
-screen.DisplayOrder = 2147483647
-screen.Parent = CoreGui
-local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(760, 610)
-panel.Position = UDim2.new(0.5, -380, 0.5, -305)
-panel.BackgroundColor3 = Color3.fromRGB(9, 9, 11)
-panel.BorderSizePixel = 0
-panel.Parent = screen
-local body = Instance.new("ScrollingFrame")
-body.Position = UDim2.fromOffset(18, 76)
-body.Size = UDim2.new(1, -36, 1, -130)
-body.BackgroundTransparency = 1
-body.BorderSizePixel = 0
-body.ScrollBarThickness = 4
-body.Parent = panel
-
-local Kit = (HOST and HOST.ui) or loadfile("../scripts/r3st_ui.lua")()
-local H = Kit.host({ screen = screen, root = panel, keep = { visuals } })
-local W = Kit.bind({ live = {}, conns = state.conns, cfg = cfg, save = saveConfig })
-W.header(panel, { title = "Azure Latch", version = BUILD_VERSION, subtitle = "Gameplay tuning and match awareness", gameId = EXPECTED_GAME, placeId = EXPECTED_PLACE })
-W.page(body, { width = 720 })
+-- HUB_UI_BEGIN
+local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
+local Shell
+Shell = Kit.moduleShell({
+    id = "azure-latch", title = "Azure Latch", version = BUILD_VERSION,
+    cfg = cfg, save = function() return saveConfig(true) end, conns = state.conns,
+    tabs = { "Main" },
+    onUnload = function()
+        local handle = getgenv()[GKEY]
+        if handle and type(handle.destroy) == "function" then return handle.destroy() end
+    end,
+    onSettings = function() Shell.show("Main") end,
+    keep = { visuals },
+})
+local W, H = Shell.W, Shell.host
+local screen, panel, inner = Shell.screen, Shell.root, Shell.inner
+state.shell = Shell
+state.flush = function()
+    local ok, why = flushConfig()
+    if ok == false then return false, why end
+    return Shell.W.flush()
+end
+state.screen = screen
+state.panel = panel
+local body = Shell.page("Main")
+local page = body
 W.section(body, "Gameplay")
 W.toggle(body, { label = "No action cooldowns", desc = "Makes every local cooldown lookup open and clears existing entries. Server validation still applies; boots OFF.", key = "noCooldowns", set = function(v)
     cfg.noCooldowns = v
@@ -307,6 +311,8 @@ W.section(body, "Safety")
 W.note(body, "P immediately disarms gameplay and visuals. No auto-action or fabricated packet is sent; hooks only alter actions you perform.")
 body.CanvasSize = UDim2.fromOffset(0, W.height(body))
 
+Shell.ready()
+-- HUB_UI_END
 local function panic()
     cfg.noCooldowns = false; cfg.noDribbleCooldown = false; cfg.noRunCooldown = false; cfg.noTackleCooldown = false
     cfg.stockFullPower = false; cfg.shotPower = false; cfg.correctCurve = false
@@ -316,7 +322,13 @@ local function panic()
     saveConfig(); Log.info("panic")
 end
 local function destroy()
-    if not state.alive then return end
+	if not state.alive then return true end
+	local saved, saveError = flushConfig()
+	if saved == false then return false, saveError end
+	if state.shell then
+		local ok, why = state.shell.destroy()
+		if ok == false then return false, why end
+	end
     state.alive = false
     if BaseClient.addCooldown == addCooldownWrapper then BaseClient.addCooldown = originalAddCooldown end
     if BaseClient.findCooldown == findCooldownWrapper then BaseClient.findCooldown = originalFindCooldown end
@@ -337,6 +349,7 @@ local function destroy()
     pcall(function() visuals:Destroy() end)
     pcall(function() screen:Destroy() end)
     G[GKEY] = nil
+	closeConfig()
     Log.info("unloaded " .. BUILD_VERSION)
 end
 H.hideBind(function() panel.Visible = not panel.Visible end)
@@ -344,5 +357,5 @@ connect(UserInputService.InputBegan, function(input, processed)
     if processed then return end
     if input.KeyCode == Enum.KeyCode.P then panic() elseif input.KeyCode == Enum.KeyCode.K then destroy() end
 end)
-G[GKEY] = { destroy = destroy, build = BUILD_VERSION }
+G[GKEY] = { flush = state.flush, destroy = destroy, build = BUILD_VERSION }
 Log.info(string.format("boot %s gameplay=OFF resumed player=%s team=%s ball=%s power=%.2fx", BUILD_VERSION, tostring(cfg.playerEsp), tostring(cfg.teamEsp), tostring(cfg.ballEsp), cfg.shotPowerMult))

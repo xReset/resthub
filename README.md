@@ -8,11 +8,9 @@ Public, code-only distribution for R3ST Hub. The maintained sources are mirrored
 loadstring(httpget("https://raw.githubusercontent.com/xReset/resthub/main/loader.lua"), "=resthub")()
 ```
 
-The loader fetches a release manifest, downloads executable files from its immutable 40-character commit revision, verifies SHA-256 hashes, compiles the complete release before updating cache, and loads only the module matching the current Roblox universe/place. Release `2026-10-29.1` includes every module in the canonical Hub registry (31 games), the shared runtime, UI, logger and Anims. The exact game identities, files and hashes live in [`manifest.json`](manifest.json), generated from the canonical registry rather than a separate hand-maintained game list.
+The loader fetches a release manifest, downloads executable files from its immutable 40-character commit revision, verifies SHA-256 hashes, compiles the complete release before updating cache, and loads only the module matching the current Roblox universe/place. Every module in the canonical Hub registry ships with the shared runtime, UI, logger and Anims. The current release, game identities, files and hashes live in [`manifest.json`](manifest.json), generated from the canonical registry rather than a hand-maintained list.
 
-This includes Vantage, the current Hub teleport handoff/notifications, current Bike Universe controls, and privacy-hardened reports/catalogs. Backseat Rally's saved 1–3x downforce/gravity control, Clover controls and RoChess solvers remain included. Gravity defaults to stock 1x; live jump handling is not certified. Offline tests and disk hashes do not prove gameplay or server acceptance.
-
-Loader v6 verifies the shared runtime and logger for fresh installs before Hub startup and prevents a matching place from overriding a foreign universe. This release requires v6 so an older cached loader cannot skip the runtime. Gates and mocked lifecycle tests do not certify combat, active-harvest input priority, rewards or server acceptance.
+Offline tests and disk hashes do not prove gameplay or server acceptance. Publishing does not reload an already-running client; re-run the loadstring.
 
 ## Diagnostics
 
@@ -24,6 +22,6 @@ The private service must support schema 3 before uploads work; publication does 
 
 ## Maintenance
 
-Do not edit mirrored Luau here first. Update and ship the canonical Potassium source, then run `tools/sync-from-potassium.ps1`. Agents must read `AGENTS.md` and `.agents/skills/resthub-maintainer/SKILL.md` before changing distribution files.
+Do not edit mirrored Luau here first. Update and ship the canonical Potassium source, then run `tools/publish.ps1 -Push`. Agents must read `AGENTS.md` and `.agents/skills/resthub-maintainer/SKILL.md` before changing distribution files.
 
-A canonical Git push alone does **not** update the public loadstring. A Hub delivery must also sync this distribution, gate it, commit the executable state, pin the manifest to that commit, push both repositories, and verify the remote hashes. Sync automatically includes all canonical registry modules and the shared runtime, so new registry rows cannot be silently left out. Publishing does not reload an already-running client.
+A canonical Git push alone does **not** update the public loadstring. `publish.ps1` syncs, commits, pins, gates, pushes and verifies served hashes in one step. Sync automatically includes all canonical registry modules and the shared runtime, so new registry rows cannot be silently left out. Publishing does not reload an already-running client.

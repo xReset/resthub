@@ -1,9 +1,10 @@
+-- Shared Hub shell v2026-10-30.1 (2026-10-30)
 ------------------------------------------------------------------------
 -- Build a Base RNG Hub v1.8.0 (2026-09-02) -- PlaceId 99108783264633
 --
 -- v1.8.0 mounts inside R3ST Hub and draws every control with r3st_ui.lua.
 -- Standalone injection keeps the same controls and lifecycle. RightShift is
--- owned by the hub while embedded; all action toggles still boot OFF.
+-- owned by the hub while embedded; remote action toggles boot OFF; local reel preferences resume.
 --
 -- v1.4.0 root-cause fix for BOTH broken features. Two executor facts,
 -- both proved by live probe on this client, invalidated every v1.2-v1.3
@@ -40,10 +41,10 @@
 -- function firing the game's own remote -- no new remote, no new payload.
 -- CLIENT INSPECTION 0 / LOG MONITORING 0 / REPORTING 0 (anticheat_deep.txt).
 -- Loud knob is swing rate: above ~7/s no legitimate client produces it, so
--- Overdrive defaults OFF and every toggle defaults OFF on load.
+-- Overdrive and server-action toggles boot OFF. Local reel settings resume.
 ------------------------------------------------------------------------
 
-local BUILD_VERSION = "BAB-1.8.0-2026-09-02"
+local BUILD_VERSION = "2026-10-30.1"
 local EXPECTED_PLACE = 99108783264633
 local EXPECTED_GAME = 10253235584
 local GKEY = "__BUILD_A_BASE_RNG_HUB"
@@ -94,6 +95,53 @@ local CFG = {
 	panelX = 24,
 	panelY = 90,
 }
+
+-- CONFIG_PERSISTENCE_BEGIN
+local CONFIG_FILE = "bab_hub_config.json"
+local CONFIG_DEFAULTS = table.clone(CFG)
+local CONFIG_RANGES = {
+    fastMult = { 2, 50 }, instantDuration = { 0.02, 0.25 },
+    turboRate = { 1, 10 }, keepMoney = { 0, 2000000 }, swingRate = { 1, 40 },
+    panelX = { -6000, 6000 }, panelY = { -6000, 6000 },
+}
+local function validConfig(key, value)
+    local fallback = CONFIG_DEFAULTS[key]
+    if fallback == nil or type(value) ~= type(fallback) then return false end
+    if type(value) == "number" then
+        if value ~= value or value == math.huge or value == -math.huge then return false end
+        local bounds = CONFIG_RANGES[key]
+        if bounds and (value < bounds[1] or value > bounds[2]) then return false end
+    end
+    return true
+end
+local function loadConfig()
+    local ok, raw = pcall(readfile, CONFIG_FILE)
+    if not ok then return false end
+    local decoded, saved = pcall(HttpService.JSONDecode, HttpService, raw)
+    if not decoded or type(saved) ~= "table" then return false end
+    for key in pairs(CONFIG_DEFAULTS) do
+        if validConfig(key, saved[key]) then CFG[key] = saved[key] end
+    end
+    return true
+end
+loadConfig()
+-- These settings can initiate server traffic; they need a new session choice.
+CFG.autoSwing, CFG.turbo, CFG.autoSkills, CFG.overdrive = false, false, false, false
+-- CONFIG_PERSISTENCE_END
+
+-- CONFIG_WRITER_BEGIN
+local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
+if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
+
+        local snapshot = {}
+        for key in pairs(CONFIG_DEFAULTS) do snapshot[key] = CFG[key] end
+        local ok, payload = pcall(HttpService.JSONEncode, HttpService, snapshot)
+        if not ok then return false, payload end
+        return pcall(writefile, CONFIG_FILE, payload)
+end})
+local saveConfig, flushConfig, closeConfig = configOwner.save, configOwner.flush, configOwner.close
+-- CONFIG_WRITER_END
 
 local S = {
 	alive = true,
@@ -1467,7 +1515,15 @@ local function applyModeDebounced()
 end
 
 local function destroy()
+	if not S.alive then return true end
+	local saved, saveError = flushConfig()
+	if saved == false then return false, saveError end
+	if S.shell then
+		local ok, why = S.shell.destroy()
+		if ok == false then return false, why end
+	end
 	log("INFO", "destroy_begin", { build = BUILD_VERSION, stats = S.stats })
+	closeConfig()
 	S.alive = false
 	CFG.fast = false
 	CFG.instant = false
@@ -1494,10 +1550,11 @@ end
 
 S.destroy = destroy
 S.cfg = CFG
+S.build = BUILD_VERSION
 -- Scripted control, same path the GUI takes. Used to verify a build without
 -- asking the user to click through it.
 S.set = function(key, value)
-	if CFG[key] == nil and value == nil then
+	if not validConfig(key, value) then
 		return false, "unknown key"
 	end
 	CFG[key] = value
@@ -1508,6 +1565,7 @@ S.set = function(key, value)
 	end
 	uiMark()
 	pcall(applyMode)
+	saveConfig()
 	log("INFO", "api_set", { key = tostring(key), value = tostring(value) })
 	return true
 end
@@ -1573,98 +1631,51 @@ local function buildGui()
 		log("ERR", "ui_kit_missing", { paths = table.concat(KIT_PATHS, " | ") })
 		return false
 	end
-	local COL = Kit.COL
-	local screen
-	local panel = Instance.new("Frame")
-	panel.Name = "BuildABaseRNGPanel"
-	panel.BackgroundColor3 = HOST and COL.bg or COL.panel
-	panel.BackgroundTransparency = HOST and 1 or 0
-	panel.BorderSizePixel = 0
-	panel.Active = true
-	panel.Visible = true
-	if HOST then
-		panel.Size = UDim2.fromScale(1, 1)
-		panel.Parent = HOST.host
-	else
-		local parent = LocalPlayer:WaitForChild("PlayerGui")
-		screen = Instance.new("ScreenGui")
-		screen.Name = "R3ST_BAB_" .. tostring(math.random(1000, 9999))
-		screen.ResetOnSpawn = false
-		screen.IgnoreGuiInset = true
-		screen.ZIndexBehavior = Enum.ZIndexBehavior.Global
-		screen.DisplayOrder = 130
-		screen.Parent = parent
-		panel.Size = UDim2.fromOffset(780, 590)
-		panel.Position = UDim2.new(0.5, -390, 0.5, -295)
-		panel.Parent = screen
-		Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 12)
-		local border = Instance.new("UIStroke", panel)
-		border.Color = COL.line
-	end
+-- HUB_UI_BEGIN
+assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
+local Shell
+Shell = Kit.moduleShell({
+    onMove = function(x, y) CFG.panelX, CFG.panelY = x, y; saveConfig() end,
+    id = "build-a-base-rng", title = "Build a Base RNG", version = BUILD_VERSION,
+    cfg = CFG, save = function() return saveConfig(true) end, conns = S.connections,
+    tabs = { "Combat", "Skills", "Rolls", "Diagnostics" },
+    onUnload = function()
+        local handle = getgenv()[GKEY]
+        if handle and type(handle.destroy) == "function" then return handle.destroy() end
+    end,
+    onSettings = function() Shell.show("Diagnostics") end,
+})
+if not Shell.hosted then
+    Shell.root.AnchorPoint = Vector2.new(0, 0)
+    Shell.root.Position = UDim2.fromOffset(CFG.panelX, CFG.panelY)
+end
 
-	local hostState = Kit.host({ root = panel, screen = screen })
-	local inner = Instance.new("Frame")
-	inner.Name = "Content"
-	inner.BackgroundTransparency = 1
-	inner.BorderSizePixel = 0
-	inner.Position = UDim2.fromOffset(HOST and 12 or 18, HOST and 8 or 14)
-	inner.Size = UDim2.new(1, HOST and -24 or -36, 1, HOST and -16 or -28)
-	inner.Parent = panel
-
-	local W = Kit.bind({ live = UI.painters, conns = S.connections })
-	local tabs = { "Combat", "Skills", "Rolls", "Diagnostics" }
-	local pages = {}
-	local activeTab = "Combat"
-	local repaintTabs
-	local function setTab(name)
-		if not pages[name] then name = "Combat" end
-		activeTab = name
-		for tab, page in pairs(pages) do page.Visible = tab == name end
-	end
-
-	W.header(inner, {
-		title = "Build a Base RNG",
-		version = BUILD_VERSION,
-		subtitle = "Wave combat, skill purchasing and paced roll utilities.",
-		gameId = EXPECTED_GAME,
-		placeId = EXPECTED_PLACE,
-		onInfo = function() setTab("Diagnostics"); if repaintTabs then repaintTabs() end end,
-	})
-	local _tabstrip
-	_tabstrip, repaintTabs = W.tabstrip(inner, {
-		names = tabs,
-		position = UDim2.fromOffset(0, 80),
-		get = function() return activeTab end,
-		set = setTab,
-	})
-
-	local BODY_Y = 122
-	local function pageWidth()
-		local width = inner.AbsoluteSize.X
-		if width < 200 then width = 744 end
-		return width - 10
-	end
-	for _, name in ipairs(tabs) do
-		local page = Instance.new("ScrollingFrame")
-		page.Name = name
-		page.BackgroundTransparency = 1
-		page.BorderSizePixel = 0
-		page.Position = UDim2.fromOffset(0, BODY_Y)
-		page.Size = UDim2.new(1, 0, 1, -(BODY_Y + 52))
-		page.ScrollBarThickness = 3
-		page.ScrollBarImageColor3 = COL.line
-		page.CanvasSize = UDim2.new()
-		page.Visible = false
-		page.Parent = inner
-		pages[name] = page
-		W.page(page, { width = pageWidth() })
-	end
+local W, H = Shell.W, Shell.host
+local screen, panel, inner = Shell.screen, Shell.root, Shell.inner
+S.shell = Shell
+S.flush = function()
+    local ok, why = flushConfig()
+    if ok == false then return false, why end
+    return Shell.W.flush()
+end
+local tabs = { "Combat", "Skills", "Rolls", "Diagnostics" }
+local pages = {}
+for _, name in ipairs(tabs) do pages[name] = Shell.page(name) end
+local activeTab = "Combat"
+local repaintTabs = Shell.repaintTabs
+local function setTab(name)
+    if not pages[name] then name = "Combat" end
+    activeTab = name
+    Shell.show(name)
+end
+local hostState = H
+local function pageWidth() return math.max(320, Shell.body.AbsoluteSize.X - 10) end
 
 	local combat = pages.Combat
 	W.section(combat, "Auto swing")
 	W.note(combat, "Uses the game's own Attack during a wave. Without Overdrive, the weapon cooldown remains authoritative (~7/s).")
 	W.toggle(combat, {
-		label = "Auto swing", desc = "Stock attack path; reach remains about 11 studs",
+		label = "Auto swing", key = "autoSwing", desc = "Stock attack path; reach remains about 11 studs",
 		get = function() return CFG.autoSwing end,
 		set = function(v)
 			CFG.autoSwing = v and true or false
@@ -1679,13 +1690,13 @@ local function buildGui()
 				CFG.swingRate, 1 / cd, CFG.overdrive and "on" or "off")) end
 		end,
 	})
-	W.slider(combat, { label = "Swing rate", min = 1, max = 40, step = 1,
+	W.slider(combat, { label = "Swing rate", key = "swingRate", min = 1, max = 40, step = 1,
 		get = function() return CFG.swingRate end,
 		set = function(v) CFG.swingRate = math.floor(v + 0.5) end,
 		fmt = function(v) return string.format("%.0f/s", v) end,
 		tradeoff = "Above the native cap requires Overdrive and is visible to nearby players." })
 	W.toggle(combat, {
-		label = "Overdrive", desc = "Ignore the weapon cooldown; intentionally boots OFF",
+		label = "Overdrive", key = "overdrive", desc = "Ignore the weapon cooldown; intentionally boots OFF",
 		get = function() return CFG.overdrive end,
 		set = function(v)
 			CFG.overdrive = v and true or false
@@ -1705,7 +1716,7 @@ local function buildGui()
 	W.section(skills, "Auto unlock")
 	W.note(skills, "Buys the cheapest reachable skill you can afford, then re-plans as each purchase opens neighbours.")
 	W.toggle(skills, {
-		label = "Auto unlock skills", desc = "Money skills only unless roll spending is enabled",
+		label = "Auto unlock skills", key = "autoSkills", desc = "Money skills only unless roll spending is enabled",
 		get = function() return CFG.autoSkills end,
 		set = function(v)
 			CFG.autoSkills = v and true or false
@@ -1714,12 +1725,12 @@ local function buildGui()
 			log("INFO", "auto_skills", { on = CFG.autoSkills, keepMoney = CFG.keepMoney, spendRolls = CFG.spendRolls })
 		end,
 	})
-	W.slider(skills, { label = "Keep money", min = 0, max = 2000000, step = 10000,
+	W.slider(skills, { label = "Keep money", key = "keepMoney", min = 0, max = 2000000, step = 10000,
 		get = function() return CFG.keepMoney end,
 		set = function(v) CFG.keepMoney = math.floor(v / 10000 + 0.5) * 10000 end,
 		fmt = function(v) return string.format("%.0fk reserve", v / 1000) end })
 	W.toggle(skills, {
-		label = "Spend rolls on skills", desc = "Allow roll-priced nodes in addition to money nodes",
+		label = "Spend rolls on skills", key = "spendRolls", desc = "Allow roll-priced nodes in addition to money nodes",
 		get = function() return CFG.spendRolls end,
 		set = function(v) CFG.spendRolls = v and true or false; setStatus(CFG.spendRolls
 			and "Rolls may be spent on skills" or "Rolls reserved for rolling") end,
@@ -1736,7 +1747,7 @@ local function buildGui()
 	W.section(rolls, "Turbo roll")
 	W.note(rolls, "Skips the stock loop and reveal wait. The published server limit is 4 rolls/s; calls beyond it are discarded and show a ? cell.")
 	W.toggle(rolls, {
-		label = "Turbo roll", desc = "Turn the game's own AutoRoll OFF while using this",
+		label = "Turbo roll", key = "turbo", desc = "Turn the game's own AutoRoll OFF while using this",
 		get = function() return CFG.turbo end,
 		set = function(v)
 			CFG.turbo = v and true or false
@@ -1750,12 +1761,12 @@ local function buildGui()
 			log("INFO", "turbo", { on = CFG.turbo, rate = CFG.turboRate, cap = S.rollLimit, instant = CFG.instant })
 		end,
 	})
-	W.slider(rolls, { label = "Turbo rate", min = 1, max = 10, step = 0.5,
+	W.slider(rolls, { label = "Turbo rate", key = "turboRate", min = 1, max = 10, step = 0.5,
 		get = function() return CFG.turboRate end,
 		set = function(v) CFG.turboRate = math.floor(v * 2 + 0.5) / 2 end,
 		fmt = function(v) return string.format("%.1f/s", v) end })
 	W.toggle(rolls, {
-		label = "Obey server roll limit", desc = "Recommended; excess rolls are discarded",
+		label = "Obey server roll limit", key = "obeyLimit", desc = "Recommended; excess rolls are discarded",
 		get = function() return CFG.obeyLimit end,
 		set = function(v)
 			CFG.obeyLimit = v and true or false
@@ -1766,7 +1777,7 @@ local function buildGui()
 	})
 	W.section(rolls, "Reel speed")
 	W.toggle(rolls, {
-		label = "Fast roll", desc = "AdminRollSpeed path; keeps the game's 0.25s reel floor",
+		label = "Fast roll", key = "fast", desc = "AdminRollSpeed path; keeps the game's 0.25s reel floor",
 		get = function() return CFG.fast and not CFG.instant end,
 		set = function(v)
 			CFG.fast = v and true or false
@@ -1775,7 +1786,7 @@ local function buildGui()
 		end,
 	})
 	W.toggle(rolls, {
-		label = "Instant roll", desc = "Patches below the 0.25s floor and minimizes reveal stay",
+		label = "Instant roll", key = "instant", desc = "Patches below the 0.25s floor and minimizes reveal stay",
 		get = function() return CFG.instant end,
 		set = function(v)
 			CFG.instant = v and true or false
@@ -1783,11 +1794,11 @@ local function buildGui()
 			applyMode()
 		end,
 	})
-	W.slider(rolls, { label = "Fast multiplier", min = 2, max = 50, step = 1,
+	W.slider(rolls, { label = "Fast multiplier", key = "fastMult", min = 2, max = 50, step = 1,
 		get = function() return CFG.fastMult end,
 		set = function(v) CFG.fastMult = math.floor(v + 0.5); applyModeDebounced() end,
 		fmt = function(v) return "x" .. tostring(math.floor(v + 0.5)) end })
-	W.slider(rolls, { label = "Instant duration", min = 0.02, max = 0.25, step = 0.01,
+	W.slider(rolls, { label = "Instant duration", key = "instantDuration", min = 0.02, max = 0.25, step = 0.01,
 		get = function() return CFG.instantDuration end,
 		set = function(v) CFG.instantDuration = math.floor(v * 100 + 0.5) / 100; applyModeDebounced() end,
 		fmt = function(v) return string.format("%.2fs", v) end })
@@ -1815,16 +1826,14 @@ local function buildGui()
 			S.stats.play, S.stats.waitEnd, S.stats.lastWaitMs, S.stats.errors))
 	end, true)
 	W.section(diagnostics, "Safety")
-	W.note(diagnostics, "All action toggles boot OFF every session. Auto swing and skill/roll actions use the game's own client paths; server-visible calls remain rate-limited unless you explicitly disable the limit.")
+	W.note(diagnostics, "Remote action toggles and Overdrive boot OFF every session; local reel preferences resume. Auto swing and skill/roll actions use the game's own client paths; server-visible calls remain rate-limited unless you explicitly disable the limit.")
 
 	for _, page in pairs(pages) do
 		page.CanvasSize = UDim2.fromOffset(0, W.height(page) + 12)
 	end
-	W.footer(inner, {
-		onUnload = destroy,
-		onSettings = function() setTab("Diagnostics"); if repaintTabs then repaintTabs() end end,
-		hint = HOST and "K unload · the hub owns the window and RightShift" or "K unload · RightShift panel",
-	})
+
+Shell.ready()
+-- HUB_UI_END
 	setTab(activeTab)
 
 	bind(inner:GetPropertyChangedSignal("AbsoluteSize"), function()
@@ -1845,7 +1854,7 @@ local function buildGui()
 			ContextActionService:UnbindAction("BabHub_ToggleGui")
 			ContextActionService:UnbindAction("BabHub_Unload")
 		end)
-		if screen then screen:Destroy() elseif panel.Parent then panel:Destroy() end
+		return Shell.destroy()
 	end
 	return true
 end
@@ -1901,7 +1910,6 @@ log("INFO", "boot", {
 	getgc = type(getgc) == "function",
 	setupvalue = type(debug.setupvalue) == "function",
 })
-startUiPump()
 installObserveWraps()
 listenAutoRollSignal()
 resolveNativeAttack("boot")
@@ -1910,7 +1918,8 @@ startTurboLoop()
 startSkillLoop()
 readRollLimit()
 buildGui()
-setStatus("v1.8.0 ready · all action toggles OFF")
+applyMode()
+setStatus("Ready · remote actions OFF · local reel preferences restored")
 
 if CFG.probeOnBoot then
 	task.defer(function()

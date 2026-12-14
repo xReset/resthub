@@ -1,3 +1,4 @@
+-- Shared Hub shell v2026-10-30.1 (2026-10-30)
 -- Blue Lock Rivals Hub v2026-09-07.35 (2026-09-07)
 -- PlaceId 18668065416. Dump 2026-08-28T07-29-39Z.
 -- Client limiters, all module-level locals in ReplicatedStorage.Controllers:
@@ -300,7 +301,7 @@
 --       casting slot now stays shut for the length of the cast; the other two are
 --       untouched and the real 40s cooldown is still bypassed.
 
-local BUILD_VERSION = "2026-09-07.35"
+local BUILD_VERSION = "2026-10-30.1"
 local EXPECTED_PLACE = 18668065416
 -- Universe id. A VIP / private server is the SAME experience but the client can
 -- land on a different PlaceId inside it, so a PlaceId-only gate fails closed in
@@ -561,24 +562,18 @@ end
 -- profiles -- no slider needs to know profiles exist.
 local captureProfile
 
-local saveQueued = false
-local function saveConfig()
-	if saveQueued then
-		return
-	end
-	saveQueued = true
-	task.delay(0.5, function()
-		saveQueued = false
-		if captureProfile then
-			captureProfile()
-		end
-		local ok, payload = pcall(HttpService.JSONEncode, HttpService, CFG)
-		if ok then
-			pcall(writefile, CONFIG_FILE, payload)
-		end
-	end)
-end
-
+-- CONFIG_WRITER_BEGIN
+local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
+if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
+        if captureProfile then captureProfile() end
+        local snapshot = CFG
+        local ok, payload = pcall(HttpService.JSONEncode, HttpService, snapshot)
+        if not ok then return false, payload end
+        return pcall(writefile, CONFIG_FILE, payload)
+end})
+local saveConfig, flushConfig, closeConfig = configOwner.save, configOwner.flush, configOwner.close
+-- CONFIG_WRITER_END
 local S = {
 	alive = true,
 	conns = {},
@@ -2448,132 +2443,52 @@ local function ensureGui()
 	end
 	COL = Kit.COL
 
-	local parent
-	if HOST then
-		parent = HOST.host
-	else
-		local core = CoreGui
-		if type(cloneref) == "function" then
-			local ok, copy = pcall(cloneref, core)
-			if ok and copy then
-				core = copy
-			end
-		end
-		local screen = Instance.new("ScreenGui")
-		screen.Name = "R3ST_BLR_" .. tostring(math.random(1000, 9999))
-		screen.ResetOnSpawn = false
-		screen.IgnoreGuiInset = true
-		screen.ZIndexBehavior = Enum.ZIndexBehavior.Global
-		screen.DisplayOrder = 2147483647
-		pcall(sethiddenproperty, screen, "OnTopOfCoreBlur", true)
-		screen.Parent = core
-		S.screen = screen
-		parent = screen
-	end
+-- HUB_UI_BEGIN
+assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
+local Shell
+Shell = Kit.moduleShell({
+    onMove = function(x, y) CFG.PanelX, CFG.PanelY = x, y; saveConfig() end,
+    id = "blue-lock-rivals", title = "Blue Lock Rivals", version = BUILD_VERSION,
+    cfg = CFG, save = function() return saveConfig(true) end, conns = S.conns,
+    tabs = { "Controls", "Spinner", "Settings" },
+    onUnload = function()
+        local handle = getgenv()[GKEY]
+        if handle and type(handle.destroy) == "function" then return handle.destroy() end
+    end,
+    onSettings = function() Shell.show("Settings") end,
+})
+if not Shell.hosted then
+    Shell.root.AnchorPoint = Vector2.new(0, 0)
+    Shell.root.Position = UDim2.fromOffset(CFG.PanelX, CFG.PanelY)
+end
 
-	local PANEL_W, PANEL_H = 720, 560
-	local panel = Instance.new("Frame")
-	panel.Name = "Panel"
-	panel.Size = HOST and UDim2.fromScale(1, 1) or UDim2.fromOffset(PANEL_W, PANEL_H)
-	panel.Position = HOST and UDim2.new() or UDim2.fromOffset(CFG.PanelX, CFG.PanelY)
-	panel.BackgroundColor3 = COL.bg
-	panel.BackgroundTransparency = HOST and 1 or 0
-	panel.BorderSizePixel = 0
-	panel.Active = true
-	panel.ZIndex = 10
-	panel.Visible = HOST and true or CFG.PanelVisible
-	panel.Parent = parent
-	if HOST then
-		-- The hub already draws the window; a second border inside it is noise.
-		-- S.screen is what destroy() tears down, so point it at the panel.
-		S.screen = panel
-	else
-		Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 12)
-		Instance.new("UIStroke", panel).Color = COL.line
-	end
-
-	-- FLUID, not scaled. Scaling one fixed-width layout into a wider host is what
-	-- left a third of the hub tab empty: the cards must use the width, not shrink
-	-- to keep a legacy aspect ratio. Everything below is sized in scale and the
-	-- card grid re-flows (and gains a third column past 1000px) on every resize.
-	local inner = Instance.new("Frame")
-	inner.BackgroundTransparency = 1
-	inner.BorderSizePixel = 0
-	inner.Position = UDim2.fromOffset(HOST and 12 or 18, HOST and 8 or 14)
-	inner.Size = UDim2.new(1, HOST and -24 or -36, 1, HOST and -16 or -28)
-	inner.Parent = panel
-
-	local W = Kit.bind({
-		live = UILive,
-		conns = S.conns,
-		guard = function(what, fn, ...)
-			local ok, err = pcall(fn, ...)
-			if not ok then
-				log("ERR " .. tostring(what) .. ": " .. tostring(err))
-			end
-			return ok
-		end,
-	})
-
-	local TABS = { "Controls", "Spinner", "Settings" }
-	local pages = {}
-	local repaintTabs
-
-	local function setTab(name)
-		if not pages[name] then
-			name = "Controls"
-		end
-		CFG.Tab = name
-		for k, p in pairs(pages) do
-			p.Visible = (k == name)
-		end
-		saveConfig()
-		refreshUI()
-	end
-
-	W.header(inner, {
-		title = "Blue Lock Rivals",
-		version = "v" .. BUILD_VERSION,
-		subtitle = "Client cooldowns, shot tuning and the CF locker. PlaceId " .. tostring(EXPECTED_PLACE) .. ".",
-		gameId = 6325068386,
-		placeId = EXPECTED_PLACE,
-		onInfo = function()
-			setTab("Settings")
-			repaintTabs()
-		end,
-	})
-
-	local strip
-	strip, repaintTabs = W.tabstrip(inner, {
-		names = TABS,
-		position = UDim2.fromOffset(0, 80),
-		get = function() return CFG.Tab end,
-		set = setTab,
-	})
-
-	local BODY_Y = 122
-	local function pageWidth()
-		local w = inner.AbsoluteSize.X
-		if w < 200 then
-			w = PANEL_W - 36
-		end
-		return w - 10 -- scrollbar gutter
-	end
-	for _, name in ipairs(TABS) do
-		local page = Instance.new("ScrollingFrame")
-		page.Name = name
-		page.BackgroundTransparency = 1
-		page.BorderSizePixel = 0
-		page.Position = UDim2.fromOffset(0, BODY_Y)
-		page.Size = UDim2.new(1, 0, 1, -(BODY_Y + 52))
-		page.ScrollBarThickness = 3
-		page.ScrollBarImageColor3 = COL.line
-		page.CanvasSize = UDim2.new()
-		page.Visible = false
-		page.Parent = inner
-		pages[name] = page
-		W.page(page, { width = pageWidth() })
-	end
+local W, H = Shell.W, Shell.host
+local screen, panel, inner = Shell.screen, Shell.root, Shell.inner
+S.shell, S.screen = Shell, screen
+S.flush = function()
+    local ok, why = flushConfig()
+    if ok == false then return false, why end
+    return Shell.W.flush()
+end
+local PANEL_W, PANEL_H = 720, 560
+local TABS = { "Controls", "Spinner", "Settings" }
+local pages = {}
+for _, name in ipairs(TABS) do pages[name] = Shell.page(name) end
+local repaintTabs = function() if Shell.repaintTabs then Shell.repaintTabs() end end
+local function setTab(name)
+    if not pages[name] then name = "Controls" end
+    CFG.Tab = name
+    Shell.show(name)
+    saveConfig()
+    refreshUI()
+end
+local nativeShow = Shell.show
+Shell.show = function(name)
+    local ok = nativeShow(name)
+    if ok then CFG.Tab = name; saveConfig() end
+    return ok
+end
+local function pageWidth() return math.max(320, Shell.body.AbsoluteSize.X - 10) end
 
 	local toggleButtons = {}
 	-- Forward: the observe-only toggle in Controls binds it, and the body that
@@ -2583,7 +2498,7 @@ local function ensureGui()
 	local function toggle(page, key, text, desc, onChange)
 		local o
 		o = {
-			label = text,
+			label = text, key = key,
 			desc = desc,
 			get = function() return CFG[key] end,
 			set = function(v)
@@ -2604,7 +2519,7 @@ local function ensureGui()
 
 	local function slider(page, key, text, opts)
 		local o = {
-			label = text,
+			label = text, key = key,
 			min = opts.min,
 			max = opts.max,
 			step = opts.step,
@@ -2934,52 +2849,12 @@ local function ensureGui()
 	--======================================================================
 	local panic, destroy -- forward: the footer binds them before they exist
 
-	W.footer(inner, {
-		onUnload = function() destroy() end,
-		onSettings = function()
-			setTab("Settings")
-			repaintTabs()
-		end,
-		hint = "P panic  ·  K unload  ·  RightShift panel",
-	})
 
+
+Shell.ready()
+-- HUB_UI_END
 	-- Standalone drag: an invisible strip over the header. Embedded, the hub
 	-- drags its own window and we must not add a second handler.
-	if not HOST then
-		local grip = Instance.new("TextButton")
-		grip.BackgroundTransparency = 1
-		grip.Text = ""
-		grip.AutoButtonColor = false
-		grip.Size = UDim2.new(1, 0, 0, 76)
-		grip.ZIndex = 0
-		grip.Parent = inner
-		local dragging, dragStart, panelStart
-		connect(grip.InputBegan, function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton1 then
-				dragging = true
-				dragStart = input.Position
-				panelStart = panel.Position
-			end
-		end)
-		connect(UserInputService.InputChanged, function(input)
-			if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-				local delta = input.Position - dragStart
-				panel.Position = UDim2.fromOffset(panelStart.X.Offset + delta.X, panelStart.Y.Offset + delta.Y)
-			end
-		end)
-		connect(UserInputService.InputEnded, function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton1 and dragging then
-				dragging = false
-				CFG.PanelX = panel.Position.X.Offset
-				CFG.PanelY = panel.Position.Y.Offset
-				-- Clamp before saving, so a drag off the edge cannot persist a
-				-- position the panel can never be reached at again.
-				clampPanel()
-				panel.Position = UDim2.fromOffset(CFG.PanelX, CFG.PanelY)
-				saveConfig()
-			end
-		end)
-	end
 
 	-- Observe-only is the CONTROL ARM of the kick investigation, not a feature.
 	-- It suspends every gameplay effect while leaving the journal running, so a
@@ -3061,6 +2936,13 @@ local function ensureGui()
 	end
 
 	destroy = function()
+	if not S.alive then return true end
+	local saved, saveError = flushConfig()
+	if saved == false then return false, saveError end
+	if S.shell then
+		local ok, why = S.shell.destroy()
+		if ok == false then return false, why end
+	end
 		if not S.alive then
 			return
 		end
@@ -3085,10 +2967,11 @@ local function ensureGui()
 		if G[GKEY] and G[GKEY].destroy == destroy then
 			G[GKEY] = nil
 		end
+	closeConfig()
 		log("unloaded build=" .. BUILD_VERSION)
 	end
 
-	G[GKEY] = { destroy = destroy, build = BUILD_VERSION, cfg = CFG }
+	G[GKEY] = { flush = S.flush, destroy = destroy, build = BUILD_VERSION, cfg = CFG }
 
 	-- Tap guard input pair. These deliberately run BEFORE the `processed` bail
 	-- below: a mouse-up the game refuses to look at (0870:1004) is exactly the

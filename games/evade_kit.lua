@@ -1,3 +1,4 @@
+-- Shared Hub shell v2026-10-30.1 (2026-10-30)
 ------------------------------------------------------------------------
 -- Evade Kit v1.7.0-2026-10-24.1 -- PlaceId 9872472334
 --
@@ -198,7 +199,7 @@
 -- corrupt or hand-edited file degrades to defaults instead of throwing.
 ------------------------------------------------------------------------
 
-local BUILD_VERSION = "EVADE-1.7.0-2026-10-24.1"
+local BUILD_VERSION = "2026-10-30.1"
 local EXPECTED_PLACE = 9872472334
 local GKEY = "__EVADE_KIT"
 
@@ -406,18 +407,20 @@ local function markDirty()
 end
 
 local function saveCfg()
-	saveDirty = false
 	lastSaveAt = os.clock()
 	if type(writefile) ~= "function" then
-		return
+        saveDirty = true
+        return false, "writefile unavailable"
 	end
 	local out = {}
 	for key in pairs(SAVE_KEYS) do
 		out[key] = CFG[key]
 	end
-	pcall(function()
+	local ok, why = pcall(function()
 		writefile(CFG_FILE, HttpService:JSONEncode(out))
 	end)
+    saveDirty = not ok
+    return ok, why
 end
 
 loadCfg()
@@ -1113,265 +1116,55 @@ local function reconcileNextbotEsp()
 	end
 end
 
-local function toggleRow(parent, order, label, key, note)
-	local row = mk("Frame", {
-		BackgroundColor3 = COL.panel,
-		BorderSizePixel = 0,
-		Size = UDim2.new(1, -16, 0, note and 40 or 30),
-		LayoutOrder = order,
-	}, parent)
-	mk("UICorner", { CornerRadius = UDim.new(0, 4) }, row)
-
-	mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(10, 0),
-		Size = UDim2.new(1, -80, 0, 30),
-		Font = Enum.Font.Gotham,
-		Text = label,
-		TextColor3 = COL.text,
-		TextSize = 13,
-		TextXAlignment = Enum.TextXAlignment.Left,
-	}, row)
-
-	if note then
-		mk("TextLabel", {
-			BackgroundTransparency = 1,
-			Position = UDim2.fromOffset(10, 24),
-			Size = UDim2.new(1, -20, 0, 14),
-			Font = Enum.Font.Gotham,
-			Text = note,
-			TextColor3 = COL.warn,
-			TextSize = 10,
-			TextXAlignment = Enum.TextXAlignment.Left,
-		}, row)
-	end
-
-	local btn = mk("TextButton", {
-		BackgroundColor3 = CFG[key] and COL.on or COL.off,
-		BorderSizePixel = 0,
-		Position = UDim2.new(1, -62, 0, 5),
-		Size = UDim2.fromOffset(52, 20),
-		Font = Enum.Font.GothamBold,
-		Text = CFG[key] and "ON" or "OFF",
-		TextColor3 = COL.bg,
-		TextSize = 11,
-		AutoButtonColor = false,
-	}, row)
-	mk("UICorner", { CornerRadius = UDim.new(0, 4) }, btn)
-
-	gui.conns[#gui.conns + 1] = btn.Activated:Connect(function()
-		CFG[key] = not CFG[key]
-		btn.BackgroundColor3 = CFG[key] and COL.on or COL.off
-		btn.Text = CFG[key] and "ON" or "OFF"
-		log("INFO", "toggle", { key = key, value = CFG[key] })
-		if key == "speed" and not CFG.speed then
-			clearSpeed()
-		end
-		if key == "bhop" and not CFG.bhop then
-			clearBhop()
-		end
-		markDirty()
-	end)
-
-	return row
-end
-
+-- HUB_UI_BEGIN
 local function buildGui()
-	local screen = mk("ScreenGui", {
-		Name = "EK_" .. tostring(math.random(1000, 9999)),
-		ResetOnSpawn = false,
-		ZIndexBehavior = Enum.ZIndexBehavior.Global,
-		DisplayOrder = 2147483647,
-		IgnoreGuiInset = true,
-	})
-	-- OnTopOfCoreBlur keeps this layer above the Escape-menu compositor.
-	-- Never use Modal=true here: it captures mouse and breaks shift-lock.
-	pcall(sethiddenproperty, screen, "OnTopOfCoreBlur", true)
-	screen.Parent = coreGuiHost()
-	gui.ownScreen = screen
-	gui.visuals = mk("Folder", { Name = "EKVisuals" }, screen)
-
-	local frame = mk("Frame", {
-		Name = "EKPanel",
-		BackgroundColor3 = COL.bg,
-		BorderSizePixel = 0,
-		Position = UDim2.fromOffset(CFG.panelX, CFG.panelY),
-		Size = UDim2.fromOffset(268, 312),
-		Active = true,
-		Draggable = true,
-		Visible = not CFG.panelHidden,
-	}, screen)
-	mk("UICorner", { CornerRadius = UDim.new(0, 5) }, frame)
-	mk("UIStroke", { Color = COL.stroke, Thickness = 1.5, Transparency = 0.2 }, frame)
-	gui.frame = frame
-	if HOST then
-		frame.Position = UDim2.new()
-		frame.Visible = true
-		frame.Draggable = false
-		frame.Parent = HOST.host
-		-- Our own teardown destroys screen; ride that signal so a reparented panel
-		-- can never outlive the module inside the hub.
-		screen.Destroying:Connect(function() pcall(function() frame:Destroy() end) end)
-	end
-
-	-- Draggable has no drag-end event, so track Position and let the 1 Hz
-	-- flush debounce the writes instead of saving on every drag frame.
-	gui.conns[#gui.conns + 1] = frame:GetPropertyChangedSignal("Position"):Connect(function()
-		local p = frame.Position
-		if p.X.Offset ~= CFG.panelX or p.Y.Offset ~= CFG.panelY then
-			CFG.panelX, CFG.panelY = p.X.Offset, p.Y.Offset
-			markDirty()
-		end
-	end)
-
-	local header = mk("Frame", {
-		BackgroundColor3 = COL.panel,
-		BorderSizePixel = 0,
-		Size = UDim2.new(1, 0, 0, 40),
-	}, frame)
-	mk("UICorner", { CornerRadius = UDim.new(0, 5) }, header)
-	mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(12, 4),
-		Size = UDim2.new(1, -24, 0, 18),
-		Font = Enum.Font.GothamBold,
-		Text = "EVADE KIT",
-		TextColor3 = COL.text,
-		TextSize = 13,
-		TextXAlignment = Enum.TextXAlignment.Left,
-	}, header)
-	local sub = mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(12, 21),
-		Size = UDim2.new(1, -24, 0, 14),
-		Font = Enum.Font.Gotham,
-		Text = BUILD_VERSION .. "  ·  RShift hide  ·  RCtrl unload",
-		TextColor3 = COL.dim,
-		TextSize = 10,
-		TextXAlignment = Enum.TextXAlignment.Left,
-	}, header)
-
-	-- Restored state is never allowed to be a surprise (see persistence note).
-	if #restored > 0 then
-		sub.Text = "RESTORED ON: " .. table.concat(restored, ", ")
-		sub.TextColor3 = COL.warn
-		task.delay(8, function()
-			if sub and sub.Parent then
-				sub.Text = BUILD_VERSION .. "  ·  RShift hide  ·  RCtrl unload"
-				sub.TextColor3 = COL.dim
-			end
-		end)
-	end
-
-	-- live status block
-	local status = mk("Frame", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(0, 44),
-		Size = UDim2.new(1, 0, 0, 66),
-	}, frame)
-
-	gui.rows.timer = mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(12, 0),
-		Size = UDim2.new(1, -24, 0, 26),
-		Font = Enum.Font.GothamBold,
-		Text = "--:--",
-		TextColor3 = COL.text,
-		TextSize = 20,
-		TextXAlignment = Enum.TextXAlignment.Left,
-	}, status)
-
-	gui.rows.phase = mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(12, 24),
-		Size = UDim2.new(1, -24, 0, 14),
-		Font = Enum.Font.Gotham,
-		Text = "--",
-		TextColor3 = COL.dim,
-		TextSize = 11,
-		TextXAlignment = Enum.TextXAlignment.Left,
-	}, status)
-
-	gui.rows.bot = mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(12, 40),
-		Size = UDim2.new(1, -24, 0, 13),
-		Font = Enum.Font.Gotham,
-		Text = "nextbot: --",
-		TextColor3 = COL.dim,
-		TextSize = 11,
-		TextXAlignment = Enum.TextXAlignment.Left,
-	}, status)
-
-	gui.rows.downed = mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(12, 53),
-		Size = UDim2.new(1, -24, 0, 13),
-		Font = Enum.Font.Gotham,
-		Text = "downed: none",
-		TextColor3 = COL.dim,
-		TextSize = 11,
-		TextXAlignment = Enum.TextXAlignment.Left,
-	}, status)
-
-	local list = mk("Frame", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(8, 116),
-		Size = UDim2.new(1, -16, 0, 188),
-	}, frame)
-	mk("UIListLayout", {
-		Padding = UDim.new(0, 6),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-	}, list)
-
-	toggleRow(list, 1, "Auto Bhop (hold Space)", "bhop")
-	toggleRow(list, 2, "Auto Revive (teammates)", "autoRevive")
-	toggleRow(list, 3, "Player ESP (names + outline)", "playerEsp")
-	toggleRow(list, 4, "Nextbot ESP (red outline)", "nextbotEsp")
-
-	local speedRow = toggleRow(list, 5, "Speed", "speed", "self-reported to server - capped 1.25")
-
-	-- stepper for the multiplier; clamped to CFG.speedMax on every press
-	local mult = mk("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.new(1, -138, 0, 5),
-		Size = UDim2.fromOffset(40, 20),
-		Font = Enum.Font.GothamBold,
-		Text = string.format("%.2fx", CFG.speedMult),
-		TextColor3 = COL.text,
-		TextSize = 11,
-	}, speedRow)
-
-	local function stepBtn(xOff, label, delta)
-		local b = mk("TextButton", {
-			BackgroundColor3 = COL.off,
-			BorderSizePixel = 0,
-			Position = UDim2.new(1, xOff, 0, 5),
-			Size = UDim2.fromOffset(18, 20),
-			Font = Enum.Font.GothamBold,
-			Text = label,
-			TextColor3 = COL.text,
-			TextSize = 12,
-			AutoButtonColor = false,
-		}, speedRow)
-		mk("UICorner", { CornerRadius = UDim.new(0, 4) }, b)
-		gui.conns[#gui.conns + 1] = b.Activated:Connect(function()
-			CFG.speedMult = math.clamp(
-				math.floor((CFG.speedMult + delta) * 100 + 0.5) / 100,
-				1,
-				CFG.speedMax
-			)
-			mult.Text = string.format("%.2fx", CFG.speedMult)
-			log("INFO", "speed_mult", { mult = CFG.speedMult })
-			markDirty()
-		end)
-	end
-
-	stepBtn(-160, "-", -0.05)
-	stepBtn(-96, "+", 0.05)
-
-	log("INFO", "gui_built", {})
+    local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+    assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
+    local visualScreen = mk("ScreenGui", {
+        Name = "EKVisuals_" .. tostring(math.random(1000, 9999)),
+        ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 2147483647,
+    }, coreGuiHost())
+    gui.ownScreen = visualScreen
+    gui.visuals = mk("Folder", { Name = "EKVisuals" }, visualScreen)
+    local Shell
+    Shell = Kit.moduleShell({
+    onMove = function(x, y) CFG.panelX, CFG.panelY = x, y; markDirty() end,
+        id = "evade", title = "Evade", version = BUILD_VERSION, tabs = { "Main" },
+        cfg = CFG, save = saveCfg, conns = gui.conns, keep = { gui.visuals },
+        onUnload = function() return getgenv()[GKEY].destroy() end,
+    })
+if not Shell.hosted then
+    Shell.root.AnchorPoint = Vector2.new(0, 0)
+    Shell.root.Position = UDim2.fromOffset(CFG.panelX, CFG.panelY)
 end
+
+    gui.shell, gui.frame = Shell, Shell.root
+    S.flush = function()
+        if saveDirty then local ok, why = saveCfg(); if ok == false then return false, why end end
+        return Shell.W.flush()
+    end
+    local W, page = Shell.W, Shell.page("Main")
+    W.section(page, "Round")
+    gui.rows.timer = W.note(page, "--:--")
+    gui.rows.phase = W.note(page, "--")
+    gui.rows.bot = W.note(page, "nextbot: --")
+    gui.rows.downed = W.note(page, "downed: none")
+    if #restored > 0 then W.note(page, "Restored ON: " .. table.concat(restored, ", ")) end
+    W.section(page, "Assistance")
+    W.toggle(page, { label = "Auto Bhop (hold Space)", key = "bhop",
+        set = function(v) CFG.bhop = v; if not v then clearBhop() end; markDirty() end })
+    W.toggle(page, { label = "Auto Revive (teammates)", key = "autoRevive", set = markDirty })
+    W.toggle(page, { label = "Player ESP (names + outline)", key = "playerEsp", set = markDirty })
+    W.toggle(page, { label = "Nextbot ESP (red outline)", key = "nextbotEsp", set = markDirty })
+    W.section(page, "Movement")
+    W.toggle(page, { label = "Speed", key = "speed", desc = "Self-reported to server; capped at 1.25x.",
+        set = function(v) CFG.speed = v; if not v then clearSpeed() end; markDirty() end })
+    W.slider(page, { label = "Speed multiplier", key = "speedMult", min = 1, max = CFG.speedMax, step = 0.05,
+        set = function(v) CFG.speedMult = v; markDirty() end,
+        fmt = function(v) return string.format("%.2fx", v) end })
+    Shell.ready()
+end
+-- HUB_UI_END
 
 ------------------------------------------------------------------------
 -- main loop
@@ -1556,15 +1349,14 @@ end)
 ------------------------------------------------------------------------
 
 local function destroy()
-	if not running then
-		return
-	end
+    if not running then return true end
+    local saved, reason = S.flush()
+    if saved == false then return false, reason end
+    if gui.shell then local ok, why = gui.shell.destroy(); if ok == false then return false, why end end
 	running = false
 	log("INFO", "destroy_begin", { build = BUILD_VERSION })
 
-	-- Persist BEFORE the teardown below zeroes the toggles, or unloading
-	-- would silently save everything as OFF and lose the user's setup.
-	saveCfg()
+	-- S.flush persisted the user's choices before teardown disarms them.
 
 	CFG.bhop = false
 	CFG.speed = false
@@ -1642,7 +1434,8 @@ buildGui()
 
 -- high-priority CAS so a game BindAction cannot eat the hotkeys first
 ContextActionService:BindActionAtPriority("EK_Hide", function(_, state)
-	if state == Enum.UserInputState.Begin and gui.frame and not HOST then
+	if HOST then return Enum.ContextActionResult.Pass end
+	if state == Enum.UserInputState.Begin and gui.frame then
 		gui.frame.Visible = not gui.frame.Visible
 		CFG.panelHidden = not gui.frame.Visible
 		markDirty()

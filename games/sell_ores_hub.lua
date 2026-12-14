@@ -1,3 +1,4 @@
+-- Shared Hub shell v2026-10-30.1 (2026-10-30)
 --------------------------------------------------------------------------
 -- Sell Ores Hub v2026-09-05.2 -- Automation
 --
@@ -79,7 +80,7 @@
 
 -- Stamp uses one name segment ("sellores-"), which is what tools/ship.py's
 -- header check strips before comparing it to the title line above.
-local BUILD_VERSION = "sellores-2026-09-05.2"
+local BUILD_VERSION = "2026-10-30.1"
 local EXPECTED_PLACE = 122572082932179
 local EXPECTED_GAME = 10336278580
 local GKEY = "__SELL_ORES_HUB"
@@ -173,26 +174,20 @@ pcall(function()
 	end
 end)
 
-local savePending = false
-local function saveConfig()
-	savePending = false
-	local ok, err = pcall(function()
-		if type(isfolder) == "function" and not isfolder("configs") and type(makefolder) == "function" then
-			makefolder("configs")
-		end
-		writefile(CONFIG_PATH, HttpService:JSONEncode(CFG))
-	end)
-	if not ok then Log.err("config save", err) end
-	return ok
-end
+-- CONFIG_WRITER_BEGIN
+local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
+if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
+        if type(isfolder) == "function" and not isfolder("configs") and type(makefolder) == "function" then makefolder("configs") end
+        local snapshot = CFG
+        local ok, payload = pcall(HttpService.JSONEncode, HttpService, snapshot)
+        if not ok then return false, payload end
+        return pcall(writefile, CONFIG_PATH, payload)
+end})
+local saveConfig, flushConfig, closeConfig = configOwner.save, configOwner.flush, configOwner.close
+-- CONFIG_WRITER_END
+local function queueSave() return saveConfig() end
 
-local function queueSave()
-	if savePending then return end
-	savePending = true
-	task.delay(0.5, saveConfig)
-end
-
--- ---------------------------------------------------------------- state
 local S = {
 	alive = true,
 	build = BUILD_VERSION,
@@ -939,7 +934,13 @@ end))
 
 -- ---------------------------------------------------------------- teardown
 local function destroy()
-	if not S.alive then return end
+	if not S.alive then return true end
+	local saved, saveError = flushConfig()
+	if saved == false then return false, saveError end
+	if S.shell then
+		local ok, why = S.shell.destroy()
+		if ok == false then return false, why end
+	end
 	S.alive = false
 	releasePromptGuard()
 	for _, conn in ipairs(S.conns) do
@@ -948,6 +949,7 @@ local function destroy()
 	S.conns = {}
 	if S.screen then pcall(function() S.screen:Destroy() end) end
 	saveConfig()
+	closeConfig()
 	if G[GKEY] == S then G[GKEY] = nil end
 end
 S.destroy = destroy
@@ -971,59 +973,35 @@ if not okKit or type(kitOrErr) ~= "table" then
 end
 Kit = kitOrErr
 
-local screen = Instance.new("ScreenGui")
-screen.Name = "R3ST_SellOres_" .. tostring(math.random(1000, 9999))
-screen.ResetOnSpawn = false
-screen.IgnoreGuiInset = true
-screen.DisplayOrder = 2147483647
-screen.ZIndexBehavior = Enum.ZIndexBehavior.Global
-
-local panel = Instance.new("Frame")
-panel.Name = "SellOresPanel"
-panel.BackgroundColor3 = Kit.COL.bg
-panel.BorderSizePixel = 0
-panel.Size = UDim2.fromOffset(760, 560)
-panel.Position = UDim2.new(0.5, CFG.panelX, 0.5, CFG.panelY)
-panel.Parent = screen
-screen.Parent = CoreGui
-S.screen, S.panel = screen, panel
-
-local H = Kit.host({ screen = screen, root = panel })
-S.host = H
-local inner = Instance.new("Frame")
-inner.BackgroundTransparency = 1
-inner.Position = UDim2.fromOffset(H.hosted and 12 or 18, H.hosted and 8 or 14)
-inner.Size = UDim2.new(1, H.hosted and -24 or -36, 1, H.hosted and -16 or -28)
-inner.Parent = panel
-
-local live = {}
-local W = Kit.bind({ live = live, conns = S.conns, cfg = CFG, save = queueSave })
-table.insert(S.conns, RunService.RenderStepped:Connect(function()
-	for _, paint in ipairs(live) do
-		local ok, err = pcall(paint)
-		if not ok then Log.err("ui paint", err) end
-	end
-end))
-W.header(inner, {
-	title = "Sell Ores",
-	version = BUILD_VERSION,
-	subtitle = "Roller, crates, furnace, fuser, upgrades, floors, tunnels and rewards — all through the game's own remotes and prompts.",
-	gameId = EXPECTED_GAME,
-	placeId = EXPECTED_PLACE,
+-- HUB_UI_BEGIN
+assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
+local Shell
+Shell = Kit.moduleShell({
+    onMove = function(x, y) CFG.panelX, CFG.panelY = x, y; saveConfig() end,
+    id = "sell-ores", title = "Sell Ores", version = BUILD_VERSION,
+    cfg = CFG, save = function() return saveConfig(true) end, conns = S.conns,
+    tabs = { "Main" },
+    onUnload = function()
+        local handle = getgenv()[GKEY]
+        if handle and type(handle.destroy) == "function" then return handle.destroy() end
+    end,
+    onSettings = function() Shell.show("Main") end,
 })
+if not Shell.hosted then
+    Shell.root.AnchorPoint = Vector2.new(0, 0)
+    Shell.root.Position = UDim2.new(0.5, CFG.panelX, 0.5, CFG.panelY)
+end
 
-local page = Instance.new("ScrollingFrame")
-page.Name = "Main"
-page.BackgroundTransparency = 1
-page.BorderSizePixel = 0
-page.Position = UDim2.fromOffset(0, 116)
-page.Size = UDim2.new(1, 0, 1, -164)
-page.ScrollBarThickness = 3
-page.ScrollBarImageColor3 = Kit.COL.line
-page.CanvasSize = UDim2.new()
-page.Parent = inner
-W.page(page, { width = 700 })
-
+local W, H = Shell.W, Shell.host
+local screen, panel, inner = Shell.screen, Shell.root, Shell.inner
+S.screen, S.panel, S.shell = screen, panel, Shell
+S.flush = function()
+    local ok, why = flushConfig()
+    if ok == false then return false, why end
+    return Shell.W.flush()
+end
+S.host = H
+local page = Shell.page("Main")
 local function toggleT(key, label, desc)
 	W.toggle(page, {
 		label = label, desc = desc, fullRow = true, stateText = true,
@@ -1136,11 +1114,9 @@ W.button(page, "Reload module", "Asks the live Hub to remount this module from d
 end, true)
 
 page.CanvasSize = UDim2.fromOffset(0, Kit.height(page))
-W.footer(inner, {
-	onUnload = destroy,
-	onSettings = function() end,
-	hint = "K = panic unload",
-})
+
+Shell.ready()
+-- HUB_UI_END
 H.hideBind(function() panel.Visible = not panel.Visible end)
 
 saveConfig()

@@ -1,3 +1,4 @@
+-- Shared Hub shell v2026-10-30.1 (2026-10-30)
 -- Mafia Hub v2026-10-28.1 (2026-10-28)
 --
 -- POSTURE (potassium-dev §5.6)
@@ -53,7 +54,7 @@
 --
 -- Changelog: .1 roster intel, state/identity ESP, round readout, local night vision.
 
-local BUILD_VERSION = "2026-10-28.1"
+local BUILD_VERSION = "2026-10-30.1"
 local GKEY = "__MAFIA_HUB"
 local EXPECTED_PLACE = 83705601973004
 local EXPECTED_GAME = 7497471789
@@ -104,17 +105,18 @@ do
 		end
 	end
 end
-local savePending = false
-local function saveConfig()
-	if savePending then return end
-	savePending = true
-	task.delay(0.5, function()
-		savePending = false
-		local ok, raw = pcall(HttpService.JSONEncode, HttpService, cfg)
-		if ok then pcall(writefile, CONFIG_FILE, raw) end
-	end)
-end
+-- CONFIG_WRITER_BEGIN
+local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
+if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
 
+        local snapshot = cfg
+        local ok, payload = pcall(HttpService.JSONEncode, HttpService, snapshot)
+        if not ok then return false, payload end
+        return pcall(writefile, CONFIG_FILE, payload)
+end})
+local saveConfig, flushConfig, closeConfig = configOwner.save, configOwner.flush, configOwner.close
+-- CONFIG_WRITER_END
 local state = { alive = true, conns = {}, live = {}, marks = {}, tags = {}, topbar = "", roster = {} }
 local function connect(signal, fn)
 	local c = signal:Connect(fn)
@@ -375,60 +377,41 @@ end
 --========================================================================
 -- shell
 --========================================================================
-local screen = Instance.new("ScreenGui")
-screen.Name = "MafiaHub_" .. tostring(math.random(1000, 9999))
-screen.ResetOnSpawn = false
-screen.IgnoreGuiInset = true
-screen.DisplayOrder = 2147483647
-screen.Parent = CoreGui
-
-local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(780, 620)
-panel.Position = UDim2.new(0.5, -390, 0.5, -310)
-panel.BackgroundColor3 = Color3.fromRGB(9, 9, 11)
-panel.BorderSizePixel = 0
-panel.Parent = screen
-
-local Kit = (HOST and HOST.ui) or loadfile("../scripts/r3st_ui.lua")() or loadfile("r3st_ui.lua")()
-local H = Kit.host({ screen = screen, root = panel, keep = { visuals } })
-local W = Kit.bind({ live = state.live, conns = state.conns, cfg = cfg, save = saveConfig })
-local COL = Kit.COL
-
-W.header(panel, {
-	title = "Mafia",
-	version = BUILD_VERSION,
-	subtitle = "Identity, state and round intel from replicated client state",
-	gameId = EXPECTED_GAME, placeId = EXPECTED_PLACE,
+-- HUB_UI_BEGIN
+local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
+local Shell
+Shell = Kit.moduleShell({
+    id = "mafia", title = "Mafia", version = BUILD_VERSION,
+    cfg = cfg, save = function() return saveConfig(true) end, conns = state.conns,
+    tabs = { "Roster", "Awareness", "Round", "Settings" },
+    onUnload = function()
+        local handle = getgenv()[GKEY]
+        if handle and type(handle.destroy) == "function" then return handle.destroy() end
+    end,
+    onSettings = function() Shell.show("Settings") end,
+    keep = { visuals },
 })
-
+local W, H = Shell.W, Shell.host
+local screen, panel, inner = Shell.screen, Shell.root, Shell.inner
+state.shell = Shell
+state.flush = function()
+    local ok, why = flushConfig()
+    if ok == false then return false, why end
+    return Shell.W.flush()
+end
+local COL = Kit.COL
 local TABS = { "Roster", "Awareness", "Round", "Settings" }
 local currentTab = "Roster"
-local pages, repaintTabs = {}, nil
-local strip = W.tabstrip(panel, {
-	position = UDim2.fromOffset(0, 80),
-	names = TABS,
-	get = function() return currentTab end,
-	set = function(name)
-		currentTab = name
-		for tabName, frame in next, pages do frame.Visible = (tabName == name) end
-	end,
-})
-strip.Parent = panel
-
-local PAGE_W = 740
-local function makePage()
-	local f = Instance.new("ScrollingFrame")
-	f.Position = UDim2.fromOffset(18, 122)
-	f.Size = UDim2.new(1, -36, 1, -140)
-	f.BackgroundTransparency = 1
-	f.BorderSizePixel = 0
-	f.ScrollBarThickness = 4
-	f.Visible = false
-	f.Parent = panel
-	return f
+local pages = {}
+for _, name in ipairs(TABS) do pages[name] = Shell.page(name) end
+local nativeShow = Shell.show
+Shell.show = function(name)
+    local ok = nativeShow(name)
+    if ok then currentTab = name end
+    return ok
 end
-for _, name in ipairs(TABS) do pages[name] = makePage() end
-pages.Roster.Visible = true
+local PAGE_W = 740
 
 --------------------------------------------------------------------------
 -- Roster: the reason this module exists. One row per player, and the row
@@ -440,7 +423,13 @@ do
 	local page = pages.Roster
 	W.page(page, { width = PAGE_W, columns = 1 })
 	local title = W.section(page, "Who is who")
-	local card = title.Parent
+	local viewport = W.row(page, 18 + MAX_ROWS * ROW_H + 10)
+	local columns = Kit.new("ScrollingFrame", {
+		Name = "RosterColumns", BackgroundTransparency = 1, BorderSizePixel = 0,
+		Size = UDim2.fromScale(1, 1), CanvasSize = UDim2.fromOffset(704, 0),
+		Active = true, ScrollingEnabled = true, ScrollingDirection = Enum.ScrollingDirection.X,
+		ScrollBarThickness = 4, ScrollBarImageColor3 = COL.line,
+	}, viewport)
 	local COLS = {
 		{ "DISGUISE", 0, 116 }, { "USER", 118, 138 }, { "DISPLAY", 258, 108 },
 		{ "STATE", 368, 56 }, { "LVL", 426, 34 }, { "PRIOR", 462, 116 },
@@ -449,9 +438,9 @@ do
 	local head = Instance.new("Frame")
 	head.BackgroundTransparency = 1
 	head.BorderSizePixel = 0
-	head.Position = UDim2.fromOffset(12, 34)
-	head.Size = UDim2.new(1, -24, 0, 18)
-	head.Parent = card
+	head.Position = UDim2.fromOffset(0, 0)
+	head.Size = UDim2.fromOffset(704, 18)
+	head.Parent = columns
 	for _, spec in ipairs(COLS) do
 		Kit.label(head, spec[1], 9, COL.dim, spec[2], 0, spec[3], 18)
 	end
@@ -459,10 +448,10 @@ do
 		local row = Instance.new("Frame")
 		row.BackgroundTransparency = 1
 		row.BorderSizePixel = 0
-		row.Position = UDim2.fromOffset(12, 34 + 18 + (i - 1) * ROW_H)
-		row.Size = UDim2.new(1, -24, 0, ROW_H)
+		row.Position = UDim2.fromOffset(0, 18 + (i - 1) * ROW_H)
+		row.Size = UDim2.fromOffset(704, ROW_H)
 		row.Visible = false
-		row.Parent = card
+		row.Parent = columns
 		local cells = {}
 		for c, spec in ipairs(COLS) do
 			cells[c] = Kit.label(row, "", 11, COL.text, spec[2], 0, spec[3], ROW_H)
@@ -470,8 +459,7 @@ do
 		end
 		rosterRows[i] = { frame = row, cells = cells }
 	end
-	card.Size = UDim2.fromOffset(card.Size.X.Offset, 34 + 18 + MAX_ROWS * ROW_H + 12)
-	page.CanvasSize = UDim2.fromOffset(0, card.Size.Y.Offset + 20)
+	page.CanvasSize = UDim2.fromOffset(0, W.height(page) + 20)
 end
 
 local function paintRoster()
@@ -605,6 +593,8 @@ do
 	page.CanvasSize = UDim2.fromOffset(0, W.height(page) + 20)
 end
 
+Shell.ready()
+-- HUB_UI_END
 --========================================================================
 -- refresh loop -- ~6 Hz, well under the 10 Hz UI ceiling of §5.4
 --========================================================================
@@ -616,8 +606,8 @@ connect(RunService.Heartbeat, function(dt)
 	local ok, err = pcall(function()
 		local roster = buildRoster()
 		refreshVisuals(roster)
-		if currentTab == "Roster" then paintRoster() end
-		for _, fn in ipairs(state.live) do fn() end
+		if currentTab == "Roster" and Kit.isVisible(panel) then paintRoster() end
+		-- Kit owns visible widget refresh; roster/ESP work stays at its existing cadence.
 	end)
 	if not ok then Log.info("refresh error " .. tostring(err)) end
 end)
@@ -644,7 +634,13 @@ local function panic()
 end
 
 local function destroy()
-	if not state.alive then return end
+	if not state.alive then return true end
+	local saved, saveError = flushConfig()
+	if saved == false then return false, saveError end
+	if state.shell then
+		local ok, why = state.shell.destroy()
+		if ok == false then return false, why end
+	end
 	state.alive = false
 	cfg.nightVision = false
 	applyNightVision()
@@ -654,6 +650,7 @@ local function destroy()
 	pcall(function() visuals:Destroy() end)
 	pcall(function() screen:Destroy() end)
 	G[GKEY] = nil
+	closeConfig()
 	Log.info("unloaded " .. BUILD_VERSION)
 end
 
@@ -665,6 +662,6 @@ connect(UserInputService.InputBegan, function(input, processed)
 end)
 
 applyNightVision()
-G[GKEY] = { destroy = destroy, build = BUILD_VERSION }
+G[GKEY] = { flush = state.flush, destroy = destroy, build = BUILD_VERSION }
 Log.info(string.format("boot %s services=%s chams=%s tags=%s nv=%s",
 	BUILD_VERSION, tostring(serviceUtil ~= nil), tostring(cfg.espChams), tostring(cfg.espTags), tostring(cfg.nightVision)))

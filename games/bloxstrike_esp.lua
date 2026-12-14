@@ -1,3 +1,4 @@
+-- Shared Hub shell v2026-10-30.1 (2026-10-30)
 --------------------------------------------------------------------------
 -- bloxstrike_esp.lua -- BloxStrike ESP + soft aim, drawn with the R3ST kit.
 -- PlaceId 114234929420007  universe 7633926880  ([TRADEUPS] BloxStrike)
@@ -93,7 +94,7 @@
 --     object. It is skipped for player-sourced rigs and allowed to be nil.
 -- Cost of failing open: a teammate may be outlined for the sweep or two before
 -- @Team replicates. potassium-dev S5.4b -- widen the net, never narrow one.
-local BUILD_VERSION = "2026-09-09.1"
+local BUILD_VERSION = "2026-10-30.1"
 local GKEY = "__BX_ESP"
 local EXPECTED_PLACE = 114234929420007
 local EXPECTED_GAME = 7633926880
@@ -186,21 +187,18 @@ if cfg.aimPart ~= "Closest" and cfg.aimPart ~= "Head" and cfg.aimPart ~= "Body" 
 	cfg.aimPart = "Closest"
 end
 
-local savePending = false
-local function saveConfig()
-	if savePending then return end
-	savePending = true
-	task.delay(0.5, function()
-		savePending = false
-		local ok, raw = pcall(HttpService.JSONEncode, HttpService, cfg)
-		if ok then pcall(writefile, CONFIG_FILE, raw) end
-	end)
-end
+-- CONFIG_WRITER_BEGIN
+local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
+if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
 
---------------------------------------------------------------------------
--- state
---------------------------------------------------------------------------
-
+        local snapshot = cfg
+        local ok, payload = pcall(HttpService.JSONEncode, HttpService, snapshot)
+        if not ok then return false, payload end
+        return pcall(writefile, CONFIG_FILE, payload)
+end})
+local saveConfig, flushConfig, closeConfig = configOwner.save, configOwner.flush, configOwner.close
+-- CONFIG_WRITER_END
 local S = {
 	alive = true,
 	conns = {},
@@ -1667,98 +1665,31 @@ end
 
 local buildGridRef = nil
 
-local screen = Instance.new("ScreenGui")
-screen.Name = blandName("SG")
-screen.ResetOnSpawn = false
-screen.IgnoreGuiInset = true
-screen.DisplayOrder = 2147483647
-screen.Parent = espParent()
-
-local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(900, 640)
-panel.Position = UDim2.new(0.5, -450, 0.5, -320)
-panel.BackgroundColor3 = Color3.fromRGB(9, 9, 11)
-panel.BorderSizePixel = 0
-panel.Active = true
-panel.Parent = screen
-
--- One module, one window, two pages. ESP and Skins are the same game and the
--- same panel; a second registry row would put two BloxStrike cards in the hub
--- and two panels on screen, which is the bug hub S6.1 exists to prevent.
-local PAGE_TOP = 122
-local body = Instance.new("ScrollingFrame")
-body.Position = UDim2.fromOffset(18, PAGE_TOP)
-body.Size = UDim2.new(1, -36, 1, -PAGE_TOP - 54)
-body.BackgroundTransparency = 1
-body.BorderSizePixel = 0
-body.ScrollBarThickness = 4
-body.Parent = panel
-
--- Standalone fallback. `loadfile` RETURNS NIL for a path it cannot resolve --
--- it does not error -- so `loadfile(p)() or loadfile(q)()` calls nil and dies
--- before the `or` is ever reached. Resolve first, call second, in the hub's own
--- Explorer-first order (hub S11).
-local function loadKit()
-	if HOST and HOST.ui then return HOST.ui end
-	for _, path in ipairs({ "../scripts/r3st_ui.lua", "r3st_ui.lua", "scripts/r3st_ui.lua" }) do
-		local ok, chunk = pcall(loadfile, path)
-		if ok and type(chunk) == "function" then
-			local ok2, kit = pcall(chunk)
-			if ok2 and type(kit) == "table" then
-				Log.info("kit resolved -> " .. path .. " " .. tostring(kit.VERSION))
-				return kit
-			end
-		end
-	end
-	return nil
-end
-local Kit = loadKit()
-if not Kit then
-	Log.info("ABORT: r3st_ui.lua not found in any root")
-	pcall(function() screen:Destroy() end)
-	return
-end
--- r8: the ESP folder is a full-screen gethui() layer and must NOT be reparented
--- into the hub host, or every billboard clips to the panel rectangle. Only the
--- control panel moves. Create it now so `keep` can actually assert on it.
-local H = Kit.host({ screen = screen, root = panel, keep = { ensureFolder() } })
-local W = Kit.bind({ live = S.live, conns = S.conns, cfg = cfg, save = saveConfig })
-
--- Standalone only: the hub owns drag, resize and the border when hosted (S6.1
--- r2), so this window chrome exists purely for injecting the file directly.
--- Without it the panel was a fixed rectangle nailed to the screen centre.
-if not H.hosted then
-	Kit.stroke(panel, Kit.COL.line, 0)
-	Kit.corner(panel, 8)
-	local dragging, startPos, startIn
-	panel.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch then
-			dragging, startIn, startPos = true, input.Position, panel.Position
-			input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then dragging = false end
-			end)
-		end
-	end)
-	connect(UserInputService.InputChanged, function(input)
-		if not dragging then return end
-		if input.UserInputType ~= Enum.UserInputType.MouseMovement
-			and input.UserInputType ~= Enum.UserInputType.Touch then return end
-		local d = input.Position - startIn
-		panel.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
-			startPos.Y.Scale, startPos.Y.Offset + d.Y)
-	end)
-	pcall(Kit.resizeGrip, panel, { min = Vector2.new(520, 420) })
-end
-
-W.header(panel, {
-	title = "BloxStrike",
-	version = BUILD_VERSION,
-	subtitle = "Enemy ESP and camera-input soft aim",
-	gameId = EXPECTED_GAME,
-	placeId = EXPECTED_PLACE,
+-- HUB_UI_BEGIN
+local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
+local Shell
+Shell = Kit.moduleShell({
+    id = "bloxstrike", title = "BloxStrike", version = BUILD_VERSION,
+    cfg = cfg, save = function() return saveConfig(true) end, conns = S.conns,
+    tabs = { "ESP", "Skins" },
+    onUnload = function()
+        local handle = getgenv()[GKEY]
+        if handle and type(handle.destroy) == "function" then return handle.destroy() end
+    end,
+    onSettings = function() Shell.show("Skins") end,
+    keep = { ensureFolder() },
 })
-W.page(body, { width = 720 })
+local W, H = Shell.W, Shell.host
+local screen, panel, inner = Shell.screen, Shell.root, Shell.inner
+S.shell = Shell
+S.flush = function()
+    local ok, why = flushConfig()
+    if ok == false then return false, why end
+    return Shell.W.flush()
+end
+local body = Shell.page("ESP")
+local PAGE_TOP = 0
 
 W.section(body, "ESP")
 W.toggle(body, { label = "Chams", desc = "Solid outline on every enemy, through walls, at any range. Adornee only, nothing parented into a rig.",
@@ -1836,13 +1767,7 @@ body.CanvasSize = UDim2.fromOffset(0, W.height(body))
 --------------------------------------------------------------------------
 
 local KC = Kit.COL   -- kit palette; the module's own COL above is cham colours
-local skinPage = Kit.new("Frame", {
-	BackgroundTransparency = 1,
-	Position = UDim2.fromOffset(18, PAGE_TOP),
-	Size = UDim2.new(1, -36, 1, -PAGE_TOP - 54),
-	Visible = false,
-}, panel)
-
+local skinPage = Shell.page("Skins")
 local function card(parent, x, y, w, h)
 	local f = Kit.new("Frame", {
 		BackgroundColor3 = KC.card,
@@ -1859,7 +1784,7 @@ local COLW = 186
 local wepCard = card(skinPage, 0, 0, UDim.new(0, COLW), UDim.new(1, 0))
 local wepTitle = Kit.label(wepCard, "Weapon", 15, KC.text, 14, 8, 0, 22)
 wepTitle.Size = UDim2.new(1, -28, 0, 22)
-wepTitle.Font = Enum.Font.GothamBold
+wepTitle.Font = Kit.FONT.bold
 
 local catRow = Kit.new("Frame", {
 	BackgroundTransparency = 1,
@@ -1904,7 +1829,7 @@ viewport.CurrentCamera = vpCam
 
 local pvName = Kit.label(preview, "Pick a finish", 15, KC.text, 218, 16, 0, 22)
 pvName.Size = UDim2.new(1, -232, 0, 22)
-pvName.Font = Enum.Font.GothamBold
+pvName.Font = Kit.FONT.bold
 local pvRarity = Kit.label(preview, "", 11, KC.dim, 218, 40, 0, 16)
 pvRarity.Size = UDim2.new(1, -232, 0, 16)
 local pvDesc = Kit.label(preview, "", 11, KC.faint, 218, 62, 0, 54)
@@ -1938,7 +1863,7 @@ local function smallButton(parent, text, x, y, w, fn)
 	local l = Kit.label(b, text, 11, KC.text, 0, 4, 0, 16)
 	l.Size = UDim2.new(1, 0, 0, 16)
 	l.TextXAlignment = Enum.TextXAlignment.Center
-	l.Font = Enum.Font.GothamBold
+	l.Font = Kit.FONT.bold
 	b.MouseButton1Click:Connect(fn)
 	return b, l
 end
@@ -1994,7 +1919,7 @@ end)
 local gridCard = card(right, 0, PREVIEW_H + 12, UDim.new(1, 0), UDim.new(1, -PREVIEW_H - 12 - 42))
 local gridTitle = Kit.label(gridCard, "Finishes", 15, KC.text, 14, 8, 0, 22)
 gridTitle.Size = UDim2.new(1, -28, 0, 22)
-gridTitle.Font = Enum.Font.GothamBold
+gridTitle.Font = Kit.FONT.bold
 local grid = Kit.new("ScrollingFrame", {
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
@@ -2226,7 +2151,7 @@ do
 		local lbl = Kit.label(b, cat, 11, KC.dim, 0, 4, 0, 16)
 		lbl.Size = UDim2.new(1, 0, 0, 16)
 		lbl.TextXAlignment = Enum.TextXAlignment.Center
-		lbl.Font = Enum.Font.GothamBold
+		lbl.Font = Kit.FONT.bold
 		paints[#paints + 1] = function()
 			local on = S.cat == cat
 			b.BackgroundColor3 = on and KC.white or KC.row
@@ -2257,7 +2182,7 @@ local function skinButton(text, x, w, primary, fn)
 	local lbl = Kit.label(btn, text, 11, primary and KC.bg or KC.text, 0, 7, 0, 16)
 	lbl.Size = UDim2.new(1, 0, 0, 16)
 	lbl.TextXAlignment = Enum.TextXAlignment.Center
-	lbl.Font = Enum.Font.GothamBold
+	lbl.Font = Kit.FONT.bold
 	btn.MouseButton1Click:Connect(fn)
 	return btn, lbl
 end
@@ -2323,28 +2248,30 @@ skinButton("Apply", -98, 94, true, function()
 	buildGrid()
 end)
 
+local nextSkinStatus = 0
 S.live[#S.live + 1] = function()
-	if not skinPage.Visible then return end
+	if not Kit.isVisible(skinPage) or os.clock() < nextSkinStatus then return end
+	nextSkinStatus = os.clock() + 0.25
 	local total = 0
 	for _ in pairs(cfg.picks) do total += 1 end
-	skinStatus.Text = string.format("%d pick(s) · %d live · %s", total, S.applied, S.skinNote)
+	local text = string.format("%d pick(s) · %d live · %s", total, S.applied, S.skinNote)
+	if skinStatus.Text ~= text then skinStatus.Text = text end
 end
 
 --------------------------------------------------------------------------
 -- page switching -- the kit's own tabstrip, so it matches every other module
 --------------------------------------------------------------------------
 
-W.tabstrip(panel, {
-	position = UDim2.fromOffset(18, 84),
-	names = { "ESP", "Skins" },
-	get = function() return S.page end,
-	set = function(name)
-		S.page = name
-		body.Visible = name == "ESP"
-		skinPage.Visible = name == "Skins"
-		if name == "Skins" and not S.weapon then chooseCategory(S.cat) end
-	end,
-})
+local nativeShow = Shell.show
+Shell.show = function(name)
+    local ok = nativeShow(name)
+    if ok then
+        S.page = name
+        if name == "Skins" and not S.weapon then chooseCategory(S.cat) end
+    end
+    return ok
+end
+
 
 --------------------------------------------------------------------------
 -- lifecycle
@@ -2364,7 +2291,13 @@ local function panic()
 end
 
 local function destroy()
-	if not S.alive then return end
+	if not S.alive then return true end
+	local saved, saveError = flushConfig()
+	if saved == false then return false, saveError end
+	if S.shell then
+		local ok, why = S.shell.destroy()
+		if ok == false then return false, why end
+	end
 	S.alive = false
 	for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
 	table.clear(S.conns)
@@ -2374,15 +2307,14 @@ local function destroy()
 	if S.fovDraw then pcall(function() S.fovDraw:Remove() end); S.fovDraw = nil end
 	pcall(function() screen:Destroy() end)
 	G[GKEY] = nil
+	closeConfig()
 	Log.info("unloaded " .. BUILD_VERSION)
 end
 
-W.footer(panel, {
-	onUnload = destroy,
-	onSettings = function() body.CanvasPosition = Vector2.new(0, 0) end,
-	hint = "P panic  ·  K unload",
-})
 
+
+Shell.ready()
+-- HUB_UI_END
 -- The polled sweep alone leaves a rig undrawn for up to one espHz after it
 -- appears. logs/bx_tele2.log 14:22:44 caught three respawning enemies alive in
 -- Workspace.Characters with no cham for exactly that window. A rig arriving is
@@ -2491,7 +2423,7 @@ task.defer(function()
 	reapplyAcrossSpawn("inject")
 end)
 
-G[GKEY] = { destroy = destroy, build = BUILD_VERSION, cfg = cfg, applySkins = applyPicks }
+G[GKEY] = { flush = S.flush, destroy = destroy, build = BUILD_VERSION, cfg = cfg, applySkins = applyPicks }
 Log.info(string.format("boot %s hosted=%s chams=%s healthbars=%s softAim=%s cone=%ddeg strength=%d%% part=%s",
 	BUILD_VERSION, tostring(H.hosted), tostring(cfg.chams), tostring(cfg.healthbars),
 	tostring(cfg.softAim), cfg.aimFov, cfg.aimStrength, cfg.aimPart))

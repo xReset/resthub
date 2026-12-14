@@ -36,6 +36,14 @@ foreach ($pair in $Copies.GetEnumerator()) {
     [IO.File]::WriteAllText($to, $text, [Text.UTF8Encoding]::new($false))
     Write-Host "SYNCED $($pair.Key) -> $($pair.Value)"
 }
+# Drop mirrored game modules that left the canonical registry so stale code is never served.
+$released = @($LocalNames.Keys)
+Get-ChildItem (Join-Path $Root "games") -Filter *.lua | ForEach-Object {
+    if ($released -notcontains "games/$($_.Name)") {
+        Remove-Item -LiteralPath $_.FullName
+        Write-Host "PRUNED games/$($_.Name)"
+    }
+}
 $Files = [ordered]@{}
 foreach ($path in $LocalNames.Keys) {
     $native = Join-Path $Root ($path -replace '/', '\')

@@ -1,5 +1,7 @@
--- R3ST UI kit v2026-10-27.3
--- Changelog: 2026-10-27.3 Live poller idles when a bind's pages are hidden (no isVisible needed).
+-- R3ST UI kit v2026-11-02.1
+-- Changelog: 2026-11-02.1 Release readable controls and measured note reflow with Hub.
+-- Changelog: 2026-10-30.2 Readable supporting text and room for wrapped descriptions.
+-- Changelog: 2026-10-30.1 Page-owned refresh, explicit restore and observable save failures.
 -- Changelog: 2026-10-27.2 Cache readiness paints; show rejected applies on legacy rows.
 -- Changelog: 2026-10-27.1 Readiness guards and flush/cancel pending saves on teardown.
 -- Changelog: 2026-10-26.6-studio Full-size panel motion; deduplicated, cancellable tweens.
@@ -58,7 +60,7 @@
 -- template must never mean rewriting a proven page of controls.
 
 local Kit = {}
-Kit.VERSION = "2026-10-27.3"
+Kit.VERSION = "2026-11-02.1"
 
 -- The version of the module-shell contract this kit implements. hub.lua and
 -- tools/check_hub.py assert on it; a module built against a different one is a
@@ -111,7 +113,7 @@ Kit.COL = {
 	lineSoft = Color3.fromRGB(36, 36, 48),
 	lineStrong = Color3.fromRGB(86, 88, 112),
 	text = Color3.fromRGB(238, 239, 246),
-	dim = Color3.fromRGB(150, 152, 172),
+	dim = Color3.fromRGB(176, 178, 194),
 	faint = Color3.fromRGB(104, 106, 126),
 	white = Color3.fromRGB(255, 255, 255),
 	good = Color3.fromRGB(74, 222, 128),
@@ -134,7 +136,7 @@ local COL = Kit.T
 
 -- Five sizes, not ten. Screenshot audit found 10/11/12/13/14/15/18/19/22/24 in
 -- use across hub.lua alone; a scale nobody can recite is a scale nobody applies.
-Kit.TYPE = { micro = 11, small = 12, body = 14, head = 16, title = 24 }
+Kit.TYPE = { micro = 12, small = 14, body = 16, head = 18, title = 24 }
 
 -- 4px grid. Every offset in new layout code is one of these.
 Kit.SPACE = { xs = 4, sm = 8, md = 12, lg = 16, xl = 24, xxl = 32 }
@@ -463,6 +465,30 @@ function Kit.textWidth(text, size, font)
 			text, size, font or Kit.FONT.bold, Vector2.new(4000, 100)).X
 	end)
 	return ok and v or (#tostring(text) * size * 0.6)
+end
+
+-- Supporting copy must keep its full words, including after a column reflow.
+function Kit.textHeight(text, width, size)
+	width = math.max(1, width)
+	local ok, bounds = pcall(function()
+		return game:GetService("TextService"):GetTextSize(tostring(text), size,
+			Kit.FONT.semi, Vector2.new(width, 10000))
+	end)
+	if ok then return math.max(size + 4, math.ceil(bounds.Y) + 4) end
+	-- Offline/older-client fallback uses the same word boundaries as wrapped UI.
+	local lines, line = 0, ""
+	for paragraph in (tostring(text) .. "\n"):gmatch("(.-)\n") do
+		lines = lines + 1
+		line = ""
+		for word in paragraph:gmatch("%S+") do
+			local candidate = line == "" and word or (line .. " " .. word)
+			if line ~= "" and Kit.textWidth(candidate, size, Kit.FONT.semi) > width then
+				lines = lines + 1
+				line = word
+			else line = candidate end
+		end
+	end
+	return math.max(1, lines) * (size + 4)
 end
 
 function Kit.new(cls, props, parent)
@@ -1210,6 +1236,22 @@ function Kit.relayout(page, width)
 		local col = shortestCol(rec)
 		card.col = col
 		local h = card.frame.Size.Y.Offset
+		for _, note in ipairs(card.wrapped or {}) do
+			local oldHeight = note.Size.Y.Offset
+			local height = Kit.textHeight(note.Text, col.w - CARD_PAD * 2, note.TextSize)
+			local delta = height - oldHeight
+			if delta ~= 0 then
+				local bottom = note.Position.Y.Offset + oldHeight
+				for _, child in ipairs(card.frame:GetChildren()) do
+					if child ~= note and child:IsA("GuiObject") and child.Position.Y.Offset >= bottom then
+						child.Position = child.Position + UDim2.fromOffset(0, delta)
+					end
+				end
+				note.Size = UDim2.new(1, -CARD_PAD * 2, 0, height)
+				card.y = card.y + delta
+				h = h + delta
+			end
+		end
 		-- Ease the move: a column-count change (2 -> 3 as the window widens) is
 		-- the single most visible thing a resize does, and it used to teleport.
 		Kit.tween(card.frame, {
@@ -1305,20 +1347,74 @@ function Kit.isVisible(object)
 end
 -- VISIBILITY END
 
+-- One owner for coalesced settings writes. Dirty state survives failures;
+-- only a real edit or explicit flush retries, and closed generations stay inert.
+function Kit.configWriter(o)
+	assert(type(o) == "table" and type(o.write) == "function", "config writer requires a writer")
+	local dirty, scheduled, closed, generation = false, false, false, 0
+	local C = {}
+	local function write()
+		local ran, result, reason = pcall(o.write)
+		if not ran or result == false then
+			dirty = true
+			C.error = tostring(ran and reason or result)
+			return false, C.error
+		end
+		dirty, C.error = false, nil
+		return true
+	end
+	function C.save(force)
+		if closed then return false, "configuration owner is closed" end
+		dirty = true
+		if force then
+			generation += 1
+			scheduled = false
+			return write()
+		end
+		if scheduled then return true end
+		scheduled = true
+		generation += 1
+		local mine = generation
+		task.delay(o.delay or 0.5, function()
+			if closed or generation ~= mine then return end
+			scheduled = false
+			write()
+		end)
+		return true
+	end
+	function C.flush()
+		if closed then return false, "configuration owner is closed" end
+		if not dirty then return true end
+		return C.save(true)
+	end
+	function C.close()
+		generation += 1
+		closed, scheduled = true, false
+	end
+	return C
+end
+
 function Kit.bind(host)
 	host = host or {}
 	local live = host.live or {}
 	local conns = host.conns or {}
-	local guard = host.guard or function(_, fn, ...)
+	local closed = false
+	local dispatch = host.guard or function(_, fn, ...)
 		if type(fn) == "function" then
 			local ok = pcall(fn, ...)
 			return ok
 		end
 		return false
 	end
+	local function guard(what, fn, ...)
+		if closed then return false, "panel is closed" end
+		return dispatch(what, fn, ...)
+	end
 	local W = { live = live, conns = conns, COL = COL }
 	local drag = nil
 	local pages = setmetatable({}, { __mode = "k" })
+	local liveOwners = setmetatable({}, { __mode = "k" })
+	local restores = {}
 
 	-- The kit drives its own live list. Every toggle repaint and statusRow
 	-- refresh registers here; before 2026-09-23 nothing in the kit ran it, so
@@ -1348,11 +1444,16 @@ function Kit.bind(host)
 					end
 					if not shown then return end
 				end
+				local visible = {}
 				local profile = Kit.profile
 				local started = profile and profile.active() and os.clock()
 				for i = 1, #live do
 					local fn = live[i]
-					if type(fn) == "function" then pcall(fn) end
+					if type(fn) == "function" then
+						local owner = liveOwners[fn]
+						if owner and visible[owner] == nil then visible[owner] = Kit.isVisible(owner) end
+						if not owner or visible[owner] then pcall(fn) end
+					end
 				end
 				if started then profile.record("ui.poll", os.clock() - started) end
 			end)
@@ -1379,34 +1480,72 @@ function Kit.bind(host)
 	-- apply function sees the new value.
 	--======================================================================
 	local cfg, saveFn = host.cfg, host.save
-	local savePending, closed, saveGeneration = false, false, 0
+	local savePending, saveGeneration = false, 0
+	local function flushSave()
+		if closed then return false, "panel is closed" end
+		if not saveFn then return true end
+		local ok, result, reason = pcall(saveFn)
+		if not ok or result == false then
+			W.saveError = tostring(reason or result)
+			savePending = true
+			if host.onError then pcall(host.onError, "ui.autosave", W.saveError) end
+			return false, W.saveError
+		end
+		W.saveError = nil
+		if host.saveRoot then host.saveRoot:SetAttribute("R3ST_SaveError", nil) end
+		return true
+	end
 	local function scheduleSave()
-		if closed or not saveFn or savePending then return end
+		if closed or not saveFn or (savePending and not W.saveError) then return end
 		savePending = true
+		W.saveError = nil -- A real edit retries one failed save; no timer retry loop.
 		local generation = saveGeneration
 		task.delay(host.saveDelay or 0.75, function()
 			if closed or generation ~= saveGeneration then return end
 			savePending = false
-			guard("ui.autosave", saveFn)
+			flushSave()
 		end)
 	end
 	W.cfg = cfg
 	W.saveNow = function()
 		saveGeneration += 1
 		savePending = false
-		if not closed and saveFn then guard("ui.autosave", saveFn) end
+		return flushSave()
+	end
+	W.flush = function()
+		if savePending then return W.saveNow() end
+		return true
+	end
+	function W.restore()
+		if closed then return false, "panel is closed" end
+		for _, item in ipairs(restores) do
+			local ok, result, reason = pcall(function() return item.apply(item.get()) end)
+			if not ok or result == false then
+				return false, tostring(item.key) .. ": " .. tostring(reason or result)
+			end
+		end
+		return true
 	end
 	function W.destroy()
-		if closed then return end
-		if savePending then W.saveNow() end
+		if closed then return true end
+		local ok, reason = W.flush()
+		if not ok then return false, reason end
 		closed = true
 		for _, conn in ipairs(conns) do pcall(function() conn:Disconnect() end) end
+		return true
 	end
 
 	-- Returns the get/set pair a widget should actually use.
 	local function wire(o, default)
 		if not (o.key and cfg) then
-			return o.get, o.set
+			local set
+			if type(o.set) == "function" then
+				set = function(...)
+					if closed then return false, "panel is closed" end
+					return o.set(...)
+				end
+			end
+			return o.get, set
 		end
 		if cfg[o.key] == nil then
 			cfg[o.key] = (o.default ~= nil) and o.default or default
@@ -1426,11 +1565,17 @@ function Kit.bind(host)
 			scheduleSave()
 			return true
 		end
+		if o.restore then
+			local apply = type(o.restore) == "function" and o.restore or o.set
+			assert(type(apply) == "function", "restored control requires an apply function")
+			restores[#restores + 1] = {key = o.key, get = get, apply = apply}
+		end
 		return get, set
 	end
 
-	local function addLive(fn)
+	local function addLive(fn, owner)
 		live[#live + 1] = fn
+		liveOwners[fn] = owner
 	end
 	local function addConn(c)
 		conns[#conns + 1] = c
@@ -1561,7 +1706,7 @@ function Kit.bind(host)
 			if hasBlur then blurConn:Disconnect() end
 			if inputConn then inputConn:Disconnect() end
 		end)
-		addLive(function() if box.Parent then redraw() end end)
+		addLive(function() if box.Parent then redraw() end end, page)
 		stampControl(box, "keybind", o.key, type(set or o.onCapture) == "function")
 		o.redraw = redraw
 		redraw()
@@ -1624,16 +1769,18 @@ function Kit.bind(host)
 		local get, set = wire(o, false)
 		local hasBackend = type(get) == "function" and type(set) == "function"
 		get = get or function() return false end
-		local h = (o.ready or not hasBackend) and (o.desc and 64 or 54) or (o.desc and 44 or 34)
+		local h = (o.ready or not hasBackend) and (o.desc and 88 or 54) or (o.desc and 66 or 34)
 		local box = rowBox(page, h)
 		local name = label(box, o.label, Kit.ROLE.control.size, COL.text, 0, o.desc and 2 or 0, 0,
 			o.desc and 18 or h)
 		name.Font = Kit.ROLE.control.font
-		name.Size = UDim2.new(1, -60, 0, o.desc and 18 or h)
+		local textInset = o.stateText and 110 or 60
+		name.Size = UDim2.new(1, -textInset, 0, o.desc and 20 or h)
 		if o.desc then
-			local d = label(box, o.desc, Kit.ROLE.caption.size, COL.dim, 0, 22, 0, 16)
-			d.Size = UDim2.new(1, -60, 0, 16)
-			d.TextTruncate = Enum.TextTruncate.AtEnd
+			local d = label(box, o.desc, Kit.ROLE.caption.size, COL.dim, 0, 24, 0, 38)
+			d.Size = UDim2.new(1, -textInset, 0, 38)
+			d.TextWrapped = true
+			d.TextYAlignment = Enum.TextYAlignment.Top
 		end
 		local track = new("TextButton", {
 			BackgroundColor3 = COL.row,
@@ -1648,7 +1795,7 @@ function Kit.bind(host)
 		local st = stroke(track, COL.line)
 		local stateLabel
 		if o.stateText then
-			stateLabel = label(box, "", 11, COL.dim, 0, 0, 34, h, Enum.TextXAlignment.Right)
+			stateLabel = label(box, "", Kit.ROLE.caption.size, COL.dim, 0, 0, 40, h, Enum.TextXAlignment.Right)
 			stateLabel.AnchorPoint = Vector2.new(1, 0)
 			stateLabel.Position = UDim2.new(1, -56, 0, 0)
 			stateLabel.Font = Kit.FONT.bold
@@ -1671,7 +1818,7 @@ function Kit.bind(host)
 		local failure
 		local readinessLabel
 		if o.ready or not hasBackend then
-			readinessLabel = label(box, "", Kit.ROLE.caption.size, COL.dim, 0, o.desc and 44 or 34, 0, 16)
+			readinessLabel = label(box, "", Kit.ROLE.caption.size, COL.dim, 0, o.desc and 66 or 34, 0, 20)
 			readinessLabel.Size = UDim2.new(1, -60, 0, 16)
 			readinessLabel.TextTruncate = Enum.TextTruncate.AtEnd
 		end
@@ -1739,7 +1886,7 @@ function Kit.bind(host)
 		stampControl(box, "toggle", o.key, type(set) == "function")
 		addLive(function()
 			if box.Parent and page.Visible then redraw() end
-		end)
+		end, page)
 		return box
 	end
 
@@ -1747,7 +1894,7 @@ function Kit.bind(host)
 	-- `tradeoff` / `live` add the two explanation lines gd2 relies on.
 	function W.slider(page, o)
 		local get, set = wire(o, o.min)
-		local h = 40 + (o.tradeoff and 12 or 0) + (o.live and 12 or 0)
+		local h = 44 + (o.tradeoff and 20 or 0) + (o.live and 20 or 0)
 		local box = rowBox(page, h)
 		local name = label(box, o.label, Kit.ROLE.control.size, COL.text, 0, 0, 0, 18)
 		name.Font = Kit.ROLE.control.font
@@ -1788,15 +1935,15 @@ function Kit.bind(host)
 		end
 		local y2 = 38
 		if o.tradeoff then
-			local tl = label(box, o.tradeoff, 10, COL.dim, 0, y2, 0, 12)
-			tl.Size = UDim2.new(1, 0, 0, 12)
+			local tl = label(box, o.tradeoff, Kit.ROLE.caption.size, COL.dim, 0, y2, 0, 20)
+			tl.Size = UDim2.new(1, 0, 0, 20)
 			tl.TextTruncate = Enum.TextTruncate.AtEnd
-			y2 = y2 + 12
+			y2 = y2 + 20
 		end
 		local liveLbl
 		if o.live then
-			liveLbl = label(box, "", 10, COL.dim, 0, y2, 0, 12)
-			liveLbl.Size = UDim2.new(1, 0, 0, 12)
+			liveLbl = label(box, "", Kit.ROLE.caption.size, COL.dim, 0, y2, 0, 20)
+			liveLbl.Size = UDim2.new(1, 0, 0, 20)
 		end
 
 		local function frac(v)
@@ -1861,12 +2008,12 @@ function Kit.bind(host)
 		stampControl(box, "slider", o.key, type(set) == "function")
 		addLive(function()
 			if box.Parent and page.Visible then redraw() end
-		end)
+		end, page)
 		return box
 	end
 
 	function W.button(page, text, desc, fn, wide, interaction)
-		local box = rowBox(page, desc and 48 or 32)
+		local box = rowBox(page, desc and 56 or 36)
 		local b = new("TextButton", {
 			BackgroundColor3 = COL.row,
 			BorderSizePixel = 0,
@@ -1882,12 +2029,12 @@ function Kit.bind(host)
 		-- Hover, and a real PRESSED state. Every button in the product had hover
 		-- only, so nothing on screen ever acknowledged the click itself.
 		local repaint = Kit.interactive(b, s, nil, interaction)
-		if interaction then addLive(function() if box.Parent then repaint() end end) end
+		if interaction then addLive(function() if box.Parent then repaint() end end, page) end
 		b.MouseButton1Click:Connect(function() guard("ui.button." .. tostring(text), fn) end)
 		stampControl(box, "button", nil, type(fn) == "function")
 		if desc then
-			local d = label(box, desc, 10, COL.dim, 0, 32, 0, 14)
-			d.Size = UDim2.new(1, 0, 0, 14)
+			local d = label(box, desc, Kit.ROLE.caption.size, COL.dim, 0, 36, 0, 20)
+			d.Size = UDim2.new(1, 0, 0, 20)
 			d.TextTruncate = Enum.TextTruncate.AtEnd
 		end
 		return b
@@ -1895,22 +2042,25 @@ function Kit.bind(host)
 
 	function W.note(page, text)
 		local card = currentCard(page)
-		local l = label(card.frame, text, Kit.ROLE.caption.size, COL.dim, CARD_PAD, card.y, 0, 26)
-		l.Size = UDim2.new(1, -CARD_PAD * 2, 0, 26)
+		local height = Kit.textHeight(text, card.col.w - CARD_PAD * 2, Kit.ROLE.caption.size)
+		local l = label(card.frame, text, Kit.ROLE.caption.size, COL.dim, CARD_PAD, card.y, 0, height)
+		l.Size = UDim2.new(1, -CARD_PAD * 2, 0, height)
 		l.TextWrapped = true
 		l.TextYAlignment = Enum.TextYAlignment.Top
-		grow(card, 30)
+		card.wrapped = card.wrapped or {}
+		table.insert(card.wrapped, l)
+		grow(card, height + 8)
 		stampControl(l, "note", nil, false)
 		return l
 	end
 
 	function W.statusRow(page, getText)
 		local card = currentCard(page)
-		local l = label(card.frame, "", Kit.ROLE.caption.size, COL.dim, CARD_PAD, card.y, 0, 26)
-		l.Size = UDim2.new(1, -CARD_PAD * 2, 0, 26)
+		local l = label(card.frame, "", Kit.ROLE.caption.size, COL.dim, CARD_PAD, card.y, 0, 36)
+		l.Size = UDim2.new(1, -CARD_PAD * 2, 0, 36)
 		l.TextWrapped = true
 		l.TextYAlignment = Enum.TextYAlignment.Top
-		grow(card, 30)
+		grow(card, 44)
 		stampControl(l, "status", nil, type(getText) == "function")
 		local nextRead = 0
 		addLive(function()
@@ -1918,7 +2068,7 @@ function Kit.bind(host)
 			nextRead = os.clock() + 0.25
 			local text = getText() or ""
 			if l.Text ~= text then l.Text = text end
-		end)
+		end, page)
 		return l
 	end
 
@@ -2080,7 +2230,7 @@ function Kit.bind(host)
 			guard("ui.switch", o.set, not o.get())
 			paint()
 		end)
-		addLive(paint)
+		addLive(paint, parent)
 		paint()
 		stampControl(button, "toggle", nil, type(o.set) == "function")
 		return button
@@ -2272,8 +2422,9 @@ function Kit.bind(host)
 			reload.Position = UDim2.new(1, -(o.onSettings and 158 or 0), 0.5, 4)
 		end
 		if o.hint then
-			local l = label(f, o.hint, Kit.ROLE.micro.size, COL.dim, 184, 12, 420, 28)
-			l.Font = Kit.ROLE.micro.font
+			local l = label(f, o.hint, Kit.ROLE.caption.size, COL.dim, 184, 8, 0, 36)
+			l.Size = UDim2.new(1, -348, 0, 36)
+			l.Font = Kit.ROLE.caption.font
 			l.TextWrapped = true
 		end
 		return f, unload, settings, reload
@@ -2403,6 +2554,24 @@ function Kit.moduleShell(o)
 		stroke(root, COL.line)
 	end
 	S.screen, S.root = screen, root
+	if o.reloadSafe then
+		assert(type(o.onUnload) == "function", "reloadSafe shell requires complete module cleanup")
+		local globals = getgenv and getgenv()
+		local transport = globals and globals.__R3ST_HOST
+		if transport and type(transport.reloadCleanup) == "function" then
+			transport.reloadCleanup(function()
+				local ok, result, reason = pcall(o.onUnload)
+				local saved, saveReason = true, nil
+				if S.W then saved, saveReason = S.W.destroy() end
+				for _, conn in ipairs(S.conns) do pcall(function() conn:Disconnect() end) end
+				for _, conn in ipairs(H.conns or {}) do pcall(function() conn:Disconnect() end) end
+				if screen and screen.Parent then screen:Destroy() end
+				if not ok or result == false then return false, tostring(reason or result) end
+				if saved == false then return false, saveReason end
+				return true
+			end)
+		end
+	end
 
 	-- Contract metadata. tools/ui_assert.lua and hub inspection read these, so
 	-- "is exactly one root mounted, under the right host, filling it, with bound
@@ -2425,9 +2594,19 @@ function Kit.moduleShell(o)
 	local W = Kit.bind({
 		live = o.live, conns = S.conns, guard = o.guard,
 		isVisible = function() return Kit.isVisible(root) end,
-		cfg = o.cfg, save = o.save, saveDelay = o.saveDelay,
+		cfg = o.cfg, save = o.save, saveDelay = o.saveDelay, saveRoot = root,
+		onError = function(kind, reason)
+			root:SetAttribute("R3ST_SaveError", tostring(reason))
+			if o.onError then return o.onError(kind, reason) end
+			local globals = getgenv and getgenv()
+			local hub = globals and globals.__R3ST_HUB
+			if type(hub) == "table" and type(hub.notify) == "function" then
+				hub.notify("Game settings were not saved. Retry before unloading.", true)
+			end
+		end,
 	})
 	S.W = W
+	S.flush, S.restore = W.flush, W.restore
 
 	local compact = H.hosted and o.compactHosted
 	if not compact then
@@ -2586,10 +2765,14 @@ function Kit.moduleShell(o)
 	end
 
 	function S.destroy()
-		if S.W and S.W.destroy then S.W.destroy() end
+		if S.W and S.W.destroy then
+			local ok, reason = S.W.destroy()
+			if ok == false then return false, reason end
+		end
 		for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
 		for _, c in ipairs(H.conns or {}) do pcall(function() c:Disconnect() end) end
 		if screen and screen.Parent then screen:Destroy() end
+		return true
 	end
 
 	S.pages = pages

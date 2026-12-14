@@ -11,15 +11,10 @@ This repo is public executable distribution. Stop if a diff contains credentials
 
 ## 1. Source ownership
 
-Potassium is canonical; resthub is a generated distribution:
-
-| Canonical | Mirror |
-|---|---|
-| `scripts/hub.lua` | `hub.lua` |
-| `scripts/r3st_ui.lua` | `r3st_ui.lua` |
-| `scripts/anims.lua` | `anims.lua` |
-| `games/blue-lock-rivals/scripts/blr_hub.lua` | `games/blr_hub.lua` |
-| `games/ghost-driver/scripts/gd2.lua` | `games/gd2.lua` |
+Potassium is canonical; resthub is a generated distribution. `tools/sync-from-potassium.ps1`
+copies `scripts/{hub,r3st_runtime,r3st_ui,anims}.lua`, `lib/log.lua` and every module in the
+canonical Hub registry (via `tools/registry.py`) into `games/`, and prunes mirrored modules that
+left the registry. There is no hand-maintained file list.
 
 For mirrored Luau: load Potassium's required skills, edit canonical source, pass `ship-luau`, then run `tools/sync-from-potassium.ps1`. Never fix only the mirror.
 
@@ -62,14 +57,11 @@ telemetry configs, queues or enrollment files while developing this repo.
 
 ## 4. Immutable publish sequence
 
-1. Sync and modify executable/docs/tool files.
-2. Compile all Luau and review diff.
-3. Commit executable state; record its full SHA as `REV`.
-4. Run `tools/sync-from-potassium.ps1 -Revision $REV -Release <version>` to generate hashes/pointer without changing canonical content again.
-5. Run `powershell -File tools/gate.ps1`.
-6. Commit `manifest.json`, push both commits, then verify raw loader/manifest/revision URLs return HTTP 200.
-
-Never set `manifest.revision` to the manifest commit: it points to the preceding executable-state commit.
+`powershell -File tools/publish.ps1 -Push` runs the whole sequence: sync, commit the
+executable state as `REV`, regenerate the manifest pinned to `REV`, run `gate.ps1`,
+commit `manifest.json`, push, then fetch every manifest file from the `REV` raw URL and
+compare SHA-256. Omit `-Push` to stop before publishing. Review the staged diff for
+secrets before pushing. Never set `manifest.revision` to the manifest commit.
 
 ## 5. Done
 

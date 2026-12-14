@@ -1,3 +1,4 @@
+-- Shared Hub shell v2026-10-30.1 (2026-10-30)
 --------------------------------------------------------------------------
 -- Runaways Intel v3.0 -- R3ST Hub module (embedded) + intel + opt-in power
 -- runaways-2026-09-02.22
@@ -69,7 +70,7 @@
 --   2026-08-20.1  Initial five-tab intel GUI and decoded remote monitor.
 --------------------------------------------------------------------------
 
-local BUILD_VERSION = "runaways-2026-09-02.22"
+local BUILD_VERSION = "2026-10-30.1"
 local EXPECTED_PLACE = 117311404196294
 local EXPECTED_GAME = 7585140258
 local CONFIG_PATH = "configs/runaways.json"
@@ -1039,103 +1040,46 @@ if not Kit then
 end
 local COL = Kit.COL
 
-local screen, panel, inner
-if HOST then
-	panel = Instance.new("Frame")
-	panel.Name = "RunawaysPanel"
-	panel.Size = UDim2.fromScale(1, 1)
-	panel.BackgroundTransparency = 1
-	panel.BorderSizePixel = 0
-	panel.Active = true
-	panel.Visible = true -- r5: a saved "hidden" is about the standalone window
-	panel.Parent = HOST.host
-	screen = panel -- destroy() tears this down; the hub owns the ScreenGui
-else
-	local core = CoreGui
-	if type(cloneref) == "function" then
-		local ok, copy = pcall(cloneref, core)
-		if ok and copy then core = copy end
-	end
-	screen = Instance.new("ScreenGui")
-	screen.Name = "R3ST_RW_" .. tostring(math.random(1000, 9999))
-	screen.ResetOnSpawn = false
-	screen.IgnoreGuiInset = true
-	screen.ZIndexBehavior = Enum.ZIndexBehavior.Global
-	screen.DisplayOrder = 2147483647
-	pcall(sethiddenproperty, screen, "OnTopOfCoreBlur", true)
-	screen.Parent = core
-	panel = Instance.new("Frame")
-	panel.Name = "RunawaysPanel"
-	panel.Size = UDim2.fromOffset(760, 560)
-	panel.Position = UDim2.new(0.5, CFG.panelX, 0.5, CFG.panelY)
-	panel.BackgroundColor3 = COL.bg
-	panel.BorderSizePixel = 0
-	panel.Active = true
-	panel.Parent = screen
-	Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 12)
-	Instance.new("UIStroke", panel).Color = COL.line
+-- HUB_UI_BEGIN
+assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
+local Shell
+Shell = Kit.moduleShell({
+    onMove = function(x, y) CFG.panelX, CFG.panelY = x, y; saveConfig() end,
+    id = "runaways", title = "Runaways", version = BUILD_VERSION,
+    cfg = CFG, save = saveConfig, conns = S.conns,
+    tabs = { "Overview", "Loot", "Entities", "Vehicle", "Client", "Power", "Remotes" },
+    onUnload = function()
+        local handle = getgenv()[GKEY]
+        if handle and type(handle.destroy) == "function" then return handle.destroy() end
+    end,
+    onSettings = function() Shell.show("Remotes") end,
+    guard = guard,
+})
+if not Shell.hosted then
+    Shell.root.AnchorPoint = Vector2.new(0, 0)
+    Shell.root.Position = UDim2.new(0.5, CFG.panelX, 0.5, CFG.panelY)
 end
 
-inner = Instance.new("Frame")
-inner.BackgroundTransparency = 1
-inner.BorderSizePixel = 0
-inner.Position = UDim2.fromOffset(HOST and 12 or 18, HOST and 8 or 14)
-inner.Size = UDim2.new(1, HOST and -24 or -36, 1, HOST and -16 or -28)
-inner.Parent = panel
-
-local W = Kit.bind({ live = UILive, conns = S.conns, cfg = CFG, save = saveConfig, guard = guard })
-
+local W, H = Shell.W, Shell.host
+local screen, panel, inner = Shell.screen, Shell.root, Shell.inner
+S.shell = Shell
+S.flush = function() return Shell.W.flush() end
 local TABS = { "Overview", "Loot", "Entities", "Vehicle", "Client", "Power", "Remotes" }
-local pages, repaintTabs = {}, nil
-
+local pages = {}
+for _, name in ipairs(TABS) do pages[name] = Shell.page(name) end
+local repaintTabs = Shell.repaintTabs
 local function setTab(name)
-	if not pages[name] then name = "Overview" end
-	CFG.tab = name
-	for k, p in next, pages do p.Visible = (k == name) end
-	W.saveNow()
+    if not pages[name] then name = "Overview" end
+    CFG.tab = name
+    Shell.show(name)
+    W.saveNow()
 end
-
-W.header(inner, {
-	title = "Runaways",
-	version = "v" .. BUILD_VERSION,
-	subtitle = "Loot, entity and vehicle awareness, client comfort and opt-in power. Universe " .. tostring(EXPECTED_GAME) .. ".",
-	gameId = EXPECTED_GAME,
-	placeId = EXPECTED_PLACE,
-	onInfo = function()
-		setTab("Client")
-		if repaintTabs then repaintTabs() end
-	end,
-})
-
-local strip
-strip, repaintTabs = W.tabstrip(inner, {
-	names = TABS,
-	position = UDim2.fromOffset(0, 80),
-	get = function() return CFG.tab end,
-	set = setTab,
-})
-
-local BODY_Y = 122
-local function pageWidth()
-	local w = inner.AbsoluteSize.X
-	if w < 200 then w = 724 end
-	return w - 10 -- scrollbar gutter
-end
-
-for _, name in TABS do
-	local page = Instance.new("ScrollingFrame")
-	page.Name = name
-	page.BackgroundTransparency = 1
-	page.BorderSizePixel = 0
-	page.Position = UDim2.fromOffset(0, BODY_Y)
-	page.Size = UDim2.new(1, 0, 1, -(BODY_Y + 52))
-	page.ScrollBarThickness = 3
-	page.ScrollBarImageColor3 = COL.line
-	page.CanvasSize = UDim2.new()
-	page.Visible = false
-	page.Parent = inner
-	pages[name] = page
-	W.page(page, { width = pageWidth() })
+local function pageWidth() return math.max(320, Shell.body.AbsoluteSize.X - 10) end
+local nativeShow = Shell.show
+Shell.show = function(name)
+    local ok = nativeShow(name)
+    if ok then CFG.tab = name; W.saveNow() end
+    return ok
 end
 
 -- A fixed bank of live rows beats rebuilding a page every quarter second: the
@@ -1445,59 +1389,25 @@ local function relayoutAll()
 	end
 end
 
-W.footer(inner, {
-	onUnload = function() destroy() end,
-	onSettings = function()
-		setTab("Client")
-		if repaintTabs then repaintTabs() end
-	end,
-	hint = HOST and "K unload  ·  the hub owns the window and the hide key"
-		or "K unload  ·  RightShift panel",
-})
 
+
+Shell.ready()
+-- HUB_UI_END
 setTab(CFG.tab)
 task.defer(relayoutAll)
 connect(inner:GetPropertyChangedSignal("AbsoluteSize"), function() task.defer(relayoutAll) end)
 
 -- Standalone only: drag strip over the header, and a resize grip.
-if not HOST then
-	local grip = Instance.new("TextButton")
-	grip.BackgroundTransparency = 1
-	grip.Text = ""
-	grip.AutoButtonColor = false
-	grip.Size = UDim2.new(1, 0, 0, 76)
-	grip.ZIndex = 0
-	grip.Parent = inner
-	local dragging, dragStart, panelStart
-	connect(grip.InputBegan, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging, dragStart, panelStart = true, input.Position, panel.Position
-		end
-	end)
-	connect(UserInputService.InputChanged, function(input)
-		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-			local delta = input.Position - dragStart
-			panel.Position = UDim2.new(panelStart.X.Scale, panelStart.X.Offset + delta.X,
-				panelStart.Y.Scale, panelStart.Y.Offset + delta.Y)
-		end
-	end)
-	connect(UserInputService.InputEnded, function(input)
-		if dragging and input.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging = false
-			CFG.panelX = math.clamp(panel.Position.X.Offset, -2000, 2000)
-			CFG.panelY = math.clamp(panel.Position.Y.Offset, -2000, 2000)
-			panel.Position = UDim2.new(0.5, CFG.panelX, 0.5, CFG.panelY)
-			W.saveNow()
-		end
-	end)
-	Kit.resizeGrip(panel, { min = Vector2.new(700, 480), onResize = relayoutAll, onCommit = relayoutAll })
-end
 
 --==========================================================================
 -- Lifecycle
 --==========================================================================
 destroy = function()
-	if not S.alive then return end
+	if not S.alive then return true end
+	if S.shell then
+		local ok, why = S.shell.destroy()
+		if ok == false then return false, why end
+	end
 	S.alive = false
 	S.aura, S.autoSmash, S.autoEscape, S.vehicleFly = false, false, false, false
 	S.remoteEnabled = false
@@ -1519,7 +1429,7 @@ destroy = function()
 	Log.info("unloaded")
 end
 
-G[GKEY] = { destroy = destroy, unload = destroy, state = S, build = BUILD_VERSION, cfg = CFG }
+G[GKEY] = { flush = S.flush, destroy = destroy, unload = destroy, state = S, build = BUILD_VERSION, cfg = CFG }
 
 -- Embedded, RightShift belongs to the hub: a module that also hides its root
 -- comes back to a blank tab (hub S6.1 r4). Standalone it hides our panel.
@@ -1577,7 +1487,7 @@ connect(RunService.Heartbeat, function(dt)
 	if now >= nextUI and panel.Visible then
 		nextUI = now + 0.1
 		S.remoteDirty = false
-		for _, fn in UILive do pcall(fn) end
+		-- Kit owns widget refresh; gameplay reconciliation above stays unchanged.
 	end
 end)
 

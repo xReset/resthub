@@ -1,10 +1,21 @@
--- R3ST runtime v2026-10-29.2 (2026-10-29)
+-- R3ST runtime v2026-12-13.2 (2026-12-13)
+-- 2026-12-13.2 scope.afterTakeover runs after a successful swap (orphaned window sweep).
+-- 2026-12-13.1 Busy locks expire; failed old teardown runs scope.endPrior instead of aborting.
 -- Pure lifecycle and bounded profiling helpers; no hooks, remotes or auto-start.
 -- 2026-10-29.2 Keep failed disarm visible even when recovery is requested OFF.
 -- 2026-10-29.1 Teleport handoff helpers: one guarded Hub loader per server.
 -- REINJECT_EXEMPT: dependency factory; owns resources only through returned handles.
 local Runtime = {}
-Runtime.VERSION = "2026-10-29.2"
+Runtime.VERSION = "2026-12-13.2"
+-- A lock older than this belongs to a mount/boot that hung (it never returned); reclaim it.
+local LOCK_STALE = 30
+local function busy(globals, key)
+	local at = globals[key]
+	if not at then return false end
+	-- Pre-2026-12-13 runtimes stored `true` with no timestamp; such a lock can't be aged, so reclaim it.
+	if type(at) ~= "number" or os.clock() - at > LOCK_STALE then globals[key] = nil; return false end
+	return true
+end
 local PATHS = { "../scripts/%s", "%s", "scripts/%s" }
 
 function Runtime.resolve(file, read, compile)
@@ -25,8 +36,8 @@ end
 -- Build the replacement first. Only its resources are cleaned on prepare failure.
 -- A throwing legacy destroy may already have changed state: report, never promise rollback.
 function Runtime.boot(globals, key, prepare)
-	if globals.__R3ST_BOOT_BUSY or globals.__R3ST_MODULE_BUSY then return nil, "another lifecycle operation is in progress" end
-	globals.__R3ST_BOOT_BUSY = true
+	if busy(globals, "__R3ST_BOOT_BUSY") or busy(globals, "__R3ST_MODULE_BUSY") then return nil, "another lifecycle operation is in progress" end
+	globals.__R3ST_BOOT_BUSY = os.clock()
 	local prior, cleanup = globals[key], {}
 	local scope = {}
 	function scope.own(fn) cleanup[#cleanup + 1] = fn end
@@ -41,11 +52,20 @@ function Runtime.boot(globals, key, prepare)
 		ok, handle = false, "replacement did not become ready"
 	end
 	if ok and prior and type(prior.destroy) == "function" then
-		local stopped, result, reason = pcall(prior.destroy)
+		local stopped, result, reason = pcall(prior.destroy, true)
 		if not stopped or result == false then
-			ok, handle = false, "old teardown failed (state may be partial): " .. tostring(reason or result)
+			-- A broken old Hub must not keep the session hostage: the replacement ends
+			-- every known module and stale GUI itself, then takes over.
+			local why = tostring(reason or result)
+			if type(scope.endPrior) == "function" then
+				local swept, err = pcall(scope.endPrior, why)
+				if not swept then ok, handle = false, "old teardown failed and sweep failed: " .. why .. " / " .. tostring(err) end
+			else
+				ok, handle = false, "old teardown failed (state may be partial): " .. why
+			end
 		end
 	end
+	if ok and type(scope.afterTakeover) == "function" then pcall(scope.afterTakeover) end
 	if not ok then
 		for i = #cleanup, 1, -1 do pcall(cleanup[i]) end
 		globals.__R3ST_BOOT_BUSY = nil
@@ -57,8 +77,8 @@ function Runtime.boot(globals, key, prepare)
 end
 
 function Runtime.exclusive(globals, fn)
-	if globals.__R3ST_MODULE_BUSY or globals.__R3ST_BOOT_BUSY then return false, "another module operation is in progress" end
-	globals.__R3ST_MODULE_BUSY = true
+	if busy(globals, "__R3ST_MODULE_BUSY") or busy(globals, "__R3ST_BOOT_BUSY") then return false, "another module operation is in progress" end
+	globals.__R3ST_MODULE_BUSY = os.clock()
 	local result = table.pack(xpcall(fn, tostring))
 	globals.__R3ST_MODULE_BUSY = nil
 	if not result[1] then return false, result[2], true end
@@ -85,6 +105,11 @@ function Runtime.runModule(o)
 		local chunk, err = o.load(o.entry.file)
 		if not chunk then return false, err end -- nothing torn down until compile passes
 		local existing = o.globals[o.entry.gkey]
+		local previous = o.fallbacks and o.fallbacks[o.entry.gkey]
+		if type(existing) == "table" and type(existing.flush) == "function" then
+			local saved, result, why = pcall(existing.flush)
+			if not saved or result == false then return false, "settings flush failed: " .. tostring(why or result) end
+		end
 		-- Detach keeps Anims' controller. Explicit reload requires full unload.
 		local fn = not (o.entry.deferred and not o.fresh) and existing
 			and (o.fresh and (existing.unload or existing.destroy) or existing.detach or existing.destroy)
@@ -98,18 +123,59 @@ function Runtime.runModule(o)
 		end
 		local remount = not o.fresh and existing and type(existing.detach) == "function"
 			and type(existing.mount) == "function"
-		o.globals.__R3ST_HOST = o.transport
-		local ok, result, reason = pcall(function()
-			if remount then return existing.mount(o.transport) end
-			return chunk()
-		end)
-		o.globals.__R3ST_HOST = nil -- also cleared for returned failures and thrown errors
-		if not ok or result == false then return false, "module runtime failed: " .. tostring(reason or result), true end
-		if o.entry.deferred then return true end -- loader started; caller owns readiness polling
-		local handle = o.globals[o.entry.gkey]
-		if o.fresh and existing and handle == existing then return false, "reload retained the old controller", true end
-		local ready, reason = Runtime.mounted(handle, o.host)
-		return ready, reason, true
+		local function execute(candidate, mount)
+			local cleanup
+			local transport = o.transport and table.clone(o.transport)
+			if transport then
+				transport.reloadCleanup = function(fn)
+					assert(type(fn) == "function" and cleanup == nil, "invalid reload cleanup registration")
+					cleanup = fn
+				end
+			end
+			o.globals.__R3ST_HOST = transport
+			local ok, result, reason = pcall(function()
+				if mount then return existing.mount(transport) end
+				return candidate()
+			end)
+			o.globals.__R3ST_HOST = nil
+			if not ok or result == false then return false, "module runtime failed: " .. tostring(reason or result), cleanup end
+			if o.entry.deferred then return true, nil, cleanup end
+			local handle = o.globals[o.entry.gkey]
+			if o.fresh and existing and handle == existing then return false, "reload retained the old controller", cleanup end
+			local ready, why = Runtime.mounted(handle, o.host)
+			return ready, why, cleanup
+		end
+		local ok, reason, cleanup = execute(chunk, remount)
+		if ok then
+			if o.fallbacks and not remount and not o.entry.deferred then
+				o.fallbacks[o.entry.gkey] = {chunk = chunk, safe = cleanup ~= nil,
+					build = o.globals[o.entry.gkey].build}
+			end
+			return true, nil, true
+		end
+		-- Only explicitly compatible constructors authorize cleanup and replay.
+		-- Legacy chunks can install unowned hooks before publishing a handle.
+		local cleaned = false
+		if cleanup then
+			local stopped, result, why = pcall(cleanup)
+			local current = o.globals[o.entry.gkey]
+			if not stopped or result == false or (current ~= nil and current ~= existing) then
+				return false, tostring(reason) .. "; recovery blocked: replacement cleanup failed: "
+					.. tostring(why or result), true
+			end
+			o.globals[o.entry.gkey] = nil
+			cleaned = true
+		end
+		if o.fresh and previous and previous.safe and cleaned then
+			local restored, restoreReason, restoreCleanup = execute(previous.chunk, false)
+			if restored then
+				return false, tostring(reason) .. "; previous build restored: " .. tostring(previous.build), true, true
+			end
+			if restoreCleanup then pcall(restoreCleanup) end
+			return false, tostring(reason) .. "; previous build recovery failed: " .. tostring(restoreReason), true
+		end
+		return false, tostring(reason) .. (o.fresh and existing
+			and "; previous module stopped; replacement has no safe recovery contract" or ""), true
 	end)
 end
 

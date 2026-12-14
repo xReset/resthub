@@ -1,3 +1,4 @@
+-- Shared Hub shell v2026-10-30.1 (2026-10-30)
 -- Dungeon Quest Reborn Hub v2026-09-02.25 (2026-09-02)
 -- Rungs 1-6. Server sees: normal ability calls while Auto Abilities is ON, a normal readyUp call
 -- while Auto Ready is ON, and our own character
@@ -73,7 +74,7 @@
 --   .7 telegraph overlay, run HUD, drop feed, boss integrity guard, auto-ready
 --   .1 mob ESP/chams, walkspeed
 
-local BUILD_VERSION = "2026-09-03.28"
+local BUILD_VERSION = "2026-10-30.1"
 local GKEY = "__DQR_HUB"
 
 -- hub.lua publishes __R3ST_HOST immediately before running us and clears it the
@@ -175,21 +176,19 @@ settings.speed = false
 -- re-arm clears it, so this is removable evidence rather than a permanent opinion.
 if settings.dashFlagged then settings.dash = false end
 
-local saveQueued = false
-local function saveConfig()
-    if saveQueued then return end
-    saveQueued = true
-    task.delay(0.5, function()
-        saveQueued = false
+-- CONFIG_WRITER_BEGIN
+local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
+if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
+
         local snapshot = {}
-        for key in next, defaults do snapshot[key] = settings[key] end
+        for key in pairs(defaults) do snapshot[key] = settings[key] end
         local ok, payload = pcall(HttpService.JSONEncode, HttpService, snapshot)
-        if ok then pcall(writefile, CONFIG_FILE, payload) end
-    end)
-end
-
--- ---------------------------------------------------------------- state
-
+        if not ok then return false, payload end
+        return pcall(writefile, CONFIG_FILE, payload)
+end})
+local saveConfig, flushConfig, closeConfig = configOwner.save, configOwner.flush, configOwner.close
+-- CONFIG_WRITER_END
 local state = {
     alive = true,
     connections = {},
@@ -880,71 +879,41 @@ end
 if not Kit then error("R3ST UI kit unavailable") end
 
 local screen = Instance.new("ScreenGui")
-screen.Name = "DQR_" .. tostring(math.random(1000, 9999))
+screen.Name = "DQR_Visuals"
 screen.ResetOnSpawn = false
 screen.IgnoreGuiInset = true
-screen.ZIndexBehavior = Enum.ZIndexBehavior.Global
 screen.DisplayOrder = 2147483647
-pcall(sethiddenproperty, screen, "OnTopOfCoreBlur", true)
 screen.Parent = CoreGui
 state.gui = screen
-
-local panel = Instance.new("Frame")
-panel.Position = UDim2.fromOffset(settings.panelX, settings.panelY)
-panel.Size = UDim2.fromOffset(760, 580)
-panel.BackgroundColor3 = Kit.COL.bg
-panel.BorderSizePixel = 0
-panel.Active = true
-panel.Draggable = not HOST
-panel.Parent = screen
-if not HOST then
-    Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 12)
-    Instance.new("UIStroke", panel).Color = Kit.COL.line
+-- HUB_UI_BEGIN
+assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
+local Shell
+Shell = Kit.moduleShell({
+    onMove = function(x, y) settings.panelX, settings.panelY = x, y; saveConfig() end,
+    id = "dungeon-quest-reborn", title = "Dungeon Quest Reborn", version = BUILD_VERSION,
+    cfg = settings, save = function() return saveConfig(true) end, conns = state.connections,
+    tabs = { "Controls" },
+    onUnload = function()
+        local handle = getgenv()[GKEY]
+        if handle and type(handle.destroy) == "function" then return handle.destroy() end
+    end,
+    onSettings = function() Shell.show("Controls") end,
+    keep = { screen },
+})
+if not Shell.hosted then
+    Shell.root.AnchorPoint = Vector2.new(0, 0)
+    Shell.root.Position = UDim2.fromOffset(settings.panelX, settings.panelY)
 end
 
-local H = Kit.host({ screen = screen, root = panel, keep = { screen } })
-local hideConn = H.hideBind(function() panel.Visible = not panel.Visible end)
-if hideConn then state.connections[#state.connections + 1] = hideConn end
-
-local inner = Instance.new("Frame")
-inner.BackgroundTransparency = 1
-inner.BorderSizePixel = 0
-inner.Position = UDim2.fromOffset(16, 12)
-inner.Size = UDim2.new(1, -32, 1, -24)
-inner.Parent = panel
-
-local W = Kit.bind({
-    live = uiLive,
-    conns = state.connections,
-    cfg = settings,
-    save = saveConfig,
-    guard = function(what, fn, ...)
-        local ok, result = pcall(fn, ...)
-        if not ok then Log.err(tostring(what) .. ": " .. tostring(result)) end
-        return ok, result
-    end,
-})
-
-W.header(inner, {
-    title = "Dungeon Quest Reborn",
-    version = "v" .. BUILD_VERSION,
-    subtitle = "Dungeon awareness, automatic defense and ability timing.",
-    gameId = 9931749389,
-    placeId = 77649408247578,
-})
-
-local body = Instance.new("ScrollingFrame")
-body.Name = "Controls"
-body.BackgroundTransparency = 1
-body.BorderSizePixel = 0
-body.Position = UDim2.fromOffset(0, 84)
-body.Size = UDim2.new(1, 0, 1, -136)
-body.ScrollBarThickness = 3
-body.ScrollBarImageColor3 = Kit.COL.line
-body.CanvasSize = UDim2.new()
-body.Parent = inner
-W.page(body, { width = 718 })
-
+local W, H = Shell.W, Shell.host
+local moduleScreen, panel, inner = Shell.screen, Shell.root, Shell.inner
+state.shell = Shell
+state.flush = function()
+    local ok, why = flushConfig()
+    if ok == false then return false, why end
+    return Shell.W.flush()
+end
+local body = Shell.page("Controls")
 local function setToggle(key, value)
     settings[key] = value and true or false
     saveConfig()
@@ -1075,11 +1044,10 @@ W.statusRow(body, function()
     return string.format("mobs %d  ·  dodges %d  ·  H fix  ·  Alt abilities  ·  P panic  ·  K unload", alive, state.dodges)
 end)
 
-W.footer(inner, {
-    onUnload = function() if destroy then destroy() end end,
-    hint = "RightShift hides the Hub. P disarms automation.",
-})
 
+
+Shell.ready()
+-- HUB_UI_END
 for _, key in ipairs({ "esp", "telegraph", "autoDodge", "runHud", "dropFeed", "integrityGuard", "autoReady", "autoAbilities" }) do
     setToggle(key, settings[key])
 end
@@ -1275,8 +1243,15 @@ end)
 -- ---------------------------------------------------------------- teardown
 
 destroy = function()
-    if not state.alive then return end
+	if not state.alive then return true end
+	local saved, saveError = flushConfig()
+	if saved == false then return false, saveError end
+	if state.shell then
+		local ok, why = state.shell.destroy()
+		if ok == false then return false, why end
+	end
     state.alive = false
+	closeConfig()
     dashStop()
     restoreSpeed()
     removePrecastWrap()
@@ -1285,17 +1260,12 @@ destroy = function()
     table.clear(state.mobs)
     table.clear(state.folders)
     for _, connection in ipairs(state.connections) do pcall(function() connection:Disconnect() end) end
-    if panel then
-        settings.panelX = panel.AbsolutePosition.X
-        settings.panelY = panel.AbsolutePosition.Y
-        saveConfig()
-    end
     if screen then screen:Destroy() end
     getgenv()[GKEY] = nil
     Log.info("unloaded " .. BUILD_VERSION)
 end
 
-G[GKEY] = { destroy = destroy }
+G[GKEY] = { destroy = destroy, flush = state.flush, build = BUILD_VERSION }
 installIntegrityGuard()
 if settings.autoDodge then installPrecastWrap() end
 scanFolders()
