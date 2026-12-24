@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-24.1 -- Quest autoplay, auto battle, autogrind, autoskip, ESP
+-- Eleons Hub v2026-12-24.2 -- Quest autoplay, auto battle, autogrind, autoskip, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -53,7 +53,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-24.1"
+local BUILD_VERSION = "2026-12-24.2"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -2918,21 +2918,31 @@ function Story.cutVine(root)
 		end
 	end
 end
-local function chestTick(root)
+-- Chests that pay credits, by map (Chests sheet 2026-12-24: basic 50 every 10 played minutes, mega 150 every 20).
+Story.CHESTMAPS = { G1_R1 = "G1_1_Forest_1", G1_R2 = "G1_2_Forest", G1_R3 = "G1_3_Cave_Boss" }
+function Story.chestPay(id)
+	local row = (lib("Sheets").Chests or {})[id]
+	return row and (row.RewardPool == "CA_MegaChest" and 150 or row.RewardPool == "CA_BasicChest" and 50) or 0
+end
+-- With `tour` every paying chest of this map counts, however far away; else only those near the way.
+local function chestTick(root, tour)
 	local best, bestDistance, bestId
+	-- The tour keeps its own choice: the look at nearby chests runs first on every tick and clears the other one.
+	local slot = tour and "tourChest" or "chest"
 	for _, chest in ipairs(CollectionService:GetTagged("Chest")) do
 		local id = chest:GetAttribute("ChestId")
 		local pos = type(id) == "string" and chest:IsDescendantOf(workspace) and positionOf(chest)
 		local d = pos and (pos - root.Position).Magnitude
 		-- Stay with the chest already chosen. At the edge of the range it was dropped and picked again three
 		-- times a second (live 2026-12-23 06:25:28), and the walk to a trainer started over each time.
-		local range = id and id == Story.chest and 400 or 200
-		if d and id == Story.chest then d = d < range and 0 or d end
+		local range = tour and 6000 or id and id == Story[slot] and 400 or 200
+		if tour and d and (Story.chestPay(id) == 0 or Story.CHESTMAPS[string.sub(id, 1, 5)] ~= Story.map()) then d = nil end
+		if d and id == Story[slot] then d = d < range and 0 or d end
 		if d and d < math.min(bestDistance or range, range) and os.clock() > math.max(chestTried[id] or 0, Story.bad["chest:" .. id] or 0) and chestReady(id) then best, bestDistance, bestId = pos, d, id end
 	end
-	Story.chest = bestId
+	Story[slot] = bestId
 	if not best then return false end
-	setStatus("Walking to a chest")
+	setStatus(tour and "Collecting chests for plates" or "Walking to a chest")
 	local there = walkTo(best, 7)
 	if there == nil then Story.cutVine(root) end
 	if there == false then
@@ -4302,13 +4312,13 @@ function Story.tutor()
 		text = string.format("%s to put rares to sleep (Lv %d of %d)", tostring((lib("Data").findEleon(record.Name) or {}).displayName or record.Name), level, leadLevel() - 10) }
 end
 -- The owned Eleon closest to a form nobody has had yet. Merges are left out: they use up another Eleon.
-function Story.evolve(only)
+function Story.evolve(only, levels)
 	local inv, best = inventory(), nil
 	for id, record in inv and inv.EleonsData or {} do
 		if type(id) == "string" and type(record) == "table" and record.Name and lib("Available").canUse(record) then
 			for _, option in lib("Evolution").optionsOf(record.Name) or {} do
 				local gap = math.max(0, (tonumber(option.Level) or 0) - record.Level)
-				if option.Target and (not only or option.Target == only) and not option.Absorbs and (option.Gender == nil or option.Gender == record.Gender) and os.clock() > (Story.bad["job:album:" .. option.Target] or 0)
+				if option.Target and (not only or option.Target == only) and (not levels or gap > 0) and not option.Absorbs and (option.Gender == nil or option.Gender == record.Gender) and os.clock() > (Story.bad["job:album:" .. option.Target] or 0)
 					and (not best or gap < best.gap or gap == best.gap and option.Target < best.target) and (only or not Story.have(option.Target))
 					and (not option.Item or (bag()[option.Item] or 0) > 0 or Story.recipes().item[option.Item] or next(Story.droppers(option.Item))) then
 					best = { id = id, record = record, item = option.Item, gap = gap, target = option.Target }
@@ -4459,6 +4469,9 @@ function Story.stage()
 			shut = shut or locked
 			local tutor = best and Story.tutor()
 			if tutor then return { kind = "Train", need = tutor, text = "training " .. tutor.text } end
+			-- Nothing to pay plates with right now: level the one closest to a new form until the chests are back.
+			local spare = best and Story.broke and Story.evolve(nil, true)
+			if spare then return { kind = "Evolve", need = spare, spare = true, text = spare.text .. " while the chests refill" } end
 			if best then
 				-- Skunsquire (Lv 34 and up) lives in the Ruins and knows Drowsy Spell: 2.5 times the catch chance for every one after it.
 				local route = not Story.sleeper() and Story.reach("G1_2_Forest") and "G1_2_Forest" or best.route
@@ -4663,6 +4676,48 @@ function Story.boss(root)
 	end
 	return Story.go(root, { Marker = { kind = "npc", name = "Victrious", defeatTarget = true }, Key = key, Adornee = ally, Label = "Victrious for 7000 credits", last = true })
 end
+-- Marin's first round of the day pays 840 credits (3021 ResetHours 24, 3026 CA_Area1_AreaKeeper_Marin_Rematch). Later rounds are harder.
+function Story.keeperFight(root)
+	local id = "VinetwistTown_Trainer3_AreaKeeper"
+	local key, data = "trainer:" .. id, playerData()
+	local ok, reset = pcall(function() return data.attributes["BossResetAt_" .. id] end)
+	if not ok or type(reset) ~= "number" or workspace:GetServerTimeNow() < reset + 60 or os.clock() < (Story.bad[key] or 0) then return false end
+	if lib("Rematch").getState(id) ~= "rematch" or Story.outmatched(id) then return false end
+	if Story.map() ~= "G1_Town_Gym" then
+		Story.keeperTrips = (Story.keeperTrips or 0) + 1
+		if Story.keeperTrips > 3 then Story.keeperTrips, Story.bad[key] = 0, os.clock() + 7200 return false end
+		return Story.travel("G1_Town_Gym", "Marin pays 840 credits")
+	end
+	for _, spot in ipairs(CollectionService:GetTagged("NpcObjective")) do
+		if spot:GetAttribute("NPC_ID") == id and spot:IsDescendantOf(workspace) then
+			return Story.go(root, { Marker = { kind = "npc", name = id, defeatTarget = true }, Key = key, Adornee = spot, Label = "Marin for 840 credits", last = true })
+		end
+	end
+	Story.bad[key] = os.clock() + 1800
+	return false
+end
+-- Where credits come from once the levels are done. Live 2026-12-24 00:44 to 00:54: 91 credits, no plate, and ten minutes of
+-- Lv 24 grass that paid nothing. Survival pays none either (316 before and after 31 battles).
+function Story.earn(root)
+	if (bag().Credits or 0) >= 1200 then return false end
+	if Story.keeperFight(root) then return true end
+	if not (S.autoChests or S.autoHunt) then return false end
+	if chestTick(root, true) then return true end
+	if os.clock() < (Story.tourAt or 0) then return false end
+	local pay, best = {}, nil
+	for _, chest in ipairs(CollectionService:GetTagged("Chest")) do
+		local id = chest:GetAttribute("ChestId")
+		local map = type(id) == "string" and Story.CHESTMAPS[string.sub(id, 1, 5)]
+		if map and map ~= Story.map() and os.clock() > math.max(chestTried[id] or 0, Story.bad["chest:" .. id] or 0, Story.bad["travel:" .. map] or 0) and chestReady(id) then
+			pay[map] = (pay[map] or 0) + Story.chestPay(id)
+			if not best or pay[map] > pay[best] then best = map end
+		end
+	end
+	-- One chest is not worth the trip.
+	if not best or pay[best] < 100 then return false end
+	Story.tourAt = os.clock() + 20
+	return Story.travel(best, "chests for " .. pay[best] .. " credits")
+end
 -- Scrap still needed for a full stock, no more than the credits can turn into plates.
 function Story.scrapWanted()
 	local have = bag()
@@ -4773,11 +4828,22 @@ function Story.huntTick(root)
 		return grindTick(root)
 	end
 	if not (S.autoHunt and stage.need) and Story.boss(root) then S.goal = "Rare hunt: credits from Victrious"; Story.wantRun = nil; return true end
+	local seek, rare = Story.seekSleeper(), not stage.need or stage.spare
+	local short = odds < 0.5 and not seek
+	if not rare then short = next(stage.need.catch) ~= nil and Story.plates() < 3 end
+	if Story.broke and not short then
+		Story.broke, Story.stageAt = nil, 0
+		if stage.spare then return true end
+	end
+	if rare and odds < 0.85 and not seek and Story.farm(root) then S.goal = "Rare hunt: plates first"; Story.wantRun = nil; return true end
+	if short and Story.earn(root) then S.goal = "Rare hunt: credits for plates"; Story.wantRun = nil; return true end
 	if stage.need then Story.wantRun = nil return Story.fillAlbum(root, stage.need) end
-	local seek = Story.seekSleeper()
-	if odds < 0.85 and not seek and Story.farm(root) then S.goal = "Rare hunt: plates first"; Story.wantRun = nil; return true end
 	-- Live 23:08 a run begun at 30% met the Legendary, threw all 17 plates and lost it.
-	if odds < 0.5 and not seek then Story.wantRun = nil; S.goal = string.format("Rare hunt: waiting for plates (%d%% of 50%%)", math.floor(odds * 100)) return false end
+	if short then
+		if not Story.broke then Story.broke, Story.stageAt = true, 0 end
+		Story.wantRun = nil; S.goal = string.format("Rare hunt: waiting for plates (%d%% of 50%%)", math.floor(odds * 100))
+		return false
+	end
 	-- The brew before a run needs a moment; the shop is asked every few minutes only.
 	local route = stage.route
 	if Story.map() ~= route then
@@ -5121,6 +5187,7 @@ function Story.study()
 		if due("study-error", 300) then Log.err("quest planner", need) end
 		need = nil
 	end
+	Story.asked = need
 	if Story.hunting() and not Story.main and not Story.surviving() then need = Story.stage().need or need end
 	local old = Story.need
 	Story.need = need
@@ -5306,6 +5373,12 @@ function Story.marked(level)
 	end
 	if marker.trackerQuestId and marker.kind ~= "npc" and Story.recruit and Story.recruit.holds == marker.trackerQuestId and Story.recruiting() then
 		S.goal = "Catching " .. Story.recruit.species .. " for the next fight"
+		return nil
+	end
+	-- "Catch 3 Moldarvs" without a plate was ten minutes of knocking them out (live 2026-12-24 00:44).
+	local asked = Story.asked
+	if marker.kind == "grass" and asked and marker.trackerQuestId == asked.job and next(asked.catch) and Story.hunting() and Story.plates() == 0 then
+		S.goal = "Rare hunt: waiting for plates"
 		return nil
 	end
 	if need and need.plan and (mine or marker.kind == "vendorItem") then
