@@ -1,4 +1,6 @@
--- R3ST UI kit v2026-12-23.1
+-- R3ST UI kit v2026-12-23.3
+-- Changelog: 2026-12-23.3 Artwork sprites, moon switches, carved edges and a night-blue palette.
+-- 2026-12-23.2 Descriptions show in full (long ones fold), slider values fit, control search and setup codes.
 -- Changelog: 2026-12-23.1 Errors the kit catches in module callbacks reach the Hub error log.
 -- Changelog: 2026-11-02.1 Release readable controls and measured note reflow with Hub.
 -- Changelog: 2026-10-30.2 Readable supporting text and room for wrapped descriptions.
@@ -61,7 +63,7 @@
 -- template must never mean rewriting a proven page of controls.
 
 local Kit = {}
-Kit.VERSION = "2026-12-23.1"
+Kit.VERSION = "2026-12-23.3"
 -- pcall that also tells the Hub error log. The kit keeps panels alive when a
 -- module callback throws; without this nobody ever hears about it.
 local function try(what, fn, ...)
@@ -114,29 +116,34 @@ local TweenService = game:GetService("TweenService")
 -- STUDIO (2026-10-26.2): one chromatic accent joins the ladder. Pure-white
 -- "on" states made every active control shout at the same volume as text, so
 -- selection, focus and value now share the iris accent and white is left for
--- type and knobs. The ladder is cool graphite with ~10-value steps.
+-- type and knobs.
+--
+-- MOONSTONE (2026-12-23.3): the ladder and the accent are taken from the Blender
+-- artwork (tools/ui_art): night blue planes, moonlight type, periwinkle accent.
+-- `dawn` is the one warm colour and marks what is happening now, nothing else.
 --==========================================================================
 Kit.COL = {
-	bg = Color3.fromRGB(9, 9, 13),
-	panel = Color3.fromRGB(17, 17, 23),
-	card = Color3.fromRGB(26, 26, 35),
-	row = Color3.fromRGB(37, 37, 49),
-	rowHover = Color3.fromRGB(49, 49, 64),
-	line = Color3.fromRGB(50, 50, 66),
-	lineSoft = Color3.fromRGB(36, 36, 48),
-	lineStrong = Color3.fromRGB(86, 88, 112),
-	text = Color3.fromRGB(238, 239, 246),
-	dim = Color3.fromRGB(176, 178, 194),
-	faint = Color3.fromRGB(104, 106, 126),
+	bg = Color3.fromRGB(10, 11, 22),
+	panel = Color3.fromRGB(17, 18, 34),
+	card = Color3.fromRGB(26, 28, 50),
+	row = Color3.fromRGB(37, 40, 68),
+	rowHover = Color3.fromRGB(49, 53, 88),
+	line = Color3.fromRGB(51, 55, 90),
+	lineSoft = Color3.fromRGB(36, 39, 64),
+	lineStrong = Color3.fromRGB(96, 104, 160),
+	text = Color3.fromRGB(236, 239, 252),
+	dim = Color3.fromRGB(172, 178, 208),
+	faint = Color3.fromRGB(112, 118, 156),
 	white = Color3.fromRGB(255, 255, 255),
 	good = Color3.fromRGB(74, 222, 128),
 	bad = Color3.fromRGB(248, 113, 113),
 	warn = Color3.fromRGB(251, 191, 36),
-	knobOff = Color3.fromRGB(120, 122, 142),
-	accent = Color3.fromRGB(84, 66, 196),
-	accentHover = Color3.fromRGB(102, 84, 218),
-	accentSoft = Color3.fromRGB(30, 24, 58),
-	accentText = Color3.fromRGB(168, 152, 250),
+	knobOff = Color3.fromRGB(120, 126, 160),
+	accent = Color3.fromRGB(74, 80, 210),
+	accentHover = Color3.fromRGB(92, 100, 236),
+	accentSoft = Color3.fromRGB(32, 35, 82),
+	accentText = Color3.fromRGB(164, 178, 255),
+	dawn = Color3.fromRGB(255, 160, 94),
 }
 -- Aliases so hub.lua's historic names resolve to the SAME colour instead of a
 -- near-miss of it. Adding names is safe; renaming would break gd2/blr mid-port.
@@ -530,6 +537,154 @@ end
 local stroke = Kit.stroke
 
 --==========================================================================
+-- ART -- sprites from r3st_art.lua (made in Blender by tools/ui_art)
+--
+-- The Hub hands the loaded pack to Kit.useArt once. Everything below returns nil
+-- or draws the old Frames when there is no art, so an executor without
+-- getcustomasset keeps a complete interface.
+--
+--   local moon = Kit.sprite(parent, "moon", { size = 32, frame = 15 })
+--   Kit.play(moon, { from = 0, to = 15, fps = 24 })
+--
+-- One Heartbeat serves every running sprite and disconnects when none runs.
+--==========================================================================
+Kit.art = nil
+function Kit.useArt(pack)
+	if type(pack) ~= "table" or type(pack.open) ~= "function" then return false, "no art pack" end
+	local ok, ids = pcall(pack.open)
+	if not ok then return false, tostring(ids) end
+	Kit.art = { ids = ids, sprites = pack.sprites }
+	return true
+end
+
+function Kit.hasSprite(name)
+	return Kit.art ~= nil and Kit.art.sprites[name] ~= nil
+end
+
+local spriteRec = setmetatable({}, { __mode = "k" }) -- image -> { frame, frames, x, y, columns, step }
+function Kit.spriteFrame(img, frame)
+	local rec = spriteRec[img]
+	if not rec then return end
+	frame = math.floor(frame) % rec.frames
+	if frame == rec.frame then return end
+	rec.frame = frame
+	img.ImageRectOffset = Vector2.new(rec.x + frame % rec.columns * rec.step,
+		rec.y + math.floor(frame / rec.columns) * rec.step)
+end
+
+function Kit.sprite(parent, name, o)
+	if not Kit.hasSprite(name) then return nil end
+	o = o or {}
+	local def = Kit.art.sprites[name]
+	local size = o.size or 24
+	local img = Instance.new("ImageLabel")
+	img.Name = o.name or "R3ST_Sprite"
+	img.BackgroundTransparency = 1
+	img.BorderSizePixel = 0
+	img.Image = Kit.art.ids[def[1]]
+	img.ImageRectSize = Vector2.new(def[4], def[5])
+	img.Size = typeof(size) == "UDim2" and size or UDim2.fromOffset(size, size)
+	img.Position = o.pos or UDim2.new()
+	img.AnchorPoint = o.anchor or Vector2.new()
+	img.ZIndex = o.zIndex or math.max(2, parent.ZIndex or 1)
+	img.ImageTransparency = o.transparency or 0
+	img.Active = false
+	img:SetAttribute("R3ST_Sprite", name)
+	spriteRec[img] = { x = def[2], y = def[3], frames = def[6], columns = def[7], step = def[8] }
+	Kit.spriteFrame(img, o.frame or 0)
+	img.Parent = parent
+	return img
+end
+
+local playing, playClock = {}, nil
+local function stepSprites(dt)
+	for img, run in pairs(playing) do
+		if not img.Parent then
+			playing[img] = nil
+		else
+			run.at += dt * run.fps
+			local span = math.abs(run.to - run.from)
+			if run.at >= span and not run.loop then
+				playing[img] = nil
+				Kit.spriteFrame(img, run.to)
+				if run.done then try("ui.sprite.done", run.done) end
+			else
+				local at = run.at
+				if run.loop == "swing" then
+					at = at % (2 * span)
+					if at > span then at = 2 * span - at end
+				elseif run.loop then
+					at = at % (span + 1)
+				end
+				Kit.spriteFrame(img, run.from + (run.to >= run.from and at or -at))
+			end
+		end
+	end
+	if not next(playing) and playClock then
+		playClock:Disconnect()
+		playClock = nil
+	end
+end
+
+-- o: from (default the frame on screen), to, fps, loop (true or "swing"), done.
+function Kit.play(img, o)
+	local rec = img and spriteRec[img]
+	if not rec then return end
+	local from, to = o.from or rec.frame, o.to or rec.frames - 1
+	if Kit.reduceMotion or from == to then
+		playing[img] = nil
+		Kit.spriteFrame(img, to)
+		if o.done then o.done() end
+		return
+	end
+	Kit.spriteFrame(img, from)
+	playing[img] = { from = from, to = to, at = 0, fps = o.fps or 24, loop = o.loop, done = o.done }
+	playClock = playClock or game:GetService("RunService").Heartbeat:Connect(stepSprites)
+end
+
+function Kit.stop(img, frame)
+	playing[img] = nil
+	if frame then Kit.spriteFrame(img, frame) end
+end
+
+-- An animated picture runs once through its frames and rests on the first again.
+function Kit.wink(img)
+	local rec = img and spriteRec[img]
+	if not rec or playing[img] or Kit.reduceMotion then return end
+	Kit.play(img, { from = 0, to = rec.frames - 1, fps = 22, done = function() Kit.spriteFrame(img, 0) end })
+end
+
+-- The carved edge: light on the upper rim, shade on the lower one, clear in the
+-- middle. It lies over any flat colour, so states, themes and text stay as they are.
+function Kit.rim(obj, radius, strength)
+	if not Kit.art or not Kit.art.ids.rim then return nil end
+	local img = Instance.new("ImageLabel")
+	img.Name = "R3ST_Rim"
+	img.BackgroundTransparency = 1
+	img.BorderSizePixel = 0
+	img.Image = Kit.art.ids.rim
+	img.ScaleType = Enum.ScaleType.Slice
+	img.SliceCenter = Rect.new(30, 30, 66, 66)
+	img.SliceScale = (radius or Kit.RADIUS.control) / 22
+	img.Size = UDim2.fromScale(1, 1)
+	img.ImageTransparency = 1 - (strength or 1)
+	img.ZIndex = obj.ZIndex or 1
+	img.Active = false
+	img.Parent = obj
+	return img
+end
+
+-- Lift a finished control and everything in it to one layer. The Hub window sorts
+-- by ZIndex alone, so a raised button would otherwise cover its own icon.
+function Kit.raise(node, z)
+	node.ZIndex = z
+	for _, child in ipairs(node:GetDescendants()) do
+		if child:IsA("GuiObject") then child.ZIndex = z end
+	end
+	return node
+end
+
+--==========================================================================
 -- ICONS -- drawn, never a glyph (hub skill S9.3)
 --
 -- The sidebar shipped `⌂ ☆ ◷ ⚙ ⓘ ◇ >_` as its icons, and the row controls
@@ -545,6 +700,7 @@ local stroke = Kit.stroke
 -- `size` is the square box in pixels; every part is positioned in SCALE inside
 -- it, so one definition serves a 12px row badge and a 20px header alike.
 --==========================================================================
+local MOON_OFF = 2 -- a thin crescent: a fully dark moon vanishes on its track
 local ICON_STROKE = 2.25 -- 1.5px at 16px; every outline and bar shares this weight.
 local function ipart(box, x, y, w, h, rot, opts)
 	opts = opts or {}
@@ -556,6 +712,7 @@ local function ipart(box, x, y, w, h, rot, opts)
 		BackgroundColor3 = opts.color or Color3.new(1, 1, 1),
 		BackgroundTransparency = opts.hollow and 1 or 0,
 		BorderSizePixel = 0,
+		ZIndex = box.ZIndex,
 	}, box)
 	if opts.round then
 		new("UICorner", { CornerRadius = UDim.new(opts.round, 0) }, f)
@@ -682,6 +839,10 @@ ICONS.menu = function(b, c)
 	for _, y in ipairs({ 6, 12, 18 }) do iline(b, c, 4, y, 20, y) end
 end
 
+ICONS.copy = function(b, c)
+	ipath(b, c, { { 9, 9 }, { 19, 9 }, { 19, 19 }, { 9, 19 } }, true)
+	ipath(b, c, { { 15, 5 }, { 5, 5 }, { 5, 15 } })
+end
 ICONS.dash = function(b, c) iline(b, c, 5, 12, 19, 12) end
 ICONS.minus = ICONS.dash
 
@@ -754,6 +915,15 @@ ICONS.eye = function(b, c)
 	iring(b, c, 12, 12, 5.5)
 end
 
+-- Art first, Frames as the fallback; both are recoloured by Kit.iconColor.
+local function drawIcon(box, name, col)
+	if Kit.hasSprite("glyph:" .. tostring(name)) then
+		Kit.sprite(box, "glyph:" .. name, { size = UDim2.fromScale(1, 1), zIndex = box.ZIndex }).ImageColor3 = col
+	elseif ICONS[name] then
+		ICONS[name](box, col)
+	end
+end
+
 function Kit.icon(parent, name, o)
 	o = o or {}
 	local size = o.size or 16
@@ -765,12 +935,9 @@ function Kit.icon(parent, name, o)
 		Size = UDim2.fromOffset(size, size),
 		Position = o.pos or UDim2.fromOffset(0, 0),
 		AnchorPoint = o.anchor or Vector2.new(0, 0),
-		ZIndex = o.zIndex or 2,
+		ZIndex = o.zIndex or math.max(2, parent.ZIndex or 1),
 	}, parent)
-	local draw = ICONS[name]
-	if draw then
-		draw(box, col)
-	end
+	drawIcon(box, name, col)
 	box:SetAttribute("R3ST_IconName", name)
 	return box
 end
@@ -780,7 +947,9 @@ end
 function Kit.iconColor(box, col)
 	if not (box and box.Parent) then return end
 	for _, p in ipairs(box:GetChildren()) do
-		if p:IsA("Frame") then
+		if p:IsA("ImageLabel") then
+			p.ImageColor3 = col
+		elseif p:IsA("Frame") then
 			if p:GetAttribute("R3ST_IconHollow") then
 				local s = p:FindFirstChildOfClass("UIStroke")
 				if s then s.Color = col end
@@ -796,10 +965,9 @@ end
 function Kit.iconSet(box, name, col)
 	if not (box and box.Parent) then return end
 	for _, p in ipairs(box:GetChildren()) do
-		if p:IsA("Frame") then p:Destroy() end
+		if p:IsA("Frame") or p:IsA("ImageLabel") then p:Destroy() end
 	end
-	local draw = ICONS[name]
-	if draw then draw(box, col or COL.dim) end
+	drawIcon(box, name, col or COL.dim)
 	box:SetAttribute("R3ST_IconName", name)
 	return box
 end
@@ -1233,6 +1401,39 @@ local function syncCanvas(page, rec)
 	end
 end
 
+-- Grow or shrink one row inside a card and move everything under it.
+local function shiftBelow(card, node, height)
+	local old = node.Size.Y.Offset
+	local delta = height - old
+	if delta == 0 then return 0 end
+	local bottom = node.Position.Y.Offset + old
+	for _, child in ipairs(card.frame:GetChildren()) do
+		if child ~= node and child:IsA("GuiObject") and child.Position.Y.Offset >= bottom then
+			child.Position = child.Position + UDim2.fromOffset(0, delta)
+		end
+	end
+	node.Size = UDim2.new(node.Size.X.Scale, node.Size.X.Offset, 0, height)
+	card.y = card.y + delta
+	return delta
+end
+
+-- A row changed height by itself (a folded description opened): move the cards
+-- under it in the same column. The column assignment stays, so nothing jumps.
+local function resizeRow(card, node, height)
+	local delta = shiftBelow(card, node, height)
+	if delta == 0 then return end
+	local rec = PAGE[card.page]
+	card.frame.Size = card.frame.Size + UDim2.fromOffset(0, delta)
+	for _, other in ipairs(rec and rec.cards or {}) do
+		if other ~= card and other.col == card.col
+			and other.frame.Position.Y.Offset > card.frame.Position.Y.Offset then
+			other.frame.Position = other.frame.Position + UDim2.fromOffset(0, delta)
+		end
+	end
+	card.col.y = card.col.y + delta
+	syncCanvas(card.page, rec)
+end
+
 function Kit.relayout(page, width)
 	local rec = PAGE[page]
 	if not rec or width < 200 then
@@ -1250,20 +1451,10 @@ function Kit.relayout(page, width)
 		card.col = col
 		local h = card.frame.Size.Y.Offset
 		for _, note in ipairs(card.wrapped or {}) do
-			local oldHeight = note.Size.Y.Offset
-			local height = Kit.textHeight(note.Text, col.w - CARD_PAD * 2, note.TextSize)
-			local delta = height - oldHeight
-			if delta ~= 0 then
-				local bottom = note.Position.Y.Offset + oldHeight
-				for _, child in ipairs(card.frame:GetChildren()) do
-					if child ~= note and child:IsA("GuiObject") and child.Position.Y.Offset >= bottom then
-						child.Position = child.Position + UDim2.fromOffset(0, delta)
-					end
-				end
-				note.Size = UDim2.new(1, -CARD_PAD * 2, 0, height)
-				card.y = card.y + delta
-				h = h + delta
-			end
+			h = h + shiftBelow(card, note, Kit.textHeight(note.Text, col.w - CARD_PAD * 2, note.TextSize))
+		end
+		for _, row in ipairs(card.fluid or {}) do
+			h = h + shiftBelow(card, row.box, row.measure(col.w - CARD_PAD * 2))
 		end
 		-- Ease the move: a column-count change (2 -> 3 as the window widens) is
 		-- the single most visible thing a resize does, and it used to teleport.
@@ -1307,6 +1498,7 @@ function Kit.section(page, title)
 	}, page)
 	corner(frame, Kit.RADIUS.card)
 	local frameStroke = stroke(frame, COL.line)
+	Kit.rim(frame, Kit.RADIUS.card, 0.55)
 	-- Top-lit surface: a 6% falloff gives the card a plane of its own without
 	-- an image shadow. Multiplies BackgroundColor3, so callers may still recolour.
 	new("UIGradient", {
@@ -1316,6 +1508,7 @@ function Kit.section(page, title)
 	local t = label(frame, title, Kit.ROLE.heading.size, COL.text, CARD_PAD, 8, 0, 22)
 	t.Size = UDim2.new(1, -CARD_PAD * 2, 0, 22)
 	t.Font = Kit.ROLE.heading.font
+	t.TextTruncate = Enum.TextTruncate.AtEnd
 	if title ~= "" then
 		-- Accent tick: a child of the title, so W.group destroying the title takes
 		-- the tick with it and no caller needs to know it exists.
@@ -1428,6 +1621,7 @@ function Kit.bind(host)
 	local pages = setmetatable({}, { __mode = "k" })
 	local liveOwners = setmetatable({}, { __mode = "k" })
 	local restores = {}
+	local settable = {}
 
 	-- The kit drives its own live list. Every toggle repaint and statusRow
 	-- refresh registers here; before 2026-09-23 nothing in the kit ran it, so
@@ -1524,6 +1718,64 @@ function Kit.bind(host)
 		saveGeneration += 1
 		savePending = false
 		return flushSave()
+	end
+	-- A setup is every toggle, slider and number on the module, by stable name. Reading
+	-- one is free of side effects; applying one goes through the control's own setter,
+	-- with its own limits, exactly as if the person had clicked it.
+	local function settingName(page, o)
+		if o.key then return tostring(o.key) end
+		return tostring(page.Name) .. "/" .. tostring(o.label)
+	end
+	local function addSetting(page, o, kind, get, set)
+		if type(get) ~= "function" or type(set) ~= "function" or o.share == false then return end
+		local id = settingName(page, o)
+		if settable[id] then return end
+		settable[id] = { kind = kind, get = get, set = set, min = o.min, max = o.max, ready = o.ready,
+			label = o.label }
+	end
+	function W.setup()
+		local out = {}
+		for id, item in pairs(settable) do
+			local ok, value = pcall(item.get)
+			if ok and ((item.kind == "toggle" and type(value) == "boolean")
+				or (item.kind == "number" and type(value) == "number" and value == value
+					and math.abs(value) < math.huge)) then
+				out[id] = value
+			end
+		end
+		return out
+	end
+	-- Returns applied, skipped. Unknown names, wrong types and out-of-range values are skipped.
+	function W.applySetup(values)
+		local applied, skipped = 0, 0
+		if closed or type(values) ~= "table" then return 0, 0 end
+		local ids = {}
+		for id in pairs(values) do if type(id) == "string" then ids[#ids + 1] = id end end
+		table.sort(ids)
+		-- Numbers first, so a feature switches on with its values already in place.
+		for _, kind in ipairs({ "number", "toggle" }) do
+			for _, id in ipairs(ids) do
+				local item, value = settable[id], values[id]
+				if item and item.kind == kind then
+					local good = kind == "toggle" and type(value) == "boolean"
+						or kind == "number" and type(value) == "number" and value == value
+							and (not item.min or value >= item.min) and (not item.max or value <= item.max)
+					if good and value == true and item.ready then
+						local ok, ready = pcall(item.ready)
+						good = ok and ready == true
+					end
+					local read, current = pcall(item.get)
+					if good and not (read and current == value) then
+						local ok, result = pcall(item.set, value)
+						good = ok and result ~= false
+					end
+					if good then applied += 1 else skipped += 1 end
+				elseif not item and kind == "toggle" then
+					skipped += 1
+				end
+			end
+		end
+		return applied, skipped
 	end
 	W.flush = function()
 		if savePending then return W.saveNow() end
@@ -1733,6 +1985,8 @@ function Kit.bind(host)
 		local name = label(box, o.label or "", Kit.TYPE.body, COL.text, 0, 0, 0, 34)
 		name.Size = UDim2.new(1, -108, 0, 34)
 		Kit.role(name, "control")
+		name.TextWrapped = true
+		name.LineHeight = 0.9
 		local input = new("TextBox", {
 			Text = tostring(get and get() or o.text or o.default or 0),
 			ClearTextOnFocus = false, BackgroundColor3 = COL.row,
@@ -1774,6 +2028,7 @@ function Kit.bind(host)
 			previous = input.Text
 			paint()
 		end)
+		addSetting(page, o, "number", get, set)
 		stampControl(input, "number", o.key, type(set) == "function")
 		return input, box
 	end
@@ -1783,17 +2038,60 @@ function Kit.bind(host)
 		local hasBackend = type(get) == "function" and type(set) == "function"
 		get = get or function() return false end
 		local h = (o.ready or not hasBackend) and (o.desc and 88 or 54) or (o.desc and 66 or 34)
-		local box = rowBox(page, h)
+		local box, card = rowBox(page, h)
 		local name = label(box, o.label, Kit.ROLE.control.size, COL.text, 0, o.desc and 2 or 0, 0,
 			o.desc and 18 or h)
 		name.Font = Kit.ROLE.control.font
 		local textInset = o.stateText and 110 or 60
 		name.Size = UDim2.new(1, -textInset, 0, o.desc and 20 or h)
+		local descShift, fold = 0, nil
+		local readinessLabel
 		if o.desc then
+			-- Two lines are always shown. Anything longer folds behind "More", so a page
+			-- stays scannable and no sentence is ever cut without a way to read it.
 			local d = label(box, o.desc, Kit.ROLE.caption.size, COL.dim, 0, 24, 0, 38)
+			d.Name = "R3ST_Desc"
 			d.Size = UDim2.new(1, -textInset, 0, 38)
 			d.TextWrapped = true
 			d.TextYAlignment = Enum.TextYAlignment.Top
+			d.TextTruncate = Enum.TextTruncate.AtEnd
+			local more, moreRow, open
+			local function measure(width)
+				local full = Kit.textHeight(o.desc, width - textInset, Kit.ROLE.caption.size)
+				local folds = full > 40
+				if folds and not more then
+					-- In its own frame: the switch stays the only button directly in the row.
+					moreRow = new("Frame", { Name = "R3ST_MoreRow", BackgroundTransparency = 1,
+						Size = UDim2.fromOffset(60, 20) }, box)
+					more = new("TextButton", {
+						Name = "R3ST_More", BackgroundTransparency = 1, BorderSizePixel = 0,
+						AutoButtonColor = false, Text = "More", TextColor3 = COL.accentText,
+						Font = Kit.ROLE.control.font, TextSize = Kit.ROLE.caption.size,
+						TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.fromScale(1, 1),
+					}, moreRow)
+					more.Activated:Connect(function()
+						open = not open
+						more.Text = open and "Less" or "More"
+						resizeRow(card, box, measure(card.col.w - CARD_PAD * 2))
+					end)
+				end
+				local shown = (open and folds) and full or 38
+				d.Size = UDim2.new(1, -textInset, 0, shown)
+				if more then
+					moreRow.Visible = folds
+					moreRow.Position = UDim2.fromOffset(0, 24 + shown)
+				end
+				descShift = shown - 38 + (folds and 22 or 0)
+				if readinessLabel then readinessLabel.Position = UDim2.fromOffset(0, 66 + descShift) end
+				return h + descShift
+			end
+			fold = function()
+				card.fluid = card.fluid or {}
+				table.insert(card.fluid, { box = box, measure = measure })
+				resizeRow(card, box, measure(card.col.w - CARD_PAD * 2))
+			end
+		else
+			name.TextTruncate = Enum.TextTruncate.AtEnd
 		end
 		local track = new("TextButton", {
 			BackgroundColor3 = COL.row,
@@ -1821,6 +2119,9 @@ function Kit.bind(host)
 			Size = UDim2.fromOffset(18, 18),
 		}, track)
 		corner(knob, 9)
+		-- With art the knob is a moon: dark when off, full when on.
+		local moon = Kit.sprite(knob, "knob", { size = UDim2.fromScale(1, 1) })
+		if moon then knob.BackgroundTransparency = 1 end
 		-- redraw() is also called every frame by addLive, so it must not restart a
 		-- tween on a value that did not change: `lastOn` is what makes the knob
 		-- animate on a click and stay still otherwise. nil means "first paint" --
@@ -1829,12 +2130,13 @@ function Kit.bind(host)
 		local lastOn = nil
 		local lastReady, lastStatus, lastActive
 		local failure
-		local readinessLabel
 		if o.ready or not hasBackend then
-			readinessLabel = label(box, "", Kit.ROLE.caption.size, COL.dim, 0, o.desc and 66 or 34, 0, 20)
+			readinessLabel = label(box, "", Kit.ROLE.caption.size, COL.dim, 0,
+				o.desc and 66 or 34, 0, 20)
 			readinessLabel.Size = UDim2.new(1, -60, 0, 16)
 			readinessLabel.TextTruncate = Enum.TextTruncate.AtEnd
 		end
+		if fold then fold() end -- after the switch, which stays the row's first button
 		local function readiness()
 			if not hasBackend then return false, "Blocked: backend is not wired" end
 			if not o.ready then return true, "" end
@@ -1862,7 +2164,13 @@ function Kit.bind(host)
 			end
 			tween(knob, { Position = UDim2.new(0, on and 25 or 3, 0.5, 0) },
 				d == 0 and 0 or Kit.MOTION.spring, "spring")
-			tween(knob, { BackgroundColor3 = on and COL.white or COL.knobOff }, d)
+			if not moon then
+				tween(knob, { BackgroundColor3 = on and COL.white or COL.knobOff }, d)
+			elseif d == 0 then
+				Kit.stop(moon, on and 8 or MOON_OFF)
+			else
+				Kit.play(moon, { to = on and 8 or MOON_OFF, fps = 40 })
+			end
 			tween(track, { BackgroundColor3 = on and COL.accent or COL.row }, d)
 			tween(st, { Color = on and COL.accent or COL.line }, d)
 			tween(name, { TextColor3 = on and COL.text or COL.dim }, d)
@@ -1896,6 +2204,7 @@ function Kit.bind(host)
 		end)
 		redraw()
 		o.redraw = redraw
+		addSetting(page, o, "toggle", hasBackend and get or nil, set)
 		stampControl(box, "toggle", o.key, type(set) == "function")
 		addLive(function()
 			if box.Parent and page.Visible then redraw() end
@@ -1912,6 +2221,7 @@ function Kit.bind(host)
 		local name = label(box, o.label, Kit.ROLE.control.size, COL.text, 0, 0, 0, 18)
 		name.Font = Kit.ROLE.control.font
 		name.Size = UDim2.new(1, -130, 0, 18)
+		name.TextTruncate = Enum.TextTruncate.AtEnd
 		local val = label(box, "", Kit.ROLE.value.size, COL.accentText, 0, 0, 130, 18,
 			Enum.TextXAlignment.Right)
 		val.AnchorPoint = Vector2.new(1, 0)
@@ -1938,6 +2248,8 @@ function Kit.bind(host)
 		}, track)
 		new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, knob)
 		new("UIStroke", { Color = COL.accent, Thickness = 2 }, knob)
+		if Kit.sprite(knob, "knob", { size = UDim2.new(1, 2, 1, 2), pos = UDim2.fromOffset(-1, -1), frame = 8,
+			zIndex = 3 }) then knob.BackgroundTransparency = 1 end
 		local mark
 		if o.stock then
 			mark = new("Frame", {
@@ -1977,6 +2289,9 @@ function Kit.bind(host)
 				fill.Size = UDim2.fromScale(f, 1)
 				knob.Position = UDim2.new(f, 0, 0.5, 0)
 				val.Text = o.fmt and o.fmt(v) or tostring(v)
+				local room = math.max(60, math.ceil(Kit.textWidth(val.Text, val.TextSize, val.Font)) + 6)
+				val.Size = UDim2.fromOffset(room, 18)
+				name.Size = UDim2.new(1, -room - 8, 0, 18)
 				lastValue = v
 			end
 			if mark then
@@ -2018,6 +2333,7 @@ function Kit.bind(host)
 			val.Active = true
 		end
 		redraw()
+		addSetting(page, o, "number", get, set)
 		stampControl(box, "slider", o.key, type(set) == "function")
 		addLive(function()
 			if box.Parent and page.Visible then redraw() end
@@ -2030,7 +2346,8 @@ function Kit.bind(host)
 		local b = new("TextButton", {
 			BackgroundColor3 = COL.row,
 			BorderSizePixel = 0,
-			Size = wide and UDim2.new(1, 0, 0, 30) or UDim2.fromOffset(200, 30),
+			Size = wide and UDim2.new(1, 0, 0, 30)
+				or UDim2.fromOffset(math.max(200, math.ceil(Kit.textWidth(text, Kit.ROLE.control.size)) + 28), 30),
 			Font = Kit.ROLE.control.font,
 			TextSize = Kit.ROLE.control.size,
 			TextColor3 = COL.text,
@@ -2039,6 +2356,7 @@ function Kit.bind(host)
 		}, box)
 		corner(b, Kit.RADIUS.control)
 		local s = stroke(b, COL.line)
+		Kit.rim(b)
 		-- Hover, and a real PRESSED state. Every button in the product had hover
 		-- only, so nothing on screen ever acknowledged the click itself.
 		local repaint = Kit.interactive(b, s, nil, interaction)
@@ -2158,6 +2476,7 @@ function Kit.bind(host)
 		}, parent)
 		corner(card, Kit.RADIUS.card)
 		local edge = stroke(card, o.active and COL.accent or COL.line)
+		Kit.rim(card, Kit.RADIUS.card, 0.7)
 		local title = label(card, o.title or "", Kit.TYPE.body, COL.text,
 			Kit.SPACE.lg, Kit.SPACE.md, 0, 22)
 		title.Size = UDim2.new(1, -128, 0, 22)
@@ -2199,13 +2518,16 @@ function Kit.bind(host)
 			Position = o.position or UDim2.fromOffset(8, 8) }, parent)
 		corner(frame, Kit.RADIUS.card)
 		stroke(frame, COL.lineSoft)
+		local picture = Kit.sprite(frame, "icon:" .. (o.icon or "find"), { size = 56,
+			pos = UDim2.new(0, Kit.SPACE.lg, 0.5, 0), anchor = Vector2.new(0, 0.5) })
+		local left = picture and Kit.SPACE.lg + 72 or Kit.SPACE.lg
 		local title = label(frame, o.title or "Nothing here", Kit.TYPE.body,
-			COL.text, Kit.SPACE.lg, Kit.SPACE.lg, 0, 24)
-		title.Size = UDim2.new(1, -32, 0, 24)
+			COL.text, left, Kit.SPACE.lg, 0, 24)
+		title.Size = UDim2.new(1, -left - 16, 0, 24)
 		Kit.role(title, "control")
 		local desc = label(frame, o.desc or "", Kit.TYPE.small,
-			COL.dim, Kit.SPACE.lg, 44, 0, 28)
-		desc.Size = UDim2.new(1, -32, 0, 28)
+			COL.dim, left, 44, 0, 28)
+		desc.Size = UDim2.new(1, -left - 16, 0, 28)
 		desc.TextWrapped = true
 		Kit.role(desc, "caption")
 		return frame
@@ -2226,6 +2548,8 @@ function Kit.bind(host)
 		local knob = new("Frame", { Size = UDim2.fromOffset(14, 14),
 			BackgroundColor3 = COL.white, BorderSizePixel = 0 }, track)
 		corner(knob, Kit.RADIUS.pill)
+		local moon = Kit.sprite(knob, "knob", { size = UDim2.fromScale(1, 1) })
+		if moon then knob.BackgroundTransparency = 1 end
 		local last
 		local function paint()
 			if not button.Parent then return end
@@ -2238,6 +2562,11 @@ function Kit.bind(host)
 			tween(caption, { TextColor3 = on and COL.text or COL.dim }, duration)
 			tween(knob, { Position = UDim2.fromOffset(on and 19 or 3, 3) },
 				duration == 0 and 0 or Kit.MOTION.spring, "spring")
+			if moon and duration == 0 then
+				Kit.stop(moon, on and 8 or MOON_OFF)
+			elseif moon then
+				Kit.play(moon, { to = on and 8 or MOON_OFF, fps = 40 })
+			end
 		end
 		button.Activated:Connect(function()
 			guard("ui.switch", o.set, not o.get())
@@ -2361,6 +2690,7 @@ function Kit.bind(host)
 			}, strip)
 			corner(b, Kit.RADIUS.control)
 			local s = stroke(b, COL.line)
+			Kit.rim(b)
 			btns[name] = { b = b, s = s }
 			Kit.interactive(b, s, COL.card, {
 				base = function() return o.get() == name and COL.accent or COL.card end,
@@ -2509,6 +2839,7 @@ end
 -- colour, font or chrome, and there is no argument here that lets it.
 --==========================================================================
 local SHELL_MIN = Vector2.new(560, 420)
+Kit.shells = setmetatable({}, { __mode = "k" })
 
 function Kit.moduleShell(o)
 	o = o or {}
@@ -2702,6 +3033,68 @@ function Kit.moduleShell(o)
 		return true
 	end
 
+	-- ---- find ----------------------------------------------------------
+	-- Every control on every tab, for the Hub's "Find a setting" box.
+	local FINDABLE = { toggle = true, slider = true, number = true, keybind = true, button = true }
+	local function firstText(node)
+		for _, child in ipairs(node:GetChildren()) do
+			if child:IsA("TextLabel") and child.Name ~= "R3ST_Desc" and child.Text ~= "" then return child.Text end
+		end
+		return nil
+	end
+	function S.find(query)
+		local out = {}
+		query = string.lower(tostring(query or "")):match("^%s*(.-)%s*$")
+		if query == "" then return out end
+		for _, name in ipairs(pageOrder) do
+			for _, node in ipairs(pages[name]:GetDescendants()) do
+				if FINDABLE[node:GetAttribute("R3ST_Control")] then
+					local row = (node:IsA("TextBox") and node.Parent) or node
+					local text = firstText(row)
+					if not text then
+						for _, child in ipairs(row:GetChildren()) do
+							if child:IsA("TextButton") and child.Text ~= "" then
+								text = child.Text
+								break
+							end
+						end
+					end
+					local desc = row:FindFirstChild("R3ST_Desc")
+					local at = text and string.find(string.lower(text), query, 1, true)
+					if at or (text and desc and string.find(string.lower(desc.Text), query, 1, true)) then
+						out[#out + 1] = { label = text, tab = name, row = row, rank = at and (at == 1 and 1 or 2) or 3,
+							order = #out }
+					end
+				end
+			end
+		end
+		table.sort(out, function(a, b)
+			if a.rank ~= b.rank then return a.rank < b.rank end
+			return a.order < b.order
+		end)
+		return out
+	end
+	function S.reveal(item)
+		local page = pages[item.tab]
+		if not page or not item.row.Parent then return false end
+		S.show(item.tab)
+		local y = item.row.AbsolutePosition.Y - page.AbsolutePosition.Y + page.CanvasPosition.Y
+		page.CanvasPosition = Vector2.new(0, math.max(0, y - 60))
+		local mark = new("Frame", {
+			Name = "R3ST_Found", BackgroundColor3 = COL.accent, BackgroundTransparency = 0.7,
+			BorderSizePixel = 0, Position = UDim2.fromOffset(-6, -2), Size = UDim2.new(1, 12, 1, 4), ZIndex = 0,
+		}, item.row)
+		corner(mark, Kit.RADIUS.control)
+		task.delay(1.2, function()
+			if not mark.Parent then return end
+			tween(mark, { BackgroundTransparency = 1 }, Kit.MOTION.slow)
+			task.delay(Kit.MOTION.slow, function() if mark.Parent then mark:Destroy() end end)
+		end)
+		return true
+	end
+	-- The Hub looks a mounted module's shell up by its root frame.
+	Kit.shells[root] = S
+
 	-- ---- footer --------------------------------------------------------
 	-- Reload is CONTEXTUAL and this is the whole rule: embedded, the hub's page
 	-- strip already draws one and a second control for one action is exactly the
@@ -2712,9 +3105,7 @@ function Kit.moduleShell(o)
 			onUnload = o.onUnload,
 			onSettings = o.onSettings,
 			onReload = (not H.hosted) and o.onReload or nil,
-			hint = o.hint or (H.hosted
-				and "The hub owns the window and the hide key"
-				or "RightShift hides this panel"),
+			hint = o.hint or (not H.hosted and "RightShift hides this panel" or nil),
 		})
 		S.unloadBtn, S.settingsBtn, S.reloadBtn = unload, settings, reload
 	end

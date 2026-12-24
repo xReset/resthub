@@ -1,4 +1,4 @@
--- A Bizarre Day : Classic Items v2026-10-24.1 (2026-10-24)
+-- A Bizarre Day : Classic Items v2026-12-23.1 (2026-12-23)
 -- ESP: rungs 1-2. Collection: rung 5, character physics we own; normal contact
 -- pickup needs proximity. Server/nearby players see teleports and accepted pickups.
 -- Items: no remotes, hooks, reparenting, speed/jump changes or console output.
@@ -44,7 +44,7 @@
 -- .2 All dropped-Tool collection sweep with confirmed pickups and return.
 -- .1 Hub-only arrows/Requiem/fruit ESP, saved filters and distances.
 
-local BUILD_VERSION = "2026-10-24.1"
+local BUILD_VERSION = "2026-12-23.1"
 local EXPECTED_GAME = 969567031
 local EXPECTED_PLACE = 120318126233314
 local GKEY = "__ABD_ITEM_ESP"
@@ -1005,7 +1005,7 @@ local function main()
     W.statusRow(combat, function() return "Local releases: " .. Combat.releases .. " | server acceptance UNVERIFIED" end)
     W.note(combat, "SPTW E/R/T/V only. Preserves native action timing, animations and cleanup. Time-stop casting, H/Y, block and dodge are unchanged. Unsupported stands fail closed.")
     W.note(combat, "Use moves normally. Logs identify binding/write failures and each local release; only observed target HP can prove extra hits. OFF returns known-pending cooldowns to native timers. Near uncertain expiry it leaves the flag alone rather than risk a stuck cooldown.")
-    W.section(combat, "Experimental damage and melee radius (SPTW)")
+    W.section(combat, "Melee damage and reach (experimental)")
     W.toggle(combat, { label = "Modify requested melee damage", key = "damage", set = applyConfig })
     W.slider(combat, { label = "Requested damage multiplier", key = "damageScale", min = 1, max = 2,
         step = 0.05, set = applyConfig })
@@ -1013,7 +1013,8 @@ local function main()
     W.slider(combat, { label = "Melee radius multiplier", key = "reachScale", min = 1, max = 2,
         step = 0.05, set = applyConfig })
     W.note(combat, "Normal SPTW E/M1/R/Y melee only. Requested damage and numerical 2-3 stud radii scale up to 2x. No part resizing, auto-attacks, extra hit requests, projectile changes or engine hooks. Server may clamp/reject; compare target-side HP and range.")
-    W.section(combat, "Experimental defense requests - NOT confirmed invincibility")
+    W.section(combat, "Defense requests (experimental)")
+    W.note(combat, "Not confirmed invincibility.")
     W.toggle(combat, { label = "Periodic native dodge request", key = "dodgeGuard", set = applyConfig })
     W.toggle(combat, { label = "Request armor hold", key = "armorHold", set = applyConfig })
     W.statusRow(combat, function() return Power.status end)

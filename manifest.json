@@ -1,11 +1,11 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-23.2318",
-    "revision":  "1284e649d1a9d93dccc5590c5432fb422fe60aff",
+    "release":  "2026-12-24.0016",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
-                                  "sha256":  "6f35da95ab0c17cb90a598cb9321f6cf9d4b484c13b6e71d584a8f9b17988992",
+                                  "sha256":  "de3e29b7019303d80584f4cdeedb68168115ef66155ac11e3d8ee88ae5dd07ab",
                                   "localName":  "hub.lua"
                               },
                   "r3st_runtime.lua":  {
@@ -13,13 +13,17 @@
                                            "localName":  "r3st_runtime.lua"
                                        },
                   "r3st_ui.lua":  {
-                                      "sha256":  "4e8cdf142334dd7224cd9a8b0d00d3821029339a22fb9e7d06c96819fff7ac09",
+                                      "sha256":  "4cca39a084fd5da35b7b4f6c7f27b63a6a82c349e6dc0406dc76934e2e164c97",
                                       "localName":  "r3st_ui.lua"
                                   },
                   "r3st_errors.lua":  {
                                           "sha256":  "8283c9164d95f0b4b97631125bdd1c5f23baf6958834b4987418cad87c2e08d1",
                                           "localName":  "r3st_errors.lua"
                                       },
+                  "r3st_art.lua":  {
+                                       "sha256":  "434691b236df196d93f17edc916d0c5032981652ffb067b09ee9173c71fb18e2",
+                                       "localName":  "r3st_art.lua"
+                                   },
                   "anims.lua":  {
                                     "sha256":  "39118adac65273ffc5781028e26b487dc062a2ae1afe0934e421af4beeb22b9f",
                                     "localName":  "anims.lua"
@@ -97,7 +101,7 @@
                                             "localName":  "vbl_hub.lua"
                                         },
                   "games/azure_latch_hub.lua":  {
-                                                    "sha256":  "623031795cb0167c11f241ed491d9081db44bebb71f32b1b583fd457a8d4506c",
+                                                    "sha256":  "b618a4792f2482f75be8c321cc06c3e3e7d880929d2f96992dccbc7ad6d94672",
                                                     "localName":  "azure_latch_hub.lua"
                                                 },
                   "games/cs_admin.lua":  {
@@ -205,7 +209,7 @@
                                             "localName":  "ps2_hub.lua"
                                         },
                   "games/abd_item_esp.lua":  {
-                                                 "sha256":  "74f89e3ab7e06174f960c1e67f16111420f17847ddcb5aea957a1833ad842249",
+                                                 "sha256":  "bcdc32035d2737f75130ec9b72bca88de00dc811868e1483f229ebde6ad7488a",
                                                  "localName":  "abd_item_esp.lua"
                                              },
                   "games/link_start_hub.lua":  {
