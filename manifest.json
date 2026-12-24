@@ -1,11 +1,11 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-24.0327",
-    "revision":  "2c1d6a0ea387866b136a28b2e221a43110e95874",
+    "release":  "2026-12-24.0333",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
-                                  "sha256":  "92b4a50500a7964ccc5081a4a7860aaf45acc391785897d0053019e382652669",
+                                  "sha256":  "cb4f2c80428c2d2175e3e9234b1f86b33d7d0744794300170ca87bef5ee0945a",
                                   "localName":  "hub.lua"
                               },
                   "r3st_runtime.lua":  {
@@ -17,7 +17,7 @@
                                       "localName":  "r3st_ui.lua"
                                   },
                   "r3st_errors.lua":  {
-                                          "sha256":  "3bcc8e385bb9034ec4fe0190ea1d5249ee468052aadfe48d74f75d543df5f69d",
+                                          "sha256":  "af25abfaa839c67a0c2ec643db2de9dd53257a26c380b33f561fb963d142922c",
                                           "localName":  "r3st_errors.lua"
                                       },
                   "r3st_art.lua":  {
@@ -221,7 +221,7 @@
                                                    "localName":  "link_start_hub.lua"
                                                },
                   "games/eleons_hub.lua":  {
-                                               "sha256":  "a3179578e01e3381df5d03affb21b7c794f8a0bdc4eb9af9363bd9fde8e18905",
+                                               "sha256":  "40ba9fe17a8437cf6c4c22bfea7d3491138f9afa323ed6edc7d158954c657da7",
                                                "localName":  "eleons_hub.lua"
                                            },
                   "games/clover_hub.lua":  {

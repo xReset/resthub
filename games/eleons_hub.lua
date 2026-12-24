@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-24.3 -- Quest autoplay, auto battle, autogrind, autoskip, ESP
+-- Eleons Hub v2026-12-24.4 -- Quest autoplay, auto battle, autogrind, autoskip, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -53,7 +53,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-24.3"
+local BUILD_VERSION = "2026-12-24.4"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -986,6 +986,15 @@ function Engine.alive()
 	end
 	return Engine.live
 end
+-- The engine is a separate program on the developer's PC. Everyone else plays with the built-in picker,
+-- so "not running" is said once instead of warning every minute.
+function Engine.miss(what, why, key)
+	if why == "engine not running" then
+		if not Engine.told then Engine.told = true Log.info("no battle engine on this PC: using the built-in picker") end
+	elseif not key or due(key, 60) then
+		Log.warn(what .. ": " .. tostring(why))
+	end
+end
 function Engine.ask(req, budget)
 	if not Engine.alive() then return nil, "engine not running" end
 	local waited = os.clock()
@@ -1202,7 +1211,7 @@ local function chooseFor(session, battle, options)
 			end
 			return pick
 		end
-		if due("engine-miss", 60) then Log.warn("engine skipped: " .. tostring(why)) end
+		Engine.miss("engine skipped", why, "engine-miss")
 		local key = B.fallback(req)
 		if key then
 			S.battleStatus = "Built-in picker: " .. tostring(byKey[key].Skill or "swap")
@@ -1227,7 +1236,7 @@ local function bestReplacement(session, battle, ids)
 			Log.info(string.format("send in %s win=%.2f alive=%.1f", tostring(battle.Eleons[id] and battle.Eleons[id].Species), current.win, answer.left or 0))
 			return id
 		end
-		if due("replace-miss", 60) then Log.warn("replacement search skipped: " .. tostring(why)) end
+		Engine.miss("replacement search skipped", why, "replace-miss")
 	elseif due("replace-miss", 60) then Log.warn("replacement: " .. tostring(built and byKey or req)) end
 	local foes = B.foesOnField(battle, session.Seat)
 	local best, bestScore = ids[1], -math.huge
@@ -3055,7 +3064,7 @@ local function leadTick(patch)
 	spawnGame(function()
 		local ok, err = pcall(function()
 			local order, why = rank(alive, encounterPool(patch), 1)
-			if not order then Log.warn("lead: " .. tostring(why)) return end
+			if not order then Engine.miss("lead", why) return end
 			if order[1] and order[1] ~= 1 and worldReady() then
 				local done, reason = request("PC_SWAP_PARTY_SLOTS", 1, order[1])
 				Log.info(string.format("lead slot %d -> 1 ok=%s %s", order[1], tostring(done), tostring(reason)))
@@ -4608,7 +4617,7 @@ function Story.tallied(battle, view, seat)
 			return
 		end
 	end
-	if battle.rare then Log.warn("MISSED " .. battle.rare .. string.format(" plates left=%d", Story.plates())) end
+	if battle.rare then Log.info("MISSED " .. battle.rare .. string.format(" plates left=%d", Story.plates())) end
 end
 function Story.runOver(run)
 	local tally = Story.tally

@@ -1,17 +1,18 @@
--- R3ST errors v2026-12-24.2 (2026-12-24)
+-- R3ST errors v2026-12-24.3 (2026-12-24)
+-- 2026-12-24.3 Repeats are counted, longer lines, a report has a code and survives being offline.
 -- 2026-12-24.1 Activity log: what our scripts write to their logs is cleaned and sent too, after its own yes.
 -- 2026-12-23.1 First build: Hub-wide error capture, cleaning, local log and consented upload.
 -- Listens only: no hooks, no game remotes, no prints. Nothing leaves this PC until the
 -- person allows it once (r3st_errors.json); "Send report" sends that one report.
 -- REINJECT: a newer build replaces the resident one; the Hub that owns it destroys it.
-local BUILD_VERSION = "2026-12-24.2"
+local BUILD_VERSION = "2026-12-24.3"
 local KEY = "__R3ST_ERRORS"
 -- Write-only public intake. Nothing can be read back from it.
 local ENDPOINT = "https://discord-bot.tail380340.ts.net/hub-errors"
 local SETTINGS_FILE, QUEUE_FILE, LOG_FILE = "r3st_errors.json", "r3st_errors_queue.json", "logs/r3st_errors.log"
 local MAX_ERRORS, MAX_WARNS, MAX_QUEUE, MAX_BATCH = 60, 25, 100, 8
 local TICK, REPEAT_EVERY, MAX_BACKOFF = 5, 60, 600
-local LOG_EVERY, MAX_LINES, MAX_LOG_BATCH, LINES_A_SECOND = 10, 600, 150, 30
+local LOG_EVERY, MAX_LINES, MAX_LOG_BATCH, LINES_A_SECOND, MAX_ROW = 10, 600, 150, 30, 400
 local G = getgenv()
 local prior = G[KEY]
 if type(prior) == "table" and prior.version == BUILD_VERSION and prior.alive() then return prior end
@@ -23,7 +24,7 @@ local E = { version = BUILD_VERSION }
 local alive, share, logs, owner, busy, dirty = true, nil, nil, nil, false, false
 local queue, seen, trail, conns, private = {}, {}, {}, {}, {}
 local errors, warns, dropped, trailAt = 0, 0, 0, 0
-local windowAt, windowCount, lastRow = 0, 0, nil
+local windowAt, windowCount, lastRow, again = 0, 0, nil, 0
 local nextSend, backoff, lastRepeat, lastSent, lastFailure = 0, 0, os.clock(), nil, nil
 -- The activity log outlives a Hub reload, so one evening is one session. n counts every line: a gap is a dropped line.
 local feed = type(G.__R3ST_FEED) == "table" and G.__R3ST_FEED or { session = HttpService:GenerateGUID(false), n = 0, rows = {} }
@@ -158,8 +159,16 @@ local function feedLine(row)
 	lineCount += 1
 	feed.n += 1
 	if lineCount > LINES_A_SECOND then return end
-	feed.rows[#feed.rows + 1] = { n = feed.n, text = clean(row, 200) }
+	feed.rows[#feed.rows + 1] = { n = feed.n, text = clean(row, MAX_ROW) }
 	if #feed.rows > MAX_LINES then table.remove(feed.rows, 1) end
+end
+
+-- A line repeated every frame must not push out the history, but how often it came does matter.
+local function noteRepeats()
+	if again > 0 and share ~= false then
+		pcall(feedLine, os.date("%H:%M:%S ") .. ("(previous line %d more time%s)"):format(again, again == 1 and "" or "s"))
+	end
+	again = 0
 end
 
 -- Called by lib/log.lua for every module that uses the shared logger.
@@ -167,8 +176,11 @@ function E.log(tag, level, message, err, stack)
 	if not alive then return end
 	local text = tostring(message)
 	if err ~= nil then text ..= " | " .. tostring(err) end
-	local row = tostring(tag) .. " " .. tostring(level) .. " " .. text:sub(1, 400)
-	if row ~= lastRow then -- a line repeated every frame must not push out the history
+	local row = tostring(tag) .. " " .. tostring(level) .. " " .. text:sub(1, 600)
+	if row == lastRow then
+		again += 1
+	else
+		noteRepeats()
 		lastRow = row
 		trailAt += 1
 		trail[(trailAt - 1) % 15 + 1] = os.date("%H:%M:%S ") .. row
@@ -201,6 +213,7 @@ local function post(events, activity)
 end
 local function collectRepeats()
 	lastRepeat = os.clock()
+	noteRepeats()
 	for _, known in pairs(seen) do
 		if known.again > 0 then
 			local copy = table.clone(known.event)
@@ -262,6 +275,7 @@ function E.setShare(value)
 	return pcall(writefile, SETTINGS_FILE, HttpService:JSONEncode({ share = share, logs = logs, owner = owner }))
 end
 -- The person pressed Send: that click is the consent for this one report.
+-- Returns sent or saved, what to tell them, and the code that finds the report (hub_errors.py show <code>).
 function E.report(note)
 	if not alive then return false, "reporter is not running" end
 	local lines = {}
@@ -272,8 +286,19 @@ function E.report(note)
 	local event = newEvent("report", "report", "person", note:match("%S") and note or "(no description)", table.concat(lines, "\n"))
 	event.trail = recentTrail()
 	writeLocal(event)
-	local ok, why = post({ event })
-	if ok then return true, "report sent" end
+	-- Split, because the cleaner takes seven digits in a row for a player ID.
+	local code = event.id:sub(1, 4) .. "-" .. event.id:sub(5, 8)
+	-- The run up to this moment goes first, so the report opens next to what led to it.
+	E.log("report", "INFO", "person reported a problem " .. code)
+	for _ = 1, 40 do if busy then task.wait(0.1) end end
+	for _ = 1, 5 do if not sendLog() then break end end
+	local ok, why, refused = post({ event })
+	if ok then return true, "Sent. Thank you. Code: " .. code, code end
+	if share == true and not refused then
+		push(event)
+		persist(true)
+		return true, "No connection right now. It is saved and sends itself later. Code: " .. code, code
+	end
 	return false, tostring(why) .. "; saved in " .. LOG_FILE
 end
 function E.status()

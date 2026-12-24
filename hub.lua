@@ -1,4 +1,4 @@
--- R3ST Hub v2026-12-24.4 (2026-12-24)
+-- R3ST Hub v2026-12-24.5 (2026-12-24)
 -- 2026-12-24.4: New look: graphite and moonlight, a game cover grid, one quiet sidebar, roomier game pages.
 -- 2026-12-24.3: The Hub starts after you press Allow on a full-screen question.
 -- 2026-12-24.2: Logs of what the Hub does can be sent to the developer; asks once.
@@ -25,7 +25,7 @@
 -- Client UI shell. Re-inject safe; RightShift show/hide; K unload.
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
-local BUILD_VERSION = "2026-12-24.4"
+local BUILD_VERSION = "2026-12-24.5"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -129,10 +129,12 @@ local function hubLog(level, message)
 	local line = ("[%s] %s %s"):format(os.date("%H:%M:%S"), BUILD_VERSION, tostring(message))
 	-- The shared logger already forwards to the error log; without it, do that here.
 	if not Log and shared.errors then
-		pcall(shared.errors.log, "rbx_hub", level == "warn" and "WARN" or "INFO", message)
+		pcall(shared.errors.log, "rbx_hub", ({ warn = "WARN", error = "ERR" })[level] or "INFO", message)
 	end
 	if Log then
-		if level == "warn" and Log.warn then
+		if level == "error" and Log.err then
+			Log.err(message)
+		elseif level ~= "info" and Log.warn then
 			Log.warn(message)
 		elseif Log.info then
 			Log.info(message)
@@ -1133,7 +1135,7 @@ local function runModule(entry, host, fresh)
 	if not ok then
 		if touched and not recovered and entry.id then mountedModules[entry.id] = nil end
 		if shared.buildLabel then shared.buildLabel() end
-		hubLog("warn", entry.file .. ": " .. tostring(err)); return false, err
+		hubLog("error", entry.file .. " did not start: " .. tostring(err)); return false, err
 	end
 	if host and entry.gkey then
 		lastMounted = { gkey = entry.gkey, name = entry.name, id = entry.id }
@@ -1922,7 +1924,8 @@ local function makeHostPage(name, entry, subtitle)
 			status.Visible = true
 			-- Preserve a working panel after a compile/preflight failure.
 			if #ensureHost():GetChildren() == 0 then
-				emptyState(ensureHost(), "Could not load " .. entry.file, tostring(err))
+				emptyState(ensureHost(), "Could not load " .. entry.name, tostring(err), "info", {
+					label = "Report this", run = function() shared.openReport(entry.name .. " did not load. ") end })
 			end
 		end
 		fitHost()
@@ -2122,7 +2125,7 @@ if UIKit then
 		},
 		{
 			section = "Privacy", label = "Send logs", key = "shareErrors",
-			desc = "Errors and a log of what the Hub does go to the developer while you play. Names, IDs and folders are removed. Needed to use the Hub: turning it off closes it.",
+			desc = "Errors and a log of what the Hub does, with which settings are on, go to the developer while you play. Names, IDs and folders are removed. Needed to use the Hub: turning it off closes it.",
 			get = function() return shared.errors ~= nil and shared.errors.shared() == true and shared.errors.asked() end,
 			apply = function(value)
 				if not shared.errors then return false, "r3st_errors.lua is missing" end
@@ -2216,6 +2219,7 @@ do
 	}
 	-- Newest first; keep it to what a player would notice.
 	local news = {
+		"Report a problem from here: you get a code, and it is sent later if you are offline.",
 		"A new look: calm graphite, bright moonlight, and game covers instead of a long list.",
 		"Reload now loads the newest version of the whole Hub.",
 		"Find any setting in a game: press Ctrl+F on its page.",
@@ -2223,8 +2227,47 @@ do
 		"Choose your own show/hide key. Closing the Hub by key now takes two presses.",
 		"Long descriptions can be read in full, and every game says plainly what it does.",
 	}
-	label(aboutBody, "What's new", UDim2.new(1, -8, 0, 24), UDim2.new(), 16, C.text, true).Name = "R3ST_News"
-	local y = 30
+	local y = 32
+	label(aboutBody, "Something wrong?", UDim2.new(1, -8, 0, 24), UDim2.new(), 16, C.text, true)
+	local note = mk("TextBox", {
+		Name = "R3ST_ReportNote", Size = UDim2.new(1, -8, 0, 32), Position = UDim2.fromOffset(0, y + 8),
+		BackgroundColor3 = C.panel, BorderSizePixel = 0, Text = "", TextColor3 = C.text,
+		PlaceholderText = "What were you doing, and what went wrong?", PlaceholderColor3 = C.dim, Font = FONT.semi, TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, ClipsDescendants = true,
+	}, aboutBody)
+	round(note, 8)
+	stroke(note)
+	mk("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, note)
+	local send = primaryButton(aboutBody, "Report a problem", UDim2.fromOffset(200, 32), UDim2.fromOffset(0, y + 48))
+	local result = label(
+		aboutBody,
+		"Your text and this session's log go to the developer. Names, IDs and folders are removed. You get a code to mention.",
+		UDim2.new(1, -8, 0, 30), UDim2.fromOffset(0, y + 86), 12,
+		C.dim
+	)
+	result.TextWrapped = true
+	local sending = false
+	connect(send.Activated, function()
+		if sending then return end
+		sending = true
+		result.Text = "Sending..."
+		task.spawn(function()
+			local ok, sent, message = pcall(G[GKEY].report, note.Text)
+			sending = false
+			if not alive then return end
+			result.Text = (ok and sent) and tostring(message) or ("Not sent: " .. tostring(ok and message or sent))
+			result.TextColor3 = (ok and sent) and C.text or C.bad
+			if ok and sent then note.Text = "" end
+		end)
+	end)
+	function shared.openReport(text)
+		note.Text = text or ""
+		aboutBody.CanvasPosition = Vector2.new()
+		setPage("About")
+	end
+	y += 132
+	label(aboutBody, "What's new", UDim2.new(1, -8, 0, 24), UDim2.fromOffset(0, y), 16, C.text, true).Name = "R3ST_News"
+	y += 30
 	for _, line in ipairs(news) do
 		local dot = mk("Frame", { Size = UDim2.fromOffset(5, 5), Position = UDim2.fromOffset(2, y + 9),
 			BackgroundColor3 = C.accentText, BorderSizePixel = 0 }, aboutBody)
@@ -2280,47 +2323,16 @@ do
 		if alive then refreshStatus() end
 	end)
 	y = y + 196
-	local note = mk("TextBox", {
-		Name = "R3ST_ReportNote", Size = UDim2.new(1, -8, 0, 32), Position = UDim2.fromOffset(0, y + 8),
-		BackgroundColor3 = C.panel, BorderSizePixel = 0, Text = "", TextColor3 = C.text,
-		PlaceholderText = "What went wrong? (optional)", PlaceholderColor3 = C.dim, Font = FONT.semi, TextSize = 14,
-		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, ClipsDescendants = true,
-	}, aboutBody)
-	round(note, 8)
-	stroke(note)
-	mk("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, note)
-	local send = primaryButton(aboutBody, "Report a problem", UDim2.fromOffset(200, 32), UDim2.fromOffset(0, y + 48))
-	local result = label(
-		aboutBody,
-		"Sends your text, this session's errors, recent Hub log lines, build and game. Names, IDs and folders are removed.",
-		UDim2.new(1, -8, 0, 30), UDim2.fromOffset(0, y + 86), 12,
-		C.dim
-	)
-	result.TextWrapped = true
-	local sending = false
-	connect(send.Activated, function()
-		if sending then return end
-		sending = true
-		result.Text = "Sending..."
-		task.spawn(function()
-			local ok, sent, message = pcall(G[GKEY].report, note.Text)
-			sending = false
-			if not alive then return end
-			result.Text = (ok and sent) and "Sent. Thank you." or ("Not sent: " .. tostring(ok and message or sent))
-			if ok and sent then note.Text = "" end
-		end)
-	end)
-	y += 40
-	local capture = button(aboutBody, "Capture frames (30s)", UDim2.fromOffset(200, 30), UDim2.fromOffset(0, y + 100))
-	local stop = button(aboutBody, "Stop capture", UDim2.fromOffset(140, 30), UDim2.fromOffset(210, y + 100))
+	local capture = button(aboutBody, "Capture frames (30s)", UDim2.fromOffset(200, 30), UDim2.fromOffset(0, y + 8))
+	local stop = button(aboutBody, "Stop capture", UDim2.fromOffset(140, 30), UDim2.fromOffset(210, y + 8))
+	local captured = label(aboutBody, "Opt-in frame timing only. No game actions; compare the same scene and settings.",
+		UDim2.new(1, -8, 0, 30), UDim2.fromOffset(0, y + 46), 12, C.dim)
 	connect(capture.Activated, function()
 		local ok, message = profiler.start("manual", 30, { page = state.page, shown = screen.Enabled })
-		result.Text = (ok and "" or "Blocked: ") .. message .. "; logs/r3st_perf_manual.json"
+		captured.Text = (ok and "" or "Blocked: ") .. message .. "; logs/r3st_perf_manual.json"
 	end)
-	connect(stop.Activated, function() profiler.stop(); result.Text = profiler.status() end)
-	label(aboutBody, "Opt-in frame timing only. No game actions; compare the same scene and settings.",
-		UDim2.new(1, -8, 0, 30), UDim2.fromOffset(0, y + 138), 12, C.dim)
-	aboutBody.CanvasSize = UDim2.fromOffset(0, y + 184)
+	connect(stop.Activated, function() profiler.stop(); captured.Text = profiler.status() end)
+	aboutBody.CanvasSize = UDim2.fromOffset(0, y + 92)
 end
 do
 	-- Each group opens with a quiet heading instead of a bare rule, so the
@@ -2437,6 +2449,44 @@ do
 	end)
 	hubLog("info", "anti-idle armed (always-on, no toggle)")
 end
+-- Which switches and numbers a game runs with, in the activity log: at the start and after each change.
+-- Names come from our own source and values are only on, off or a number, so no typed text gets in.
+shared.openedAt, shared.loggedSettings = os.clock(), {}
+function shared.logSettings()
+	for id, record in pairs(hostPages) do
+		local owner
+		for _, child in ipairs(record.host and record.host:GetChildren() or {}) do
+			owner = owner or (UIKit and UIKit.shells and UIKit.shells[child])
+		end
+		if owner and owner.W and owner.W.setup then
+			local before = shared.loggedSettings[id]
+			if not before or before.owner ~= owner then before = { owner = owner, values = {}, first = true } end
+			local now, out = owner.W.setup(), {}
+			for name, value in pairs(now) do
+				if value ~= before.values[name] and not (before.first and value == false) then
+					out[#out + 1] = name .. "=" .. (value == true and "on" or value == false and "off"
+						or tostring(math.floor(value * 100 + 0.5) / 100))
+				end
+			end
+			table.sort(out)
+			local line = ""
+			for i, item in ipairs(out) do
+				line ..= (line == "" and "" or ", ") .. item
+				if #line > 280 or i == #out then
+					hubLog("info", ("settings %s%s: %s"):format(id, before.first and " at start" or "", line))
+					line = ""
+				end
+			end
+			shared.loggedSettings[id] = { owner = owner, values = now }
+		end
+	end
+end
+task.spawn(function()
+	while alive do
+		task.wait(10)
+		if alive then pcall(shared.logSettings) end
+	end
+end)
 shared.flush = function()
 	if shared.settings then
 		local ok, reason = shared.settings.flush()
@@ -2647,6 +2697,13 @@ local api = {
 	targets = reloadTargets, inspect = hubInspect, contract = SHELL_CONTRACT, logFile = RELOAD_LOG,
 	report = function(note)
 		if not shared.errors then return false, "r3st_errors.lua is missing" end
+		pcall(shared.logSettings)
+		pcall(function()
+			local frame, took = game:GetService("RunService").RenderStepped, 0
+			for _ = 1, 10 do took += frame:Wait() end
+			hubLog("info", ("report from page=%s window=%dx%d fps=%d open=%d min"):format(state.page, root.AbsoluteSize.X,
+				root.AbsoluteSize.Y, took > 0 and 10 / took or 0, (os.clock() - shared.openedAt) / 60))
+		end)
 		return shared.errors.report(note)
 	end,
 	errors = function() return shared.errors and shared.errors.status() end, profile = profiler,
