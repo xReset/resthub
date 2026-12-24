@@ -1,8 +1,8 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-24.0345",
-    "revision":  "5c8f4db3e916b03a97f1fb517de654b318cda92d",
+    "release":  "2026-12-24.0346",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
                                   "sha256":  "c3252c4e6ffdbec6717c563192b9d6001634e68b9609c3f19edd43c6bdcd53b5",
@@ -221,7 +221,7 @@
                                                    "localName":  "link_start_hub.lua"
                                                },
                   "games/eleons_hub.lua":  {
-                                               "sha256":  "40ba9fe17a8437cf6c4c22bfea7d3491138f9afa323ed6edc7d158954c657da7",
+                                               "sha256":  "a16acec2f8bf71dd93f6e97eec012d58fdfdeed79eaea339dca03de073a7f9e8",
                                                "localName":  "eleons_hub.lua"
                                            },
                   "games/clover_hub.lua":  {

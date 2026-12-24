@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-24.4 -- Quest autoplay, auto battle, autogrind, autoskip, ESP
+-- Eleons Hub v2026-12-24.5 -- Quest autoplay, auto battle, autogrind, autoskip, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -53,7 +53,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-24.4"
+local BUILD_VERSION = "2026-12-24.5"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -113,7 +113,7 @@ local Log = makeLogger()
 -- ---------------------------------------------------------------- config
 local CFG = {
 	-- client-only toggles: persist
-	espRare = true, espAll = false, espUncaught = false, espGrass = false, espChests = false, espHealers = false,
+	espRare = true, espAll = false, espUncaught = false, espPlaces = false,
 	rareAlert = true, rareGuard = true,
 	skipDialogue = true, skipCutscenes = true, skipResults = true, fastBattles = true, instantTurns = true, fleeLosing = true, usePotions = true, buySupplies = true, changeServers = true,
 	avoidMobs = true, sprint = true,
@@ -132,13 +132,17 @@ local LIMITS = {
 	battleSpeed = { 1, 20 }, thinkDelay = { 0.1, 3 }, engineMs = { 50, 1500 },
 	healAt = { 5, 95 }, catchAt = { 5, 100 }, extractAt = { 0, 90 },
 }
+-- What the pages still show, plus what the module remembers by itself. Everything else in CFG is fixed: a value saved by
+-- an older build must not go on working after its switch is gone.
+local KEPT = { autoOn = true, autoUser = true, draft = true, huntFor = true, huntHad = true, huntBefore = true, watch = true, catchUncaught = true,
+	catchRare = true, espRare = true, espAll = true, espPlaces = true, battleSpeed = true, antiAfk = true }
 pcall(function()
 	if not isfile(CONFIG_PATH) then return end
 	local saved = HttpService:JSONDecode(readfile(CONFIG_PATH))
 	if type(saved) ~= "table" then return end
 	for key, default in CFG do
 		local value = saved[key]
-		if type(value) == type(default) then
+		if KEPT[key] and type(value) == type(default) then
 			local lim = LIMITS[key]
 			CFG[key] = lim and math.clamp(value, lim[1], lim[2]) or value
 		end
@@ -202,7 +206,6 @@ local PATHS = {
 	Grass = "Shared.Modules.Eleons.GrassSpawnData",
 	PlayerMap = "Shared.Modules.PlayerMap",
 	MapAccess = "Shared.Modules.MapAccess",
-	TravelMaps = "Client.Systems.FastTravel.FastTravelMaps",
 	PlayerStats = "Shared.Modules.PlayerStats",
 	Pedia = "Shared.Modules.Eleons.Pedia",
 	PediaLive = "Client.Systems.Pedia.PediaLiveData",
@@ -1112,7 +1115,11 @@ local function chooseFor(session, battle, options)
 	for _, id in ipairs(B.foesOnField(battle, seat)) do
 		if B.isWild(battle, id) then
 			local why = B.wanted(battle.Eleons[id], rules(), caughtBefore)
-			if why then target, reason = id, why break end
+			if why and Story.hunting() and not S.autoHunt and string.sub(why, 1, 4) == "New " then
+				-- Live 2026-12-24 every plate went at common new species before a rare was met. In a run they are left alone,
+				-- outside of one they get the plain plates only.
+				if not Story.running() then target, reason, questOnly = id, why, true break end
+			elseif why then target, reason = id, why break end
 			-- Plates in a run are for rares: live 22:44:43 they went at a slime for a side quest.
 			local spare = S.autoCatch and not (Story.hunting() and Story.running())
 			if spare and Story.catching(battle.Eleons[id].Species) then target, reason, questOnly = id, "quest catch", true end
@@ -1154,7 +1161,8 @@ local function chooseFor(session, battle, options)
 	if target and S.autoCatch and req then
 		local how, hunt = rules(), Story.hunting()
 		if hunt and questOnly then
-			how.keep = Story.GOOD
+			local fresh = string.sub(reason, 1, 4) == "New "
+			how.keep = fresh and Story.stage().kind ~= "Catch" and Story.BEST or Story.GOOD
 			-- A sleeping one is 2.5 times easier, and it keeps the team from knocking a weak one out.
 			if Story.need and Story.need.album then how.sleep, how.swapped = true, current.lulled end
 		elseif hunt then
@@ -1165,6 +1173,7 @@ local function chooseFor(session, battle, options)
 		if pick and pick.Kind == "Swap" then current.lulled = true end
 		-- A nice-to-have is not worth 15 plates: live 20:13 five went at a Golem Lizard with 2.7 % each.
 		if pick and pick.Kind == "Capture" and reason == "a good fit for the team" and (tonumber(chance) or 100) < 8 then pick = nil end
+		if pick and pick.Kind == "Capture" and hunt and questOnly and string.sub(reason, 1, 4) == "New " and (tonumber(chance) or 100) < 8 then pick = nil end
 		if pick then
 			if pick.Kind == "Capture" then Log.info(string.format("throw %s at %s (%s) chance=%s", tostring(pick.Item), tostring(battle.Eleons[target].Species), reason, tostring(chance))) end
 			S.battleStatus = chance and string.format("Catching %s (%d%%)", reason, chance) or "Weakening " .. reason
@@ -2389,6 +2398,7 @@ local function walkTo(goal, arrive, seek)
 	if Walk.jams >= 12 or Walk.misses >= 3 or now - Walk.since > 300 then
 		Log.warn(string.format("gave up walking: jams=%d misses=%d seconds=%d left=%d up=%d", Walk.jams, Walk.misses, now - Walk.since, flat, floor + 3 - here.Y))
 		if Walk.shut then
+			Nav.shutAt = now
 			local trap = Nav.trap
 			if not trap or ((trap.at - here) * FLAT).Magnitude > 120 then trap = { at = here, n = 0, stage = 0 }; Nav.trap = trap end
 			trap.n = trap.n + 1
@@ -2665,6 +2675,16 @@ local function healGoal(root)
 	return best, prompt, source, bestDistance, cooling
 end
 
+-- On the hunt a town is two short trips away: 4 seconds from travel to healed (live 23:56:27), against 20 to 60 on foot.
+function Story.townHeal()
+	local here = Story.route(Story.map())
+	if not Story.hunting() or Story.main or Story.running() or Story.inPuzzle() or here and here.IsTown or not due("town-heal", 30) then return false end
+	for _, name in lib("Data").getRouteNames() do
+		local row = Story.route(name)
+		if row and row.IsTown and Story.travel(name, "heal in town") then return true end
+	end
+	return false
+end
 -- Every route's healer has its own cooldown, kept in the player's data (1608, PlayerStats
 -- getRouteHealerReadyAtKey) in server time. Seconds left; 0 means ready.
 function Story.healerWait(route)
@@ -2812,6 +2832,7 @@ local function healTick(root)
 	end
 	if not S.healing then return CFG.usePotions and due("item-check", 5) and Story.useItems() end
 	local goal, prompt, source, distance, cooling = healGoal(root)
+	if (not goal or distance > 120) and Story.townHeal() then return true end
 	-- A healer close by is free. Otherwise the bag comes first and a healer does the rest.
 	if (not goal or distance > 150) and Story.useItems() then return true end
 	-- A route healer rests for minutes after one use: keep it for a team that needs it.
@@ -2931,17 +2952,50 @@ function Story.cutVine(root)
 		end
 	end
 end
--- Chests that pay credits, by map (Chests sheet 2026-12-24: basic 50 every 10 played minutes, mega 150 every 20).
+-- Chests that pay credits, by map: basic every 10 played minutes, mega every 20. The sheet lists 50 and 150, but most hold an item
+-- instead. Average of the logs of 2026-12-23 and 24: 12 credits over 42 basic ones, 75 over 8 mega ones.
 Story.CHESTMAPS = { G1_R1 = "G1_1_Forest_1", G1_R2 = "G1_2_Forest", G1_R3 = "G1_3_Cave_Boss" }
 function Story.chestPay(id)
 	local row = (lib("Sheets").Chests or {})[id]
-	return row and (row.RewardPool == "CA_MegaChest" and 150 or row.RewardPool == "CA_BasicChest" and 50) or 0
+	return row and (row.RewardPool == "CA_MegaChest" and 75 or row.RewardPool == "CA_BasicChest" and 12) or 0
 end
+-- Seconds in which nothing can start a fight: 7 after each battle, for grass too (3736 OVERWORLD_SECONDS, ShakingGrass.update).
+function Story.graceLeft()
+	local gui = LP:FindFirstChildOfClass("PlayerGui")
+	local till = gui and gui:GetAttribute("OverworldGraceUntil")
+	return type(till) == "number" and math.max(0, till - workspace:GetServerTimeNow()) or 0
+end
+-- Climbing takes far longer than the straight line says.
+function Story.effort(a, b) return ((a - b) * FLAT).Magnitude + math.abs(a.Y - b.Y) * 2.5 end
+-- Which chest to open first so that the whole round is shortest. Ones nobody gets out of again on foot come last.
+function Story.round(from, list)
+	local open = {}
+	for _, row in ipairs(list) do if not Story.pockets[row.id] then open[#open + 1] = row end end
+	if #open == 0 then open = table.clone(list) end
+	table.sort(open, function(a, b) return Story.effort(from, a.pos) < Story.effort(from, b.pos) end)
+	while #open > 7 do table.remove(open) end
+	local best, first, used = math.huge, open[1], {}
+	local function go(at, done, sum, start)
+		if sum >= best then return end
+		if done == #open then best, first = sum, start return end
+		for i, row in ipairs(open) do
+			if not used[i] then
+				used[i] = true
+				go(row.pos, done + 1, sum + Story.effort(at, row.pos), start or row)
+				used[i] = nil
+			end
+		end
+	end
+	go(from, 0, 0, nil)
+	return first
+end
+Story.pockets, Story.landed = {}, {}
 -- With `tour` every paying chest of this map counts, however far away; else only those near the way.
 local function chestTick(root, tour)
 	local best, bestDistance, bestId
 	-- The tour keeps its own choice: the look at nearby chests runs first on every tick and clears the other one.
 	local slot = tour and "tourChest" or "chest"
+	local ready, hunting, grace = {}, Story.hunting(), Story.graceLeft()
 	for _, chest in ipairs(CollectionService:GetTagged("Chest")) do
 		local id = chest:GetAttribute("ChestId")
 		local pos = type(id) == "string" and chest:IsDescendantOf(workspace) and positionOf(chest)
@@ -2949,15 +3003,33 @@ local function chestTick(root, tour)
 		-- Stay with the chest already chosen. At the edge of the range it was dropped and picked again three
 		-- times a second (live 2026-12-23 06:25:28), and the walk to a trainer started over each time.
 		local range = tour and 6000 or id and id == Story[slot] and 400 or 200
+		-- On the rare hunt a berry is worth no walk. In a run only the seconds no fight can start in are free.
+		if hunting and not tour then range = id and Story.chestPay(id) > 0 and (Story.running() and math.min(40, grace * 10) or 70) or 0 end
 		if tour and d and (Story.chestPay(id) == 0 or Story.CHESTMAPS[string.sub(id, 1, 5)] ~= Story.map()) then d = nil end
+		if tour and d and os.clock() > math.max(chestTried[id] or 0, Story.bad["chest:" .. id] or 0) and chestReady(id) then ready[#ready + 1] = { id = id, pos = pos } end
 		if d and id == Story[slot] then d = d < range and 0 or d end
 		if d and d < math.min(bestDistance or range, range) and os.clock() > math.max(chestTried[id] or 0, Story.bad["chest:" .. id] or 0) and chestReady(id) then best, bestDistance, bestId = pos, d, id end
+	end
+	if tour and #ready > 0 and bestId ~= Story[slot] then
+		local first = Story.round(root.Position, ready)
+		best, bestId = first.pos, first.id
+		-- Fast travel to the start of this same map takes a second or two.
+		local start = Story.landed[Story.map()]
+		if start and Story.effort(start, best) + 120 < Story.effort(root.Position, best) and due("shortcut", 20) and Story.travel(Story.map(), "shortcut to a chest") then
+			Story[slot] = bestId
+			return true
+		end
 	end
 	Story[slot] = bestId
 	if not best then return false end
 	setStatus(tour and "Collecting chests for plates" or "Walking to a chest")
 	local there = walkTo(best, 7)
 	if there == nil then Story.cutVine(root) end
+	if there == false and tour and Nav.shutAt and os.clock() - Nav.shutAt < 1 and not vineNear(root.Position, 40) and due("pocket", 120) and Story.travel(Story.map(), "out of a pocket") then
+		-- Live 03:17:17 and 03:26:29: from the chest just opened nothing could be reached on foot, and two good ones were given up.
+		if Story.lastChest then Story.pockets[Story.lastChest] = true end
+		return true
+	end
 	if there == false then
 		-- Each failed try waits twice as long; behind vines there is no point before Cut.
 		local vines = vineNear(root.Position, 40) and not Story.canCut()
@@ -2968,7 +3040,7 @@ local function chestTick(root, tour)
 	elseif there and due("chest", 1.5) then
 		chestTried[bestId] = os.clock() + 120
 		local ok, why = request("CHEST_CLAIM", bestId)
-		if ok then S.claims = S.claims + 1 end
+		if ok then S.claims = S.claims + 1; Story.lastChest = bestId end
 		Log.info(string.format("chest %s ok=%s %s", bestId, tostring(ok), tostring(why)))
 	end
 	return true
@@ -4214,6 +4286,7 @@ end
 -- and Shiny (up to 3 times); measured 2026-12-23 21:23, the bonus multiplies, it does not add. Between two runs the
 -- plates are made: 3741 puts all four rares at catch rate 20, so one good plate is a few percent and it takes a stock.
 Story.GOOD = { A1_T2_Plate = true, A1_T3_Plate = true, A1_Legendary_Plate = true, A1_Mythical_Plate = true, Alphaplate = true, Omegaplate = true }
+Story.BEST = table.clone(Story.GOOD); Story.BEST.A1_T1_Plate = true
 -- At 1 hit point, per credit: A1_T1 (80, 3 scrap) 0.029 %, Hexaplate (50, 2) 0.027 %, A1_T2 (250, 2) 0.014 %, but a T2 throw
 -- catches 1.5 times as often as a T1. So T1 first and T2 once credits allow. A revive costs 113 credits and a loss heals everyone
 -- for nothing, so revives are not made for the hunt. A1_T3 needs 8000 credits of workbench first.
@@ -4468,6 +4541,8 @@ function Story.huntStage()
 	if Story.gotIt or (Story.owned(CFG.huntFor) or 0) > CFG.huntHad then
 		Story.gotIt = nil
 		S.stopHunt("Got " .. Story.nameOf(CFG.huntFor) .. "!")
+		CFG.huntFor = ""
+		saveConfig()
 		return idle
 	end
 	local stage, why = Story.quarry(CFG.huntFor)
@@ -4719,6 +4794,8 @@ end
 function Story.earn(root)
 	if (bag().Credits or 0) >= 1200 then return false end
 	if Story.keeperFight(root) then return true end
+	-- 500 credits for 4 or 5 trainers a day, 1500 for 10 or 15 a week (3122, CA_DailyQuest): each worth forty basic chests and more.
+	if Story.duels() and Story.farm(root, true) then return true end
 	if not (S.autoChests or S.autoHunt) then return false end
 	if chestTick(root, true) then return true end
 	if os.clock() < (Story.tourAt or 0) then return false end
@@ -4731,10 +4808,10 @@ function Story.earn(root)
 			if not best or pay[map] > pay[best] then best = map end
 		end
 	end
-	-- One chest is not worth the trip.
-	if not best or pay[best] < 100 then return false end
+	-- A mega chest or three basic ones are worth the trip.
+	if not best or pay[best] < 36 then return false end
 	Story.tourAt = os.clock() + 20
-	return Story.travel(best, "chests for " .. pay[best] .. " credits")
+	return Story.travel(best, "chests for about " .. pay[best] .. " credits")
 end
 -- Scrap still needed for a full stock, no more than the credits can turn into plates.
 function Story.scrapWanted()
@@ -4747,8 +4824,25 @@ function Story.seekSleeper()
 	local have = bag()
 	return not Story.sleeper() and (have.Hexaplate or 0) + (have.A1_T1_Plate or 0) >= 4
 end
-function Story.farm(root)
-	if Story.scrapWanted() <= 0 then return false end
+-- Is a daily or weekly quest for beaten trainers still open?
+function Story.duels()
+	if not due("duels", 20) then return Story.duelsOpen == true end
+	Story.duelsOpen = false
+	local ok, list = pcall(Story.questViews)
+	for _, entry in ipairs(ok and list or {}) do
+		if (string.find(entry.questId, "^Daily_TrainerBattle") or string.find(entry.questId, "^Weekly_TrainerBattle")) and not entry.completed and not entry.claimable
+			and (tonumber(entry.progressAlpha) or 0) < 1 then Story.duelsOpen = true end
+	end
+	return Story.duelsOpen
+end
+function Story.questViews()
+	local data, State = playerData(), lib("QuestState")
+	local defs = lib("QuestDefs").collect(State.listInstanceIds(data))
+	return lib("QuestLog").listActive(data, LP.DisplayName, defs, {}, workspace:GetServerTimeNow())
+end
+-- `duel`: any trainer counts, whether or not his scrap is needed.
+function Story.farm(root, duel)
+	if not duel and Story.scrapWanted() <= 0 then return false end
 	local farms, here = Story.farms(), Story.map()
 	local mine = farms[here]
 	if mine and os.clock() > (Story.bad["farm:" .. here] or 0) then
@@ -4760,7 +4854,7 @@ function Story.farm(root)
 				if not Story.posts[trainer.npcId] then Story.posts[trainer.npcId] = pos; Log.info(string.format("post %s %d,%d,%d", trainer.npcId, pos.X, pos.Y, pos.Z)) end
 				if mine.ids[trainer.npcId] then
 					list[#list + 1] = { Marker = { kind = "npc", name = trainer.npcId, defeatTarget = true }, Key = "trainer:" .. trainer.npcId, Adornee = trainer.model,
-						Label = "Plate Scrap from trainer Lv " .. tostring(Story.npcLevel(trainer.npcId)), last = true }
+						Label = (duel and "Daily fight with trainer Lv " or "Plate Scrap from trainer Lv ") .. tostring(Story.npcLevel(trainer.npcId)), last = true }
 				end
 			end
 		end
@@ -4792,7 +4886,7 @@ function Story.farm(root)
 	for map, row in farms do
 		if map ~= here and row.scrap > most and os.clock() > math.max(Story.bad["farm:" .. map] or 0, Story.bad["travel:" .. map] or 0) then best, most = map, row.scrap end
 	end
-	if best and most >= 4 and not Story.farmDry then return Story.travel(best, "Plate Scrap") end
+	if best and most >= (duel and 1 or 4) and not Story.farmDry then return Story.travel(best, "Plate Scrap") end
 	return false
 end
 Story.POSTS = {
@@ -4897,6 +4991,8 @@ function Story.travel(name, why)
 	local never = not done and string.find(tostring(reason), "Unable to travel", 1, true) ~= nil
 	if not done then Story.bad["travel:" .. name] = os.clock() + (busy and 5 or never and 1800 or 300) end
 	Story.cache, S.patch, S.roam = nil, nil, nil
+	-- What was not loaded yet must not count as "no ground there" for the next eight seconds.
+	if done then Story.landing, Nav.steps, Nav.stepCount = { map = name, at = os.clock() }, {}, 0 end
 	return done or busy
 end
 -- Leaves for a map on another server. Returns true while the teleport is on its way.
@@ -6067,15 +6163,24 @@ local function worldTick()
 	local hum, root = character()
 	if not hum then return end
 	Nav.lastAt = root.Position
+	-- Where fast travel puts us down, to use it as a short cut later.
+	local landing = Story.landing
+	if landing and os.clock() - landing.at <= 0.5 then return end
+	if landing then
+		if Story.map() == landing.map then Story.landed[landing.map], Story.landing = root.Position, nil
+		elseif os.clock() - landing.at > 10 then Story.landing = nil end
+	end
 	if S.autoStory and Story.escape(root) then return end
 	if S.autoHeal and healTick(root) then return end
 	-- The main story pays far more than anything beside it, so nothing cuts in while it has a goal.
 	-- `nil` means the story has not been looked at yet.
 	-- A hunt for a teammate also goes first: an Apex and four chests came before one look at the grass (live 16:32:41).
 	if not S.autoHunt and (not S.autoStory or Story.main == false and not Story.recruiting() and not Story.running()) then
-		if S.autoApex and apexTick(root) then return end
+		-- An Apex cannot be caught, and its experience is worth nothing once the hunt is on.
+		if S.autoApex and not Story.hunting() and apexTick(root) then return end
 		if S.autoChests and chestTick(root) then return end
 	end
+	if S.autoChests and Story.running() and Story.graceLeft() > 2 and chestTick(root) then return end
 	if S.autoStory and Story.tick(root) then return end
 	if S.autoGrind then grindTick(root)
 	else
@@ -6111,13 +6216,15 @@ local function claimTick()
 	if (S.autoHunt or Trip.full()) and CFG.changeServers then
 		if Trip.arm() and due("trip-note", 60) then Trip.save() end
 	elseif Trip.armed then Trip.disarm() end
+	-- The one picked on the Hunt page is hunted as soon as the story allows it; until then autoplay simply plays on.
+	if Trip.full() and CFG.huntFor ~= "" and not S.autoHunt and S.startHunt and os.clock() > (S.aimAt or 0) then
+		S.aimAt = os.clock() + 60
+		S.startHunt(true)
+	end
 	Story.grow()
 	if S.autoQuests and due("quests", 20) then
-		local data = playerData()
 		local ok, list = pcall(function()
-			local State, Quests = lib("QuestState"), lib("QuestLog")
-			local defs = lib("QuestDefs").collect(State.listInstanceIds(data))
-			return lib("QuestRules").listClaimable(Quests.listActive(data, LP.DisplayName, defs, {}, workspace:GetServerTimeNow()), {})
+			return lib("QuestRules").listClaimable(Story.questViews(), {})
 		end)
 		if not ok and due("quest-error", 300) then Log.err("quests", list) end
 		for _, entry in ipairs(ok and list or {}) do
@@ -6277,19 +6384,19 @@ local function espTick()
 			if rare and CFG.rareAlert and not alerted[model] and not model:GetAttribute("IsApex") then alerted[model] = true; notify(text .. " spawned nearby") end
 		end
 	end
-	if CFG.espGrass then
+	if CFG.espPlaces then
 		for _, model in ipairs(CollectionService:GetTagged("WildEncounter")) do
 			local info = model:IsA("Model") and model:IsDescendantOf(workspace) and patchInfo(model)
 			if info then show(model, string.format("Grass Lv %d-%d", info.MinLevel, info.MaxLevel), COLORS.grass) end
 		end
 	end
-	if CFG.espChests then
+	if CFG.espPlaces then
 		for _, chest in ipairs(CollectionService:GetTagged("Chest")) do
 			local id = chest:GetAttribute("ChestId")
 			if type(id) == "string" and (chest:IsA("Model") or chest:IsA("BasePart")) and chest:IsDescendantOf(workspace) and chestReady(id) then show(chest, "Chest", COLORS.chest) end
 		end
 	end
-	if CFG.espHealers then
+	if CFG.espPlaces then
 		for _, tag in ipairs({ "HealingPad", "RouteHealer" }) do
 			for _, pad in ipairs(CollectionService:GetTagged(tag)) do
 				if (pad:IsA("Model") or pad:IsA("BasePart")) and pad:IsDescendantOf(workspace) then show(pad, "Healer", COLORS.heal) end
@@ -6299,30 +6406,6 @@ local function espTick()
 	end)
 	for _, mark in ipairs(draw) do setMark(table.unpack(mark, 1, 4)) end
 	for target in table.clone(marks) do if not seen[target] then dropMark(target) end end
-end
-
--- ---------------------------------------------------------------- travel
-local function travelMaps()
-	local data, Maps = playerData(), lib("TravelMaps")
-	if not data or not Maps then return {} end
-	local ok, list = pcall(Maps.listForPlayer, data)
-	if not ok then Log.err("routes", list) end
-	local out = {}
-	for _, map in ipairs(ok and list or {}) do if map.hasAccess then out[#out + 1] = map end end
-	return out
-end
-local function travel(map)
-	if not worldReady() then setStatus("Finish the battle or dialogue first") return end
-	local data = playerData()
-	local ok, allowed = pcall(lib("MapAccess").canFastTravel, data, map.name)
-	if not ok or not allowed then setStatus(map.displayName .. " is still locked") return end
-	stopWalk()
-	setStatus("Travelling to " .. map.displayName)
-	spawnGame(function()
-		local done, why = request("TRAVEL_TO_MAP", map.name)
-		setStatus(done and "Arrived: " .. map.displayName or "Travel refused: " .. tostring(why))
-		Log.info(string.format("travel %s ok=%s %s", map.name, tostring(done), tostring(why)))
-	end)
 end
 
 -- ---------------------------------------------------------------- loops
@@ -6414,7 +6497,7 @@ local Shell
 Shell = Kit.moduleShell({
 	id = "eleons", title = "Eleons", version = BUILD_VERSION,
 	cfg = CFG, save = function() return saveConfig(true) end, conns = S.conns,
-	tabs = { "Main", "Hunt", "Catch", "World", "ESP", "Settings" }, keep = { folder },
+	tabs = { "Play", "Hunt", "Settings" }, keep = { folder },
 	onUnload = function()
 		local handle = getgenv()[GKEY]
 		if handle and type(handle.destroy) == "function" then return handle.destroy() end
@@ -6437,35 +6520,38 @@ local function keepAuto()
 	CFG.autoOn, CFG.autoUser = table.concat(on, ","), tostring(LP.UserId)
 	saveConfig()
 end
-local function auto(page, key, label, desc)
-	W.toggle(page, { label = label, desc = desc, fullRow = true, stateText = true,
-		get = function() return S[key] end,
-		set = function(value) S[key] = value; keepAuto(); Log.info(key .. " -> " .. tostring(value)) end })
-end
 local function keep(page, key, label, desc)
 	W.toggle(page, { label = label, desc = desc, key = key, fullRow = true, stateText = true,
 		get = function() return CFG[key] end,
 		set = function(value) CFG[key] = value; saveConfig() end })
 end
-local function percent(v) return string.format("%d%%", v) end
-
-local FULL = { "autoGrow", "autoChests", "autoApex", "autoStory", "autoBattle", "autoCatch", "autoGrind", "autoHeal", "autoLead", "autoLearn", "autoQuests", "autoMail", "autoPedia" }
+local FULL = { "autoGrow", "autoChests", "autoApex", "autoStory", "autoBattle", "autoCatch", "autoGrind", "autoHeal", "autoLead", "autoLearn", "autoQuests", "autoMail", "autoPedia", "autoHatch", "autoAstral" }
+local FIGHT = { "autoBattle", "autoCatch", "autoLearn", "autoAstral" }
 Trip.full = function() for _, key in ipairs(FULL) do if not S[key] then return false end end return true end
 function S.fullAutoplay(value)
+	if not value and S.autoHunt then S.stopHunt() end
 	for _, key in ipairs(FULL) do S[key] = value == true end
+	S.aimAt = 0
 	keepAuto()
 	Log.info("full autoplay -> " .. tostring(value == true))
 end
+-- Only the battles: the player walks.
+function S.fightOnly(value)
+	S.fullAutoplay(false)
+	for _, key in ipairs(FIGHT) do S[key] = value == true end
+	keepAuto()
+	Log.info("fight for me -> " .. tostring(value == true))
+end
 -- The hunt borrows what it needs and gives everything back as it was.
 local BORROW = { "autoStory", "autoBattle", "autoCatch", "autoHeal", "autoLead" }
-function S.startHunt()
+function S.startHunt(quiet)
 	local species = CFG.huntFor
 	if species == "" then S.huntSays = "Pick an Eleon first" return false end
 	if S.autoHunt then return true end
 	local stage, why = asGame(Story.quarry, species)
-	if not stage then S.huntSays = why or "Join the game world first"; notify(S.huntSays) return false end
+	if not stage then S.huntSays = why or "Join the game world first"; if not quiet then notify(S.huntSays) end return false end
 	local had = asGame(Story.owned, species)
-	if not had then S.huntSays = "The game is still loading, try again in a moment"; notify(S.huntSays) return false end
+	if not had then S.huntSays = "The game is still loading, try again in a moment"; if not quiet then notify(S.huntSays) end return false end
 	local before = {}
 	for _, key in ipairs(BORROW) do if S[key] then before[#before + 1] = key end; S[key] = true end
 	CFG.huntBefore, CFG.huntHad = table.concat(before, ","), had
@@ -6486,44 +6572,25 @@ function S.stopHunt(why)
 	Log.info("hunt over: " .. S.huntSays)
 	if why then notify(why) end
 end
-local main = Shell.page("Main")
-W.section(main, "Autoplay")
-W.toggle(main, { label = "Full autoplay", desc = "Follows quests and the story, fights, catches, heals, levels up and claims on its own", fullRow = true, stateText = true,
-	get = function() return Trip.full() end,
+local play = Shell.page("Play")
+W.section(play, "Autoplay")
+W.toggle(play, { label = "Autoplay", desc = "Plays the whole game from where you are, then hunts rare Eleons", fullRow = true, stateText = true,
+	get = function() return Trip.full() or S.autoHunt end,
 	set = function(value) S.fullAutoplay(value) end })
-W.statusRow(main, function() return "Status: " .. S.status end)
-W.statusRow(main, function() return "Battle: " .. S.battleStatus end)
-W.statusRow(main, function() return "Goal: " .. (S.goal or "none") end)
-W.statusRow(main, function() return "Next hard fight: " .. (S.scoutNote or "not checked yet") end)
-W.statusRow(main, function() return "Team: " .. (S.auditNote or "not checked yet") end)
-W.statusRow(main, function() return Engine.alive() and "Battle engine: running" or "Battle engine: off, using the built-in picker" end)
-W.statusRow(main, function() return string.format("Battles %d  •  Wins %d  •  Caught %d  •  Claims %d", S.battles, S.wins, S.caught, S.claims) end)
-W.section(main, "Quests")
-auto(main, "autoStory", "Follow quests", "Walks to each quest goal, takes new quests, answers dialogue, beats trainers and grinds when the next step is too strong")
-keep(main, "changeServers", "Change servers", "Lets Full autoplay follow the story to other servers and turn itself back on there")
-W.section(main, "Battle")
-auto(main, "autoBattle", "Auto battle", "Plays every turn with the best move or swap")
-auto(main, "autoLearn", "Learn better moves", "Replaces a move only when the new one makes the set stronger; off keeps your moves")
-keep(main, "runCommons", "Run from commons", "Leaves any wild battle that is not on your catch list")
-keep(main, "fleeLosing", "Run from lost fights", "Leaves a wild battle the engine gives a 5% chance or less")
-W.section(main, "Rare hunt")
-keep(main, "rareHunt", "Rare hunt", "After the story, plays Route Survival again and again for Legendary, Mythical and shiny Eleons, and makes the plates in between")
-W.statusRow(main, function() return "Hunting for: " .. (S.huntStage or "nothing yet") end)
-W.statusRow(main, function() return "Hunt: " .. (S.huntNote or "starts when the story is done") end)
-W.section(main, "Grind")
-auto(main, "autoGrind", "Auto grind", "Walks through shaking grass to start wild battles")
-auto(main, "autoHeal", "Auto heal", "Uses healers and your potions when an Eleon is low")
-W.slider(main, { label = "Heal below", key = "healAt", min = 5, max = 95, step = 5, desc = "Heals once any party member drops under this", fmt = percent })
-keep(main, "usePotions", "Use potions", "Lets auto heal spend healing, revival, cure and energy items, also in trainer battles")
-keep(main, "bestPatch", "Pick the best grass", "Prefers the highest level grass your team can handle; off uses the nearest")
-W.section(main, "Team")
-auto(main, "autoGrow", "Build up the team", "Keeps a strong team with mixed types, catches what it lacks, and sets the best moves and held items")
-keep(main, "buySupplies", "Buy supplies", "Lets the team builder buy potions and plates with earned credits, never Robux or gems")
-auto(main, "autoLead", "Auto lead", "Puts your best matchup for this grass in the first slot")
-W.button(main, "Build best team", "Ranks your owned Eleons and fills the party with the best six", bestTeam, true)
+W.section(play, "Right now")
+W.statusRow(play, function() return "Doing: " .. S.status end)
+W.statusRow(play, function() return "Goal: " .. (S.goal or "none") end)
+W.statusRow(play, function() return "Battle: " .. S.battleStatus end)
+W.statusRow(play, function() return "Rare hunt: " .. (S.huntNote and (S.huntStage or "") .. "  •  " .. S.huntNote or "starts when the story is done") end)
+W.statusRow(play, function() return string.format("Battles %d  •  Wins %d  •  Caught %d  •  Claims %d", S.battles, S.wins, S.caught, S.claims) end)
 
 local hunt = Shell.page("Hunt")
-W.section(hunt, "Which one?")
+W.section(hunt, "What should Autoplay hunt?")
+W.statusRow(hunt, function()
+	if S.autoHunt then return "Hunting " .. (S.huntStage or CFG.huntFor) end
+	if CFG.huntFor == "" then return (S.huntSays and S.huntSays .. "  •  " or "") .. "Every rare Eleon, one after the other" end
+	return S.huntSays or not Trip.full() and "Switch on Autoplay to hunt " .. tostring(asGame(Story.nameOf, CFG.huntFor)) or "Starting"
+end)
 W.picker(hunt, { placeholder = "Search Eleons...", height = 380, refresh = 3, empty = "Waiting for the game",
 	items = function()
 		local list = asGame(function()
@@ -6541,94 +6608,36 @@ W.picker(hunt, { placeholder = "Search Eleons...", height = 380, refresh = 3, em
 			return out
 		end) or {}
 		table.sort(list, function(a, b) return a.label < b.label end)
+		table.insert(list, 1, { id = "", label = "Every rare Eleon", desc = "Legendary, Mythical, then missing ones and shinies" })
 		return list
 	end,
 	get = function() return CFG.huntFor end,
 	set = function(species)
 		if species == CFG.huntFor then return end
 		if S.autoHunt then S.stopHunt() end
-		CFG.huntFor, S.huntSays = species, nil
+		CFG.huntFor, S.huntSays, S.aimAt = species, nil, 0
 		saveConfig()
 	end })
-W.section(hunt, "Hunt")
-W.toggle(hunt, { label = "Hunt it", desc = "Travels to it, finds it, catches it and stops when you have a new one", fullRow = true, stateText = true,
-	get = function() return S.autoHunt end,
-	set = function(on) if on then return S.startHunt() end S.stopHunt() end })
-W.statusRow(hunt, function()
-	if S.autoHunt then return "Hunting " .. (S.huntStage or CFG.huntFor) end
-	return S.huntSays or CFG.huntFor ~= "" and "Ready: " .. tostring(asGame(Story.nameOf, CFG.huntFor)) or "Pick an Eleon, then switch this on."
-end)
-W.statusRow(hunt, function() return S.autoHunt and "Now: " .. S.status or "Battles, healing, plates and travel run on their own during a hunt." end)
-
-local catch = Shell.page("Catch")
-W.section(catch, "Catching")
-auto(catch, "autoCatch", "Auto catch", "Weakens and catches anything on the list below")
-keep(catch, "rareGuard", "Protect rares", "Pauses auto battle instead of knocking out something on the list")
-W.slider(catch, { label = "Throw at", key = "catchAt", min = 5, max = 100, step = 5, desc = "Throws the weakest plate that reaches this chance", fmt = percent })
-keep(catch, "bestPlate", "Use guaranteed plates early", "Lets auto catch throw a guaranteed plate before the target is weakened")
-W.section(catch, "Catch list")
-keep(catch, "catchShiny", "Shiny", "Any shiny")
-keep(catch, "catchMythical", "Mythical", "Mythical rarity")
-keep(catch, "catchLegendary", "Legendary", "Legendary rarity")
-keep(catch, "catchRare", "Rare", "Rare rarity")
-keep(catch, "catchUncaught", "Not caught yet", "Any species missing from your collection")
-W.section(catch, "Watch list")
-do
-	local row = W.row(catch, 44)
-	W.search(row, { text = CFG.watch, placeholder = "Names, separated by commas",
-		changed = function(text) CFG.watch = string.sub(text, 1, 300); saveConfig() end })
-end
-W.note(catch, "Watched names count as rare for catching, ESP and alerts.")
-
-local world = Shell.page("World")
-W.section(world, "Bosses and climbs")
-auto(world, "autoApex", "Auto apex", "Walks to an awake apex near your level and challenges it")
-auto(world, "autoAstral", "Auto Astral World", "Votes, readies up and moves on during a run you started")
-keep(world, "lootFirst", "Loot rooms first", "Off prefers fights for more XP")
-W.slider(world, { label = "Extract below", key = "extractAt", min = 0, max = 90, step = 5, desc = "Party health that ends a run instead of climbing", fmt = percent })
-W.section(world, "Claims")
-auto(world, "autoQuests", "Claim quests", "Collects finished quests")
-auto(world, "autoPedia", "Claim Pedia rewards", "Collects finished collection milestones")
-auto(world, "autoChests", "Collect chests", "Walks to ready chests within 200 studs")
-auto(world, "autoHatch", "Hatch ready eggs", "Collects finished incubator slots; never pays to skip")
-auto(world, "autoMail", "Collect mail", "Collects waiting item mail")
-W.section(world, "Travel")
-local travelButtons = false
-W.button(world, "Show unlocked routes", "Adds a travel button for each route you can fast travel to", function()
-	if travelButtons then return end
-	local maps = asGame(travelMaps)
-	if #maps == 0 then setStatus("No unlocked routes found yet") return end
-	travelButtons = true
-	for _, map in ipairs(maps) do W.button(world, map.displayName, map.areaName or "Fast travel", function() asGame(travel, map) end) end
-	world.CanvasSize = UDim2.fromOffset(0, Kit.height(world))
-end, true)
-
-local esp = Shell.page("ESP")
-W.section(esp, "Eleons")
-keep(esp, "espRare", "Rare Eleons", "Shiny, Mythical, Legendary, apex and watch list")
-keep(esp, "espUncaught", "Not caught yet", "Species missing from your collection")
-keep(esp, "espAll", "All Eleons", "Every overworld Eleon")
-keep(esp, "rareAlert", "Rare alerts", "Shows a message when a rare one spawns nearby")
-W.section(esp, "Places")
-keep(esp, "espGrass", "Tall grass", "Grass patches with their level range")
-keep(esp, "espChests", "Chests", "Chests you can open now")
-keep(esp, "espHealers", "Healers", "Healing pads and route healers")
 
 local settings = Shell.page("Settings")
-W.section(settings, "Autoskip")
-keep(settings, "skipDialogue", "Skip dialogue", "Finishes every line and picks a reply only when there is just one")
-keep(settings, "skipCutscenes", "Skip cutscenes", "Uses the game's own skip button")
-keep(settings, "skipResults", "Skip results", "Clicks through the XP cards, closes the results and skips the fade out of a battle")
-keep(settings, "fastBattles", "Fast battles", "Speeds up battle animations on your screen")
-keep(settings, "instantTurns", "Instant turns", "During auto battle, jumps past move animations as soon as your next turn is open")
-W.slider(settings, { label = "Battle speed", key = "battleSpeed", min = 1, max = 20, step = 1, desc = "Animation speed while Fast battles is on", fmt = function(v) return string.format("%dx", v) end })
-W.section(settings, "Walking")
-keep(settings, "avoidMobs", "Avoid wild Eleons", "Walks around wild Eleons and grass on the way to a goal; rare ones, quest targets and grinding are not affected")
-keep(settings, "sprint", "Sprint", "Runs instead of walking while autoplay moves")
-W.section(settings, "Battle engine")
-W.slider(settings, { label = "Thinking time", key = "engineMs", min = 50, max = 1500, step = 50, desc = "Search time for each turn; doubled when a fight is close", fmt = function(v) return string.format("%d ms", v) end })
-W.slider(settings, { label = "Move delay", key = "thinkDelay", min = 0.1, max = 3, step = 0.1, desc = "Pause before each move", fmt = function(v) return string.format("%.1fs", v) end })
+W.section(settings, "Playing yourself")
+W.toggle(settings, { label = "Fight for me", desc = "You walk, it battles and catches for you", fullRow = true, stateText = true,
+	get = function() return S.autoBattle and not Trip.full() and not S.autoHunt end,
+	set = function(value) S.fightOnly(value) end })
+W.section(settings, "Also catch")
+keep(settings, "catchRare", "Rare", "Legendary, Mythical and shiny ones are always caught")
+keep(settings, "catchUncaught", "New species", "Species you never caught; good plates stay for rares")
+do
+	local row = W.row(settings, 44)
+	W.search(row, { text = CFG.watch, placeholder = "Other names, separated by commas",
+		changed = function(text) CFG.watch = string.sub(text, 1, 300); saveConfig() end })
+end
+W.section(settings, "Show through walls")
+keep(settings, "espRare", "Rare Eleons", "Shiny, Mythical, Legendary, apex and the names above")
+keep(settings, "espAll", "All Eleons", "Every Eleon walking around")
+keep(settings, "espPlaces", "Places", "Ready chests, healers and tall grass")
 W.section(settings, "Module")
+W.slider(settings, { label = "Battle speed", key = "battleSpeed", min = 1, max = 20, step = 1, desc = "How fast battle animations play", fmt = function(v) return string.format("%dx", v) end })
 keep(settings, "antiAfk", "Anti-AFK", "Stops the idle kick")
 W.button(settings, "Reload module", "Remounts this module from disk", function()
 	local hub = G.__R3ST_HUB
@@ -6637,7 +6646,7 @@ W.button(settings, "Reload module", "Remounts this module from disk", function()
 end, true)
 W.note(settings, "Everything you switched on comes back after a reload or a new session on this account. K unloads the module.")
 
-for _, page in ipairs({ main, hunt, catch, world, esp, settings }) do page.CanvasSize = UDim2.fromOffset(0, Kit.height(page)) end
+for _, page in ipairs({ play, hunt, settings }) do page.CanvasSize = UDim2.fromOffset(0, Kit.height(page)) end
 Shell.ready()
 -- HUB_UI_END
 H.hideBind(function() panel.Visible = not panel.Visible end)
@@ -6647,4 +6656,8 @@ if resumed then
 	for _, key in ipairs(resumed) do if type(S[key]) == "boolean" and string.sub(key, 1, 4) == "auto" then S[key] = true end end
 	Log.info((remembered and "automation as you left it: " or "autoplay resumed after a server change: ") .. table.concat(resumed, ","))
 	if not remembered then keepAuto() end
+	-- Older builds had a switch for every part. Nothing may stay on that no switch shows: it is autoplay, fights only, or off.
+	if not S.autoHunt and not Trip.full() then
+		if S.autoStory or S.autoGrind then S.fullAutoplay(true) else S.fightOnly(S.autoBattle) end
+	end
 end
