@@ -1,4 +1,4 @@
--- R3ST UI kit v2026-12-24.2
+-- R3ST UI kit v2026-12-24.3
 -- Changelog: 2026-12-24.2 Graphite and moonlight: flat planes, hairline rows, line icons, compact module header.
 -- 2026-12-24.1 W.picker: a list you search and pick from. Tools can show their own header icon.
 -- 2026-12-23.3 Artwork sprites, moon switches, carved edges and a night-blue palette.
@@ -66,7 +66,7 @@
 -- template must never mean rewriting a proven page of controls.
 
 local Kit = {}
-Kit.VERSION = "2026-12-24.2"
+Kit.VERSION = "2026-12-24.3"
 -- pcall that also tells the Hub error log. The kit keeps panels alive when a
 -- module callback throws; without this nobody ever hears about it.
 local function try(what, fn, ...)
@@ -78,6 +78,14 @@ local function try(what, fn, ...)
 		end)
 	end
 	return table.unpack(result, 1, result.n)
+end
+
+-- What the person pressed, for the activity log. failure: why it did not work.
+local function pressed(name, value, failure)
+	pcall(function()
+		local errors = getgenv().__R3ST_ERRORS
+		if errors and errors.control then errors.control(name, value, failure) end
+	end)
 end
 
 -- The version of the module-shell contract this kit implements. hub.lua and
@@ -2168,9 +2176,14 @@ function Kit.bind(host)
 				local on = lastOn
 				if not o.fromDisplay then on = get() end
 				local ready, reason = readiness()
-				if closed or not hasBackend or (not on and not ready) then failure = reason; return end
+				if closed or not hasBackend or (not on and not ready) then
+					failure = reason
+					pressed(o.label, not on and "on" or "off", reason)
+					return
+				end
 				local ok, result, err = try("ui.toggle." .. tostring(o.label), set, not on)
 				failure = (not ok or result == false) and ("Apply failed: " .. tostring(err or result)) or nil
+				pressed(o.label, not on and "on" or "off", failure and tostring(err or result))
 			end)
 		end)
 		redraw()
@@ -2331,7 +2344,10 @@ function Kit.bind(host)
 		-- only, so nothing on screen ever acknowledged the click itself.
 		local repaint = Kit.interactive(b, s, nil, interaction)
 		if interaction then addLive(function() if box.Parent then repaint() end end, page) end
-		b.MouseButton1Click:Connect(function() guard("ui.button." .. tostring(text), fn) end)
+		b.MouseButton1Click:Connect(function()
+			pressed(text, "pressed")
+			guard("ui.button." .. tostring(text), fn)
+		end)
 		stampControl(box, "button", nil, type(fn) == "function")
 		if desc then
 			local d = label(box, desc, Kit.ROLE.caption.size, COL.dim, 0, 36, 0, 20)

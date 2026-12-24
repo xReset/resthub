@@ -1,4 +1,4 @@
--- R3ST Hub v2026-12-24.5 (2026-12-24)
+-- R3ST Hub v2026-12-24.6 (2026-12-24)
 -- 2026-12-24.4: New look: graphite and moonlight, a game cover grid, one quiet sidebar, roomier game pages.
 -- 2026-12-24.3: The Hub starts after you press Allow on a full-screen question.
 -- 2026-12-24.2: Logs of what the Hub does can be sent to the developer; asks once.
@@ -25,7 +25,7 @@
 -- Client UI shell. Re-inject safe; RightShift show/hide; K unload.
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
-local BUILD_VERSION = "2026-12-24.5"
+local BUILD_VERSION = "2026-12-24.6"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -112,8 +112,10 @@ if shared.errors then
 	shared.priorOwner = shared.errors.owner
 	shared.errors.owner = sessionId
 	shared.errors.setContext(function()
-		local handle = lastMounted and G[lastMounted.gkey]
-		return { hub = BUILD_VERSION, module = lastMounted and lastMounted.id,
+		-- The game being played, not Admin or Anims, which mount after it.
+		local shown = shared.activeId and mountedModules[shared.activeId] or lastMounted
+		local handle = shown and G[shown.gkey]
+		return { hub = BUILD_VERSION, module = shown and shown.id,
 			moduleBuild = type(handle) == "table" and handle.build or nil }
 	end)
 	scope.own(function() shared.errors.owner = shared.priorOwner end)
@@ -253,7 +255,10 @@ local toast = Runtime.notice({
 	delay = task.delay, cancel = task.cancel, enter = MOTION.fast, exit = MOTION.exit,
 	paint = paintToast, done = function() launchToast.Visible = false end,
 })
-local setLaunchToast = toast.show
+local function setLaunchToast(text, isError)
+	if isError then hubLog("warn", "the person was told: " .. tostring(text)) end
+	return toast.show(text, isError)
+end
 state = {
 	favorites = {}, recent = {}, page = "Home", selectedGame = "Ghost Driver", windowX = 0,
 	windowY = 0, windowW = 1180, windowH = 700, theme = "Midnight", blur = 5, autosave = true,
@@ -554,6 +559,7 @@ local function canLaunch(entry) return entryMatches(entry) end
 for _, entry in ipairs(REGISTRY) do
 	if entryMatches(entry) then
 		activeEntry = entry
+		shared.activeId = entry.id
 		break
 	end
 end
@@ -1010,6 +1016,7 @@ setPage = function(name)
 	-- Pages enter from the side of the nav they come from: down the list rises up.
 	local from, to = navButtons[state.page], navButtons[name]
 	local dir = (from and to and to.Position.Y.Offset < from.Position.Y.Offset) and -1 or 1
+	if changed then hubLog("info", "page " .. name) end
 	state.page = name
 	for k, p in pairs(pages) do
 		local on = (k == name)
@@ -1924,14 +1931,15 @@ local function makeHostPage(name, entry, subtitle)
 			status.Visible = true
 			-- Preserve a working panel after a compile/preflight failure.
 			if #ensureHost():GetChildren() == 0 then
-				emptyState(ensureHost(), "Could not load " .. entry.name, tostring(err), "info", {
-					label = "Report this", run = function() shared.openReport(entry.name .. " did not load. ") end })
+				emptyState(ensureHost(), "Could not load " .. entry.name,
+					"The developer has been told. It loads by itself when the fix is out.")
 			end
 		end
+		if entry.placeId then shared.gameFailed = not ok end
 		fitHost()
 		return ok, err
 	end
-	connect(reload.Activated, function() shared.reloadLatest(reload) end)
+	connect(reload.Activated, function() shared.reloadPressed(reload, entry) end)
 	if entry.id then
 		hostMounts[entry.id] = mount
 		hostEntries[entry.id] = entry
@@ -1975,7 +1983,7 @@ elseif activeEntry then
 		if ok and rowRefresh.Recent then rowRefresh.Recent() end
 	end
 	connect(go.Activated, launch)
-	connect(reload.Activated, function() shared.reloadLatest(reload) end)
+	connect(reload.Activated, function() shared.reloadPressed(reload, activeEntry) end)
 end
 local animsEntry = GENERAL[1]
 local _, mountAnims = makeHostPage(
@@ -2125,7 +2133,7 @@ if UIKit then
 		},
 		{
 			section = "Privacy", label = "Send logs", key = "shareErrors",
-			desc = "Errors and a log of what the Hub does, with which settings are on, go to the developer while you play. Names, IDs and folders are removed. Needed to use the Hub: turning it off closes it.",
+			desc = "Errors, kicks, how smoothly the game runs, and which settings and buttons you use go to the developer while you play. Names, IDs and folders are removed. Needed to use the Hub: turning it off closes it.",
 			get = function() return shared.errors ~= nil and shared.errors.shared() == true and shared.errors.asked() end,
 			apply = function(value)
 				if not shared.errors then return false, "r3st_errors.lua is missing" end
@@ -2219,7 +2227,7 @@ do
 	}
 	-- Newest first; keep it to what a player would notice.
 	local news = {
-		"Report a problem from here: you get a code, and it is sent later if you are offline.",
+		"Problems now report themselves: errors, kicks, freezes, settings and buttons used go to the developer.",
 		"A new look: calm graphite, bright moonlight, and game covers instead of a long list.",
 		"Reload now loads the newest version of the whole Hub.",
 		"Find any setting in a game: press Ctrl+F on its page.",
@@ -2227,45 +2235,7 @@ do
 		"Choose your own show/hide key. Closing the Hub by key now takes two presses.",
 		"Long descriptions can be read in full, and every game says plainly what it does.",
 	}
-	local y = 32
-	label(aboutBody, "Something wrong?", UDim2.new(1, -8, 0, 24), UDim2.new(), 16, C.text, true)
-	local note = mk("TextBox", {
-		Name = "R3ST_ReportNote", Size = UDim2.new(1, -8, 0, 32), Position = UDim2.fromOffset(0, y + 8),
-		BackgroundColor3 = C.panel, BorderSizePixel = 0, Text = "", TextColor3 = C.text,
-		PlaceholderText = "What were you doing, and what went wrong?", PlaceholderColor3 = C.dim, Font = FONT.semi, TextSize = 14,
-		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, ClipsDescendants = true,
-	}, aboutBody)
-	round(note, 8)
-	stroke(note)
-	mk("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, note)
-	local send = primaryButton(aboutBody, "Report a problem", UDim2.fromOffset(200, 32), UDim2.fromOffset(0, y + 48))
-	local result = label(
-		aboutBody,
-		"Your text and this session's log go to the developer. Names, IDs and folders are removed. You get a code to mention.",
-		UDim2.new(1, -8, 0, 30), UDim2.fromOffset(0, y + 86), 12,
-		C.dim
-	)
-	result.TextWrapped = true
-	local sending = false
-	connect(send.Activated, function()
-		if sending then return end
-		sending = true
-		result.Text = "Sending..."
-		task.spawn(function()
-			local ok, sent, message = pcall(G[GKEY].report, note.Text)
-			sending = false
-			if not alive then return end
-			result.Text = (ok and sent) and tostring(message) or ("Not sent: " .. tostring(ok and message or sent))
-			result.TextColor3 = (ok and sent) and C.text or C.bad
-			if ok and sent then note.Text = "" end
-		end)
-	end)
-	function shared.openReport(text)
-		note.Text = text or ""
-		aboutBody.CanvasPosition = Vector2.new()
-		setPage("About")
-	end
-	y += 132
+	local y = 0
 	label(aboutBody, "What's new", UDim2.new(1, -8, 0, 24), UDim2.fromOffset(0, y), 16, C.text, true).Name = "R3ST_News"
 	y += 30
 	for _, line in ipairs(news) do
@@ -2487,6 +2457,14 @@ task.spawn(function()
 		if alive then pcall(shared.logSettings) end
 	end
 end)
+-- Closing right away or pressing Reload is how people say that something is wrong.
+function shared.closed()
+	local open = os.clock() - shared.openedAt
+	hubLog("info", ("closed by the person after %d min"):format(open / 60))
+	if open < 120 and shared.errors and shared.errors.notice then
+		shared.errors.notice("closed the Hub within 2 minutes on " .. (activeEntry and activeEntry.name or "an unsupported game"))
+	end
+end
 shared.flush = function()
 	if shared.settings then
 		local ok, reason = shared.settings.flush()
@@ -2568,6 +2546,13 @@ end
 -- Explorer folder runs those files. Everyone else gets the latest public release; the
 -- loader verifies it before it replaces anything, and this Hub stays if it cannot.
 local LOADER_URL = "https://raw.githubusercontent.com/xReset/resthub/main/loader.lua"
+function shared.reloadPressed(source, entry)
+	-- With an update waiting the button says Update, and pressing it is no complaint.
+	if not shared.updateShown and shared.errors and shared.errors.notice then
+		shared.errors.notice("pressed Reload on " .. tostring(entry.name))
+	end
+	shared.reloadLatest(source)
+end
 function shared.reloadLatest(source)
 	if shared.reloading then return end
 	shared.reloading = true
@@ -2695,17 +2680,6 @@ local api = {
 	flush = shared.flush,
 	destroy = destroy, build = BUILD_VERSION, reload = reload, status = hubStatus,
 	targets = reloadTargets, inspect = hubInspect, contract = SHELL_CONTRACT, logFile = RELOAD_LOG,
-	report = function(note)
-		if not shared.errors then return false, "r3st_errors.lua is missing" end
-		pcall(shared.logSettings)
-		pcall(function()
-			local frame, took = game:GetService("RunService").RenderStepped, 0
-			for _ = 1, 10 do took += frame:Wait() end
-			hubLog("info", ("report from page=%s window=%dx%d fps=%d open=%d min"):format(state.page, root.AbsoluteSize.X,
-				root.AbsoluteSize.Y, took > 0 and 10 / took or 0, (os.clock() - shared.openedAt) / 60))
-		end)
-		return shared.errors.report(note)
-	end,
 	errors = function() return shared.errors and shared.errors.status() end, profile = profiler,
 	notify = setLaunchToast,
 	open = function(name)
@@ -2716,6 +2690,8 @@ local api = {
 		-- Called by the public loader when a newer release appears while playing.
 		if not alive or shared.updateShown == release then return end
 		shared.updateShown = release
+		-- Nothing to interrupt when the game's page never loaded: get the fix right away.
+		if shared.gameFailed then hubLog("info", "updating by itself: this game did not load"); shared.reloadLatest(); return end
 		for _, record in pairs(hostPages) do
 			record.reload.Text, record.reload.TextColor3 = "Update", C.accentText
 		end
@@ -2776,7 +2752,7 @@ do
 	root.Visible = false
 	toggleShown(true)
 end
-connect(close.Activated, function() destroy(true) end)
+connect(close.Activated, function() shared.closed(); destroy(true) end)
 local minimized, restoreH = false, H
 connect(minimize.Activated, function()
 	minimized = not minimized
@@ -2846,7 +2822,7 @@ connect(UIS.InputBegan, function(i, gp)
 	-- Unload only while the Hub is on screen, and only on a second press: this key is
 	-- also an ordinary game key, and one tap used to end every running feature.
 	if shown and i.KeyCode == shared.keyCode(state.unloadKey) then
-		if shared.unloadAt and os.clock() - shared.unloadAt < 2 then destroy(true); return end
+		if shared.unloadAt and os.clock() - shared.unloadAt < 2 then shared.closed(); destroy(true); return end
 		shared.unloadAt = os.clock()
 		setLaunchToast("Press " .. state.unloadKey .. " again to close the Hub and stop its features.", false)
 	end
@@ -2940,7 +2916,7 @@ if not shared.allowed() then
 	end
 	icon(panel, "shield", px(64), C.accentText, UDim2.new(0.5, 0, 0, 0), Vector2.new(0.5, 0))
 	centred("PRESS ALLOW TO USE R3ST HUB", 80, 52, 42, C.text, true)
-	centred("The Hub sends its errors and a log of what it does to the developer, so problems get fixed without asking you.",
+	centred("The Hub sends its errors, how the game runs and which Hub buttons you use to the developer, so problems get fixed without asking you.",
 		144, 56, 20, C.text)
 	centred("Player names, IDs and folders are removed. You can turn this off in Settings, which closes the Hub.", 212, 44, 16, C.dim)
 	local allow = primaryButton(panel, "ALLOW", UDim2.fromOffset(px(420), px(84)), UDim2.new(0.5, -px(210), 0, px(274)))

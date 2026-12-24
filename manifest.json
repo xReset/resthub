@@ -1,11 +1,11 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-24.0333",
-    "revision":  "69bc964e78e26e5eac209fab660042299e249d18",
+    "release":  "2026-12-24.0345",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
-                                  "sha256":  "cb4f2c80428c2d2175e3e9234b1f86b33d7d0744794300170ca87bef5ee0945a",
+                                  "sha256":  "c3252c4e6ffdbec6717c563192b9d6001634e68b9609c3f19edd43c6bdcd53b5",
                                   "localName":  "hub.lua"
                               },
                   "r3st_runtime.lua":  {
@@ -13,11 +13,11 @@
                                            "localName":  "r3st_runtime.lua"
                                        },
                   "r3st_ui.lua":  {
-                                      "sha256":  "16b0c4cc42a5568d463c4032398f9ad22ee00342e3e4e9fcfd2f2b3d2e16c338",
+                                      "sha256":  "9542944324dd6d8d90c3e01019ab400a089922fb8dbfade32bd8633a6a7e662e",
                                       "localName":  "r3st_ui.lua"
                                   },
                   "r3st_errors.lua":  {
-                                          "sha256":  "af25abfaa839c67a0c2ec643db2de9dd53257a26c380b33f561fb963d142922c",
+                                          "sha256":  "879c991b4dbdc2e8f21d81e4be3208ad141c329bd983139d7bdc49699a8496d7",
                                           "localName":  "r3st_errors.lua"
                                       },
                   "r3st_art.lua":  {

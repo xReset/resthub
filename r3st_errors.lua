@@ -1,11 +1,12 @@
--- R3ST errors v2026-12-24.3 (2026-12-24)
--- 2026-12-24.3 Repeats are counted, longer lines, a report has a code and survives being offline.
+-- R3ST errors v2026-12-24.4 (2026-12-24)
+-- 2026-12-24.4 Notices trouble without a report: kicks, freezes, low fps, controls that fail or get pressed again and again.
+-- 2026-12-24.3 Repeats are counted, longer lines.
 -- 2026-12-24.1 Activity log: what our scripts write to their logs is cleaned and sent too, after its own yes.
 -- 2026-12-23.1 First build: Hub-wide error capture, cleaning, local log and consented upload.
 -- Listens only: no hooks, no game remotes, no prints. Nothing leaves this PC until the
--- person allows it once (r3st_errors.json); "Send report" sends that one report.
+-- person allows it once (r3st_errors.json); the person never has to report anything.
 -- REINJECT: a newer build replaces the resident one; the Hub that owns it destroys it.
-local BUILD_VERSION = "2026-12-24.3"
+local BUILD_VERSION = "2026-12-24.4"
 local KEY = "__R3ST_ERRORS"
 -- Write-only public intake. Nothing can be read back from it.
 local ENDPOINT = "https://discord-bot.tail380340.ts.net/hub-errors"
@@ -121,6 +122,7 @@ local function newEvent(kind, severity, source, message, stack)
 		hub = short(where.hub), module = short(where.module), moduleBuild = short(where.moduleBuild),
 	}
 end
+local feedLine
 local function capture(kind, severity, source, message, stack)
 	message = tostring(message)
 	local file, line = locate(message)
@@ -141,19 +143,22 @@ local function capture(kind, severity, source, message, stack)
 	if now - windowAt >= 1 then windowAt, windowCount = now, 0 end
 	windowCount += 1
 	if windowCount > 20 then dropped += 1; return end
-	if severity == "error" then errors += 1 else warns += 1 end
-	if (severity == "error" and errors > MAX_ERRORS) or (severity ~= "error" and warns > MAX_WARNS) then
+	if severity ~= "warn" then errors += 1 else warns += 1 end
+	if (severity ~= "warn" and errors > MAX_ERRORS) or (severity == "warn" and warns > MAX_WARNS) then
 		dropped += 1
 		return
 	end
 	local event = newEvent(kind, severity, source, message, stack)
 	event.file, event.line, event.trail = file, line, recentTrail()
+	if kind == "engine" or kind == "console" then -- not from a logger, so the run would not show it
+		if share ~= false then pcall(feedLine, os.date("%H:%M:%S ") .. "uncaught ERR " .. message) end
+	end
 	seen[key] = { event = event, kind = kind, again = 0, last = event.t }
 	writeLocal(event)
 	if share ~= false then push(event) end
 end
 
-local function feedLine(row)
+function feedLine(row)
 	local now = os.clock()
 	if now - lineAt >= 1 then lineAt, lineCount = now, 0 end
 	lineCount += 1
@@ -274,32 +279,25 @@ function E.setShare(value)
 	nextSend, nextLog = 0, 0
 	return pcall(writefile, SETTINGS_FILE, HttpService:JSONEncode({ share = share, logs = logs, owner = owner }))
 end
--- The person pressed Send: that click is the consent for this one report.
--- Returns sent or saved, what to tell them, and the code that finds the report (hub_errors.py show <code>).
-function E.report(note)
-	if not alive then return false, "reporter is not running" end
-	local lines = {}
-	for _, known in pairs(seen) do
-		if #lines < 8 then lines[#lines + 1] = known.event.severity .. " " .. known.event.message:sub(1, 300) end
-	end
-	note = type(note) == "string" and note:sub(1, 500) or ""
-	local event = newEvent("report", "report", "person", note:match("%S") and note or "(no description)", table.concat(lines, "\n"))
-	event.trail = recentTrail()
-	writeLocal(event)
-	-- Split, because the cleaner takes seven digits in a row for a player ID.
-	local code = event.id:sub(1, 4) .. "-" .. event.id:sub(5, 8)
-	-- The run up to this moment goes first, so the report opens next to what led to it.
-	E.log("report", "INFO", "person reported a problem " .. code)
-	for _ = 1, 40 do if busy then task.wait(0.1) end end
-	for _ = 1, 5 do if not sendLog() then break end end
-	local ok, why, refused = post({ event })
-	if ok then return true, "Sent. Thank you. Code: " .. code, code end
-	if share == true and not refused then
-		push(event)
-		persist(true)
-		return true, "No connection right now. It is saved and sends itself later. Code: " .. code, code
-	end
-	return false, tostring(why) .. "; saved in " .. LOG_FILE
+-- Nobody writes reports, so the Hub notices trouble itself. One notice is one issue with the run that led to it.
+-- The text must come from our own source or go through the cleaner.
+function E.notice(text)
+	if not alive then return end
+	E.log("noticed", "INFO", text)
+	capture("auto", "report", "noticed", text)
+	nextSend, nextLog = math.min(nextSend, os.clock() + backoff), math.min(nextLog, os.clock() + backoff)
+end
+-- A person used a switch or button. Doing the same thing over and over means it does not work for them.
+local presses = {}
+function E.control(name, value, failure)
+	if not alive then return end
+	name = tostring(name):sub(1, 80)
+	E.log("control", "INFO", name .. " " .. tostring(value))
+	if failure then E.notice(name .. " did not work: " .. tostring(failure)) return end
+	local now, item = os.clock(), presses[name]
+	if not item or now - item.at > 30 then item = { at = now, count = 0 }; presses[name] = item end
+	item.count += 1
+	if item.count == 6 then E.notice(name .. " used 6 times in 30 seconds") end
 end
 function E.status()
 	return { alive = alive, version = BUILD_VERSION, share = share, logs = logs, session = session, lines = #feed.rows, queued = #queue, errors = errors, warnings = warns,
@@ -310,7 +308,11 @@ function E.destroy()
 	collectRepeats()
 	persist(true)
 	alive = false
-	task.spawn(sendLog) -- the last lines; what stays is sent by the next Hub in this session
+	task.spawn(function() -- the last lines; what stays is sent by the next Hub in this session
+		sendLog()
+		-- Issues too: this may be the last time they play. The file keeps them, and the intake drops doubles.
+		if share == true and #queue > 0 then post({ table.unpack(queue, 1, MAX_BATCH) }) end
+	end)
 	for _, conn in ipairs(conns) do pcall(function() conn:Disconnect() end) end
 	if G[KEY] == E then G[KEY] = nil end
 end
@@ -345,12 +347,55 @@ pcall(function()
 		end
 	end)
 end)
+pcall(function() -- why the game threw them out, in the game's own words
+	local gui = game:GetService("GuiService")
+	conns[#conns + 1] = gui.ErrorMessageChanged:Connect(function()
+		local ok, text = pcall(function() return gui:GetErrorMessage() end)
+		local named, code = pcall(function() return gui:GetErrorCode().Name end)
+		if ok and type(text) == "string" and text ~= "" then
+			E.notice("kicked or disconnected" .. (named and " (" .. tostring(code) .. ")" or "") .. ": " .. text)
+			task.spawn(function() sendLog(); E.flush() end) -- the game may be closed any second
+		end
+	end)
+end)
+-- How the game runs. A window in the background is slow on purpose, so only a focused one counts.
+local frames, worst, frozen, slowMinutes, focused, healthAt, healthCount = 0, 0, 0, 0, true, os.clock(), 0
+pcall(function()
+	local input = game:GetService("UserInputService")
+	conns[#conns + 1] = input.WindowFocused:Connect(function() focused = true; frames, healthAt = 0, os.clock() end)
+	conns[#conns + 1] = input.WindowFocusReleased:Connect(function() focused = false end)
+end)
+pcall(function()
+	conns[#conns + 1] = game:GetService("RunService").RenderStepped:Connect(function(took)
+		frames += 1
+		if focused and took > worst then worst = took end
+		if focused and took >= 5 then frozen = took end
+	end)
+end)
+function E.health()
+	if frozen > 0 then E.notice(("game froze for %d s"):format(frozen)); frozen = 0 end
+	local now = os.clock()
+	if now - healthAt < 60 then return end
+	local fps = frames / (now - healthAt)
+	local memory, ping = 0, 0
+	pcall(function() memory = game:GetService("Stats"):GetTotalMemoryUsageMb() end)
+	pcall(function() ping = Players.LocalPlayer:GetNetworkPing() * 1000 end)
+	healthCount += 1
+	slowMinutes = focused and frames > 0 and fps < 15 and slowMinutes + 1 or 0
+	if healthCount % 3 == 1 or slowMinutes > 0 then
+		E.log("health", "INFO", ("fps=%d slowest=%dms memory=%dMB ping=%dms%s"):format(fps, worst * 1000, memory, ping,
+			focused and "" or " in background"))
+	end
+	if slowMinutes == 2 then E.notice(("game ran under 15 fps for 2 minutes (fps=%d)"):format(fps)) end
+	frames, worst, healthAt = 0, 0, now
+end
 G[KEY] = E
 task.spawn(function()
 	while alive do
 		task.wait(TICK)
 		if not alive then break end
 		if dirty then persist(true) end
+		pcall(E.health)
 		if os.clock() - lastRepeat >= REPEAT_EVERY then collectRepeats() end
 		if os.clock() >= nextSend then E.flush() end
 		if alive and os.clock() >= nextLog then sendLog() end
