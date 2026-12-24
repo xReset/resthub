@@ -1,5 +1,6 @@
--- R3ST UI kit v2026-12-24.1
--- Changelog: 2026-12-24.1 W.picker: a list you search and pick from. Tools can show their own header icon.
+-- R3ST UI kit v2026-12-24.2
+-- Changelog: 2026-12-24.2 Graphite and moonlight: flat planes, hairline rows, line icons, compact module header.
+-- 2026-12-24.1 W.picker: a list you search and pick from. Tools can show their own header icon.
 -- 2026-12-23.3 Artwork sprites, moon switches, carved edges and a night-blue palette.
 -- 2026-12-23.2 Descriptions show in full (long ones fold), slider values fit, control search and setup codes.
 -- Changelog: 2026-12-23.1 Errors the kit catches in module callbacks reach the Hub error log.
@@ -65,7 +66,7 @@
 -- template must never mean rewriting a proven page of controls.
 
 local Kit = {}
-Kit.VERSION = "2026-12-24.1"
+Kit.VERSION = "2026-12-24.2"
 -- pcall that also tells the Hub error log. The kit keeps panels alive when a
 -- module callback throws; without this nobody ever hears about it.
 local function try(what, fn, ...)
@@ -120,32 +121,35 @@ local TweenService = game:GetService("TweenService")
 -- selection, focus and value now share the iris accent and white is left for
 -- type and knobs.
 --
--- MOONSTONE (2026-12-23.3): the ladder and the accent are taken from the Blender
--- artwork (tools/ui_art): night blue planes, moonlight type, periwinkle accent.
--- `dawn` is the one warm colour and marks what is happening now, nothing else.
+-- MOONLIGHT (2026-12-24.2): neutral graphite planes, no borders to hold them apart.
+-- `moon` is the one bright surface: the primary action and the selected tab, with
+-- `onMoon` type. `accent` only marks a value that is on or focused. `dawn` is the
+-- one warm colour and marks what is happening now.
 --==========================================================================
 Kit.COL = {
-	bg = Color3.fromRGB(10, 11, 22),
-	panel = Color3.fromRGB(17, 18, 34),
-	card = Color3.fromRGB(26, 28, 50),
-	row = Color3.fromRGB(37, 40, 68),
-	rowHover = Color3.fromRGB(49, 53, 88),
-	line = Color3.fromRGB(51, 55, 90),
-	lineSoft = Color3.fromRGB(36, 39, 64),
-	lineStrong = Color3.fromRGB(96, 104, 160),
-	text = Color3.fromRGB(236, 239, 252),
-	dim = Color3.fromRGB(172, 178, 208),
-	faint = Color3.fromRGB(112, 118, 156),
+	bg = Color3.fromRGB(12, 12, 16),
+	panel = Color3.fromRGB(20, 20, 26),
+	card = Color3.fromRGB(29, 29, 37),
+	row = Color3.fromRGB(42, 42, 53),
+	rowHover = Color3.fromRGB(55, 55, 69),
+	line = Color3.fromRGB(48, 48, 60),
+	lineSoft = Color3.fromRGB(38, 38, 48),
+	lineStrong = Color3.fromRGB(94, 95, 114),
+	text = Color3.fromRGB(240, 241, 246),
+	dim = Color3.fromRGB(166, 168, 182),
+	faint = Color3.fromRGB(116, 118, 134),
 	white = Color3.fromRGB(255, 255, 255),
-	good = Color3.fromRGB(74, 222, 128),
+	moon = Color3.fromRGB(233, 235, 242),
+	onMoon = Color3.fromRGB(18, 18, 24),
+	good = Color3.fromRGB(104, 211, 145),
 	bad = Color3.fromRGB(248, 113, 113),
-	warn = Color3.fromRGB(251, 191, 36),
-	knobOff = Color3.fromRGB(120, 126, 160),
-	accent = Color3.fromRGB(74, 80, 210),
-	accentHover = Color3.fromRGB(92, 100, 236),
-	accentSoft = Color3.fromRGB(32, 35, 82),
-	accentText = Color3.fromRGB(164, 178, 255),
-	dawn = Color3.fromRGB(255, 160, 94),
+	warn = Color3.fromRGB(245, 196, 92),
+	knobOff = Color3.fromRGB(130, 132, 148),
+	accent = Color3.fromRGB(72, 108, 222),
+	accentHover = Color3.fromRGB(92, 128, 240),
+	accentSoft = Color3.fromRGB(31, 38, 64),
+	accentText = Color3.fromRGB(154, 180, 255),
+	dawn = Color3.fromRGB(242, 170, 108),
 }
 -- Aliases so hub.lua's historic names resolve to the SAME colour instead of a
 -- near-miss of it. Adding names is safe; renaming would break gd2/blr mid-port.
@@ -647,33 +651,6 @@ end
 function Kit.stop(img, frame)
 	playing[img] = nil
 	if frame then Kit.spriteFrame(img, frame) end
-end
-
--- An animated picture runs once through its frames and rests on the first again.
-function Kit.wink(img)
-	local rec = img and spriteRec[img]
-	if not rec or playing[img] or Kit.reduceMotion then return end
-	Kit.play(img, { from = 0, to = rec.frames - 1, fps = 22, done = function() Kit.spriteFrame(img, 0) end })
-end
-
--- The carved edge: light on the upper rim, shade on the lower one, clear in the
--- middle. It lies over any flat colour, so states, themes and text stay as they are.
-function Kit.rim(obj, radius, strength)
-	if not Kit.art or not Kit.art.ids.rim then return nil end
-	local img = Instance.new("ImageLabel")
-	img.Name = "R3ST_Rim"
-	img.BackgroundTransparency = 1
-	img.BorderSizePixel = 0
-	img.Image = Kit.art.ids.rim
-	img.ScaleType = Enum.ScaleType.Slice
-	img.SliceCenter = Rect.new(30, 30, 66, 66)
-	img.SliceScale = (radius or Kit.RADIUS.control) / 22
-	img.Size = UDim2.fromScale(1, 1)
-	img.ImageTransparency = 1 - (strength or 1)
-	img.ZIndex = obj.ZIndex or 1
-	img.Active = false
-	img.Parent = obj
-	return img
 end
 
 -- Lift a finished control and everything in it to one layer. The Hub window sorts
@@ -1267,8 +1244,8 @@ local function stampControl(obj, kind, key, bound)
 end
 Kit.stampControl = stampControl
 
-local CARD_PAD = Kit.SPACE.md
-local CARD_TOP = 34 -- title band inside a card
+local CARD_PAD = Kit.SPACE.lg
+local CARD_TOP = 44 -- title band inside a card
 local GUTTER = 14
 
 local function newCols(width, n)
@@ -1499,32 +1476,11 @@ function Kit.section(page, title)
 		Size = UDim2.fromOffset(col.w, CARD_TOP + CARD_PAD),
 	}, page)
 	corner(frame, Kit.RADIUS.card)
-	local frameStroke = stroke(frame, COL.line)
-	Kit.rim(frame, Kit.RADIUS.card, 0.55)
-	-- Top-lit surface: a 6% falloff gives the card a plane of its own without
-	-- an image shadow. Multiplies BackgroundColor3, so callers may still recolour.
-	new("UIGradient", {
-		Rotation = 90,
-		Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(236, 236, 240)),
-	}, frame)
-	local t = label(frame, title, Kit.ROLE.heading.size, COL.text, CARD_PAD, 8, 0, 22)
+	local frameStroke = stroke(frame, COL.lineSoft)
+	local t = label(frame, title, Kit.ROLE.heading.size, COL.text, CARD_PAD, 12, 0, 22)
 	t.Size = UDim2.new(1, -CARD_PAD * 2, 0, 22)
 	t.Font = Kit.ROLE.heading.font
 	t.TextTruncate = Enum.TextTruncate.AtEnd
-	if title ~= "" then
-		-- Accent tick: a child of the title, so W.group destroying the title takes
-		-- the tick with it and no caller needs to know it exists.
-		new("UIPadding", { PaddingLeft = UDim.new(0, 11) }, t)
-		local tick = new("Frame", {
-			Name = "R3ST_Tick",
-			BackgroundColor3 = COL.accent,
-			BorderSizePixel = 0,
-			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0, -11, 0.5, 0),
-			Size = UDim2.fromOffset(3, 14),
-		}, t)
-		corner(tick, 2)
-	end
 	-- Cards animate IN (staggered), but they do not hover. A card contains
 	-- buttons and toggles, and MouseLeave fires the moment the pointer crosses
 	-- onto one of them -- so a hover tint here flickers on every control the user
@@ -1886,6 +1842,20 @@ function Kit.bind(host)
 		return box, card
 	end
 
+	-- A setting row: a hairline separates it from the setting above it.
+	local function settingBox(page, h)
+		local card = currentCard(page)
+		if card.settings then
+			card.y += 7
+			local box = rowBox(page, h)
+			new("Frame", { Name = "R3ST_Hairline", BackgroundColor3 = COL.lineSoft, BorderSizePixel = 0,
+				Position = UDim2.fromOffset(0, -7), Size = UDim2.new(1, 0, 0, 1) }, box)
+			return box, card
+		end
+		card.settings = true
+		return rowBox(page, h)
+	end
+
 	-- Template toggle: label left, pill switch hard right.
 	function W.row(page, height)
 		return rowBox(page, height)
@@ -1904,7 +1874,7 @@ function Kit.bind(host)
 	-- Compact keyboard binding; callers may retain their own capture dispatch.
 	function W.keybind(page, o)
 		local get, set = wire(o, false)
-		local box = o.row or rowBox(page, 34)
+		local box = o.row or settingBox(page, 34)
 		local name = label(box, o.label or "", Kit.TYPE.body, COL.text, 0, 0, 0, 34)
 		name.Size = UDim2.new(1, -124, 0, 34)
 		Kit.role(name, "control")
@@ -1983,7 +1953,7 @@ function Kit.bind(host)
 	-- Numeric row: validate once on blur, preserving the last valid value.
 	function W.number(page, o)
 		local get, set = wire(o, tonumber(o.text) or 0)
-		local box = rowBox(page, 34)
+		local box = settingBox(page, 34)
 		local name = label(box, o.label or "", Kit.TYPE.body, COL.text, 0, 0, 0, 34)
 		name.Size = UDim2.new(1, -108, 0, 34)
 		Kit.role(name, "control")
@@ -2040,7 +2010,7 @@ function Kit.bind(host)
 		local hasBackend = type(get) == "function" and type(set) == "function"
 		get = get or function() return false end
 		local h = (o.ready or not hasBackend) and (o.desc and 88 or 54) or (o.desc and 66 or 34)
-		local box, card = rowBox(page, h)
+		local box, card = settingBox(page, h)
 		local name = label(box, o.label, Kit.ROLE.control.size, COL.text, 0, o.desc and 2 or 0, 0,
 			o.desc and 18 or h)
 		name.Font = Kit.ROLE.control.font
@@ -2077,7 +2047,7 @@ function Kit.bind(host)
 						resizeRow(card, box, measure(card.col.w - CARD_PAD * 2))
 					end)
 				end
-				local shown = (open and folds) and full or 38
+				local shown = folds and not open and 38 or full
 				d.Size = UDim2.new(1, -textInset, 0, shown)
 				if more then
 					moreRow.Visible = folds
@@ -2111,7 +2081,7 @@ function Kit.bind(host)
 			stateLabel = label(box, "", Kit.ROLE.caption.size, COL.dim, 0, 0, 40, h, Enum.TextXAlignment.Right)
 			stateLabel.AnchorPoint = Vector2.new(1, 0)
 			stateLabel.Position = UDim2.new(1, -56, 0, 0)
-			stateLabel.Font = Kit.FONT.bold
+			stateLabel.Font = Kit.FONT.semi
 		end
 		local knob = new("Frame", {
 			BackgroundColor3 = COL.knobOff,
@@ -2175,7 +2145,6 @@ function Kit.bind(host)
 			end
 			tween(track, { BackgroundColor3 = on and COL.accent or COL.row }, d)
 			tween(st, { Color = on and COL.accent or COL.line }, d)
-			tween(name, { TextColor3 = on and COL.text or COL.dim }, d)
 			-- Commit the paint cache only after every property write succeeds. GUI
 			-- signal threads can be capability-restricted; caching before a failed
 			-- write permanently left the switch showing its previous state.
@@ -2219,7 +2188,7 @@ function Kit.bind(host)
 	function W.slider(page, o)
 		local get, set = wire(o, o.min)
 		local h = 44 + (o.tradeoff and 20 or 0) + (o.live and 20 or 0)
-		local box = rowBox(page, h)
+		local box = settingBox(page, h)
 		local name = label(box, o.label, Kit.ROLE.control.size, COL.text, 0, 0, 0, 18)
 		name.Font = Kit.ROLE.control.font
 		name.Size = UDim2.new(1, -130, 0, 18)
@@ -2249,7 +2218,7 @@ function Kit.bind(host)
 			ZIndex = 3,
 		}, track)
 		new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, knob)
-		new("UIStroke", { Color = COL.accent, Thickness = 2 }, knob)
+		new("UIStroke", { Color = COL.card, Thickness = 3 }, knob)
 		if Kit.sprite(knob, "knob", { size = UDim2.new(1, 2, 1, 2), pos = UDim2.fromOffset(-1, -1), frame = 8,
 			zIndex = 3 }) then knob.BackgroundTransparency = 1 end
 		local mark
@@ -2358,7 +2327,6 @@ function Kit.bind(host)
 		}, box)
 		corner(b, Kit.RADIUS.control)
 		local s = stroke(b, COL.line)
-		Kit.rim(b)
 		-- Hover, and a real PRESSED state. Every button in the product had hover
 		-- only, so nothing on screen ever acknowledged the click itself.
 		local repaint = Kit.interactive(b, s, nil, interaction)
@@ -2543,7 +2511,6 @@ function Kit.bind(host)
 		}, parent)
 		corner(card, Kit.RADIUS.card)
 		local edge = stroke(card, o.active and COL.accent or COL.line)
-		Kit.rim(card, Kit.RADIUS.card, 0.7)
 		local title = label(card, o.title or "", Kit.TYPE.body, COL.text,
 			Kit.SPACE.lg, Kit.SPACE.md, 0, 22)
 		title.Size = UDim2.new(1, -128, 0, 22)
@@ -2585,9 +2552,9 @@ function Kit.bind(host)
 			Position = o.position or UDim2.fromOffset(8, 8) }, parent)
 		corner(frame, Kit.RADIUS.card)
 		stroke(frame, COL.lineSoft)
-		local picture = Kit.sprite(frame, "icon:" .. (o.icon or "find"), { size = 56,
-			pos = UDim2.new(0, Kit.SPACE.lg, 0.5, 0), anchor = Vector2.new(0, 0.5) })
-		local left = picture and Kit.SPACE.lg + 72 or Kit.SPACE.lg
+		Kit.icon(frame, o.icon or "search", { size = 24, color = COL.faint,
+			pos = UDim2.new(0, 20, 0.5, 0), anchor = Vector2.new(0, 0.5) })
+		local left = 64
 		local title = label(frame, o.title or "Nothing here", Kit.TYPE.body,
 			COL.text, left, Kit.SPACE.lg, 0, 24)
 		title.Size = UDim2.new(1, -left - 16, 0, 24)
@@ -2655,24 +2622,23 @@ function Kit.bind(host)
 		local h = new("Frame", {
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
-			Size = UDim2.new(1, 0, 0, 76),
+			Size = UDim2.new(1, 0, 0, 52),
 		}, parent)
 		local icon = new("ImageLabel", {
 			BackgroundColor3 = COL.card,
 			BorderSizePixel = 0,
-			Position = UDim2.fromOffset(0, 6),
-			Size = UDim2.fromOffset(64, 64),
+			Position = UDim2.fromOffset(0, 3),
+			Size = UDim2.fromOffset(46, 46),
 			ScaleType = Enum.ScaleType.Crop,
 		}, h)
 		corner(icon, Kit.RADIUS.card)
-		stroke(icon, COL.line)
 		if o.icon then
 			-- A tool of the Hub, not a game: its own picture.
 			icon.Image = ""
-			Kit.icon(icon, o.icon, { size = 44, color = COL.accentText, pos = UDim2.fromScale(0.5, 0.5), anchor = Vector2.new(0.5, 0.5) })
+			Kit.icon(icon, o.icon, { size = 24, color = COL.text, pos = UDim2.fromScale(0.5, 0.5), anchor = Vector2.new(0.5, 0.5) })
 		end
 		if o.gameId then
-			icon.Image = "rbxthumb://type=GameIcon&id=" .. tostring(o.gameId) .. "&w=150&h=150"
+			icon.Image = "rbxthumb://type=GameIcon&id=" .. tostring(o.gameId) .. "&w=256&h=256"
 		end
 		if o.placeId then
 			task.spawn(function()
@@ -2684,10 +2650,22 @@ function Kit.bind(host)
 				end
 			end)
 		end
-		local title = label(h, o.title or "", Kit.ROLE.title.size, COL.text, 78, 8, 420, 28)
+		local title = label(h, o.title or "", Kit.ROLE.title.size, COL.text, 60, 1, 420, 28)
 		title.Font = Kit.ROLE.title.font
-		label(h, o.version or "", Kit.ROLE.caption.size, COL.dim, 78, 36, 300, 16)
-		label(h, o.subtitle or "", Kit.ROLE.caption.size, COL.dim, 78, 52, 460, 16)
+		-- What it is, then the build in a quieter tone: identity first, plumbing second.
+		local subtitle = label(h, o.subtitle or "", Kit.ROLE.caption.size, COL.dim, 60, 30, 0, 18)
+		local version = label(h, o.version or "", Kit.ROLE.micro.size, COL.faint, 0, 8, 0, 18)
+		title.TextTruncate, subtitle.TextTruncate, version.TextTruncate =
+			Enum.TextTruncate.AtEnd, Enum.TextTruncate.AtEnd, Enum.TextTruncate.AtEnd
+		-- `right` pixels stay free for controls the Hub or the info button puts there.
+		local function reserve(right)
+			local wide = math.ceil(Kit.textWidth(title.Text, title.TextSize, title.Font)) + 4
+			title.Size = UDim2.new(1, -60 - right, 0, 28)
+			subtitle.Size = UDim2.new(1, -60 - right, 0, 18)
+			version.Position = UDim2.fromOffset(60 + wide + 10, 8)
+			version.Size = UDim2.new(1, -(60 + wide + 10 + right), 0, 18)
+		end
+		reserve(o.onInfo and 162 or 0)
 		local info
 		if o.onInfo then
 			-- Was `Text = "ⓘ  Script Info"`. S9.3 has banned glyph icons since
@@ -2698,7 +2676,7 @@ function Kit.bind(host)
 				BackgroundColor3 = COL.card,
 				BorderSizePixel = 0,
 				AnchorPoint = Vector2.new(1, 0),
-				Position = UDim2.new(1, 0, 0, 20),
+				Position = UDim2.new(1, 0, 0, 7),
 				Size = UDim2.fromOffset(150, 38),
 				Font = Kit.ROLE.body.font,
 				TextSize = Kit.ROLE.body.size,
@@ -2717,7 +2695,7 @@ function Kit.bind(host)
 			stampControl(info, "button", nil, type(o.onInfo) == "function")
 			info.MouseButton1Click:Connect(function() guard("ui.header.info", o.onInfo) end)
 		end
-		return h, title, info
+		return h, title, info, reserve
 	end
 
 	-- Horizontal tab strip: how a module with more controls than one screen
@@ -2739,10 +2717,10 @@ function Kit.bind(host)
 			for name, rec in pairs(btns) do
 				local on = (name == cur)
 				tween(rec.b, {
-					BackgroundColor3 = on and COL.accent or COL.card,
-					TextColor3 = on and COL.white or COL.dim,
+					BackgroundColor3 = on and COL.moon or COL.card,
+					TextColor3 = on and COL.onMoon or COL.dim,
 				}, d)
-				tween(rec.s, { Color = on and COL.accent or COL.line }, d)
+				tween(rec.s, { Color = on and COL.moon or COL.lineSoft }, d)
 			end
 		end
 		for _, name in ipairs(o.names) do
@@ -2762,20 +2740,34 @@ function Kit.bind(host)
 			}, strip)
 			corner(b, Kit.RADIUS.control)
 			local s = stroke(b, COL.line)
-			Kit.rim(b)
 			btns[name] = { b = b, s = s }
 			Kit.interactive(b, s, COL.card, {
-				base = function() return o.get() == name and COL.accent or COL.card end,
-				hover = function() return o.get() == name and COL.accentHover or COL.rowHover end,
-				edge = function() return o.get() == name and COL.accent or COL.line end,
+				base = function() return o.get() == name and COL.moon or COL.card end,
+				hover = function() return o.get() == name and COL.white or COL.row end,
+				edge = function() return o.get() == name and COL.moon or COL.lineSoft end,
 			})
 			stampControl(b, "tab", nil, type(o.set) == "function")
 			b.Activated:Connect(function()
 				o.set(name)
 				paint()
 			end)
+			btns[name].x, btns[name].w = x, w
 			x = x + w + 6
 		end
+		-- A strip wider than its card gives up padding evenly instead of spilling over the edge.
+		local natural, squeezed = x - 6, false
+		local function fit()
+			local room = strip.AbsoluteSize.X
+			local k = (room > 0 and room < natural) and room / natural or 1
+			if k == 1 and not squeezed then return end
+			squeezed = k < 1
+			for _, rec in pairs(btns) do
+				rec.b.Position = UDim2.fromOffset(math.floor(rec.x * k), 0)
+				rec.b.Size = UDim2.fromOffset(math.floor((rec.w + 6) * k) - 6, 30)
+			end
+		end
+		strip:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+		fit()
 		paint()
 		return strip, paint
 	end
@@ -3026,7 +3018,7 @@ function Kit.moduleShell(o)
 
 	local compact = H.hosted and o.compactHosted
 	if not compact then
-		W.header(inner, {
+		local _, _, _, reserve = W.header(inner, {
 			title = o.title or o.id,
 			version = o.version,
 			subtitle = o.subtitle,
@@ -3035,8 +3027,10 @@ function Kit.moduleShell(o)
 			placeId = o.placeId,
 			onInfo = o.onInfo,
 		})
+		-- The Hub may lay its page controls over the right end of this header.
+		if not o.onInfo then S.reserveHeader = reserve end
 	end
-	local HEADER_H, FOOTER_H = compact and 0 or 84, compact and 0 or 52
+	local HEADER_H, FOOTER_H = compact and 0 or 64, compact and 0 or 52
 	local top = HEADER_H
 	if o.tabs and #o.tabs > 0 then
 		currentTab = o.tabs[1]

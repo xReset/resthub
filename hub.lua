@@ -1,4 +1,5 @@
--- R3ST Hub v2026-12-24.3 (2026-12-24)
+-- R3ST Hub v2026-12-24.4 (2026-12-24)
+-- 2026-12-24.4: New look: graphite and moonlight, a game cover grid, one quiet sidebar, roomier game pages.
 -- 2026-12-24.3: The Hub starts after you press Allow on a full-screen question.
 -- 2026-12-24.2: Logs of what the Hub does can be sent to the developer; asks once.
 -- 2026-12-24.1: Admin runs on its own Hub page for everyone; Anims works again; both survive a reload.
@@ -24,7 +25,7 @@
 -- Client UI shell. Re-inject safe; RightShift show/hide; K unload.
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
-local BUILD_VERSION = "2026-12-24.3"
+local BUILD_VERSION = "2026-12-24.4"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -199,7 +200,9 @@ C.accentSoft = C.accentSoft or Color3.fromRGB(30, 24, 58)
 C.accentText = C.accentText or Color3.fromRGB(168, 152, 250)
 C.lineStrong = C.lineStrong or C.dim
 C.warn = C.warn or Color3.fromRGB(251, 191, 36)
-C.dawn = C.dawn or Color3.fromRGB(255, 160, 94)
+C.dawn = C.dawn or Color3.fromRGB(242, 170, 108)
+C.moon = C.moon or Color3.fromRGB(233, 235, 242)
+C.onMoon = C.onMoon or Color3.fromRGB(18, 18, 24)
 local FONT = (UIKit and UIKit.FONT) or {
 	bold = Enum.Font.GothamBold, semi = Enum.Font.GothamMedium, body = Enum.Font.Gotham,
 	heavy = Enum.Font.GothamBlack, mono = Enum.Font.Code,
@@ -750,42 +753,24 @@ local function button(parent, text, size, pos)
 	}, parent)
 	round(b, 8)
 	stroke(b)
-	UIKit.rim(b, 8, 0.8)
 	interactive(b, b, "panel")
 	return b
 end
--- The one filled action per surface. Accent fill, white bold label.
+-- The one filled action per surface: moonlight with dark type.
 local function primaryButton(parent, text, size, pos)
 	local b = mk("TextButton", {
-		Size = size, Position = pos or UDim2.new(), BackgroundColor3 = C.accent,
-		BorderSizePixel = 0, AutoButtonColor = false, Text = text, TextColor3 = C.white,
+		Size = size, Position = pos or UDim2.new(), BackgroundColor3 = C.moon,
+		BorderSizePixel = 0, AutoButtonColor = false, Text = text, TextColor3 = C.onMoon,
 		Font = FONT.bold, TextSize = 14,
 	}, parent)
 	round(b, 8)
 	local edge = stroke(b)
-	edge.Color = C.accent
-	UIKit.rim(b, 8)
-	interactive(b, b, function() return C.accent end, {
-		hover = function() return C.accentHover end,
-		edge = function() return C.accent end,
+	edge.Color = C.moon
+	interactive(b, b, function() return C.moon end, {
+		hover = function() return C.white end,
+		edge = function() return C.moon end,
 	})
 	return b
-end
--- A Blender icon by name. Animated ones run once when their page opens and on hover.
-function shared.picture(parent, name, size, pos, anchor)
-	local img = UIKit.sprite(parent, "icon:" .. name, { size = size, pos = pos, anchor = anchor })
-	if img then
-		shared.pictures = shared.pictures or setmetatable({}, { __mode = "k" })
-		shared.pictures[img] = true
-		img.Active = true
-		connect(img.MouseEnter, function() UIKit.wink(img) end)
-	end
-	return img
-end
-function shared.winkIn(page)
-	for img in pairs(shared.pictures or {}) do
-		if img:IsDescendantOf(page) then UIKit.wink(img) end
-	end
 end
 local function card(parent, size, pos, clickable, opts)
 	local box = mk(clickable and "TextButton" or "Frame", {
@@ -797,10 +782,9 @@ local function card(parent, size, pos, clickable, opts)
 		box.Text = ""
 		box.AutoButtonColor = false
 	end
-	round(box, 10)
+	round(box, 12)
 	local edge = stroke(box)
 	if opts and opts.edge then edge.Color = opts.edge() end
-	UIKit.rim(box, 10, 0.55)
 	if clickable then interactive(box, box, "raised", opts) end
 	return box
 end
@@ -808,12 +792,9 @@ local function pageHeader(parent, title, subtitle, compact)
 	local inset = compact and SPACE.lg or SPACE.xl
 	local top = compact and SPACE.sm or SPACE.xl
 	local height = compact and 22 or 34
-	local picture = not compact and shared.picture(parent, title:lower(), subtitle and 52 or 40,
-		UDim2.fromOffset(inset, subtitle and top + 3 or top - 3))
-	if picture then inset += subtitle and 66 or 52 end
 	label(
 		parent, title, UDim2.new(1, -2 * inset, 0, height), UDim2.fromOffset(inset, top),
-		compact and 17 or 27,
+		compact and 17 or 26,
 		C.text,
 		true
 	).Font = compact and FONT.bold or FONT.heavy
@@ -849,7 +830,7 @@ local function iconButton(parent, iconName, size, pos, col)
 end
 local W_DEFAULT, H_DEFAULT = 1180, 700
 local MIN_W, MIN_H = 560, 400
-local SIDEBAR_W, HEADER_H = 170, 64
+local SIDEBAR_W, HEADER_H = 188, 64
 local W = math.max(MIN_W, math.floor(tonumber(state.windowW) or W_DEFAULT))
 local H = math.max(MIN_H, math.floor(tonumber(state.windowH) or H_DEFAULT))
 local CONTENT_W, BODY_H = W - SIDEBAR_W - 36, H - HEADER_H - 12
@@ -879,13 +860,22 @@ root = mk("Frame", {
 }, shade)
 round(root, 14)
 stroke(root)
-if UIKit.art then
-	-- Night sky behind the panels; panels let a little of it through.
-	shared.veil = mk("ImageLabel", {
-		Name = "R3ST_Veil", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
-		Image = UIKit.art.ids.veil, ScaleType = Enum.ScaleType.Crop, ZIndex = 1,
-	}, root)
-	round(shared.veil, 14)
+-- The window clips its children, so its shadow lies beside it and follows it.
+if UIKit.art and UIKit.art.ids.shadow then
+	local shadow = mk("ImageLabel", {
+		Name = "R3ST_Shadow", BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 0,
+		AnchorPoint = Vector2.new(0.5, 0.5), Image = UIKit.art.ids.shadow, ImageTransparency = 0.35,
+		ScaleType = Enum.ScaleType.Slice, SliceCenter = Rect.new(72, 72, 88, 88),
+	}, shade)
+	local function follow()
+		shadow.Visible = root.Visible
+		shadow.Position = root.Position + UDim2.fromOffset(0, 10)
+		shadow.Size = root.Size + UDim2.fromOffset(96, 96)
+	end
+	for _, property in ipairs({ "Position", "Size", "Visible" }) do
+		connect(root:GetPropertyChangedSignal(property), follow)
+	end
+	follow()
 end
 local function fit()
 	local cam = workspace.CurrentCamera
@@ -911,7 +901,7 @@ if workspace.CurrentCamera then
 end
 local header = mk("Frame", { Size = UDim2.new(1, 0, 0, 64), BackgroundTransparency = 1 }, root)
 -- Mark: an accent tile with a white diamond, lit from the top-left.
-shared.logo = UIKit.sprite(header, "moon", { name = "R3ST_Logo", size = 42, pos = UDim2.fromOffset(54, 11), frame = 15 })
+shared.logo = UIKit.sprite(header, "moon", { name = "R3ST_Logo", size = 36, pos = UDim2.fromOffset(60, 14), frame = 15 })
 local logo = mk("Frame", {
 	Visible = shared.logo == nil,
 	Size = UDim2.fromOffset(32, 32), Position = UDim2.fromOffset(60, 16),
@@ -928,10 +918,10 @@ local logoGem = mk("Frame", {
 }, logo)
 round(logoGem, 2)
 local brand = label(header, "R3ST <font transparency=\"0.45\">HUB</font>",
-	UDim2.fromOffset(116, 34), UDim2.fromOffset(102, 15), 20, C.text, true)
+	UDim2.fromOffset(116, 34), UDim2.fromOffset(108, 9), 19, C.text, true)
 brand.RichText = true
 brand.Font = FONT.heavy
-shared.versionLabel = label(header, "", UDim2.fromOffset(400, 18), UDim2.fromOffset(103, 42), 12, C.dim)
+shared.versionLabel = label(header, "", UDim2.fromOffset(400, 18), UDim2.fromOffset(108, 35), 12, C.faint)
 shared.versionLabel.Name = "R3ST_BuildLabel"
 shared.versionLabel.Font = FONT.body
 shared.versionLabel.TextTruncate = Enum.TextTruncate.AtEnd
@@ -940,21 +930,27 @@ shared.buildLabel = function()
 end
 shared.buildLabel()
 -- Game identity belongs to the sidebar and module header, not a second pill.
-local minimize = iconButton(header, "minus", UDim2.fromOffset(36, 34), UDim2.new(1, -92, 0, 15))
+-- Window controls sit on the ground itself and only show a surface under the pointer.
+local function bareButton(name, pos)
+	local b = mk("TextButton", { Size = UDim2.fromOffset(36, 34), Position = pos, BackgroundColor3 = C.bg,
+		BorderSizePixel = 0, AutoButtonColor = false, Text = "" }, header)
+	round(b, 8)
+	b:SetAttribute("R3ST_Icon", name)
+	interactive(b, b, "bg", { hover = function() return C.row end })
+	return b, icon(b, name, 18, C.dim, UDim2.fromScale(0.5, 0.5), Vector2.new(0.5, 0.5))
+end
+local minimize = bareButton("minus", UDim2.new(1, -92, 0, 15))
 local close, closeIcon =
-	iconButton(header, "close", UDim2.fromOffset(36, 34), UDim2.new(1, -48, 0, 15))
+	bareButton("close", UDim2.new(1, -48, 0, 15))
 -- Close is the only destructive header action; it warms on hover.
 connect(close.MouseEnter, function() iconColor(closeIcon, C.bad) end)
 connect(close.MouseLeave, function() iconColor(closeIcon, C.dim) end)
 sidebar = mk("ScrollingFrame", {
 	Position = UDim2.fromOffset(12, HEADER_H), Size = UDim2.new(0, SIDEBAR_W, 1, -(HEADER_H + 12)),
-	BackgroundColor3 = C.panel, BorderSizePixel = 0, CanvasSize = UDim2.fromOffset(0, 510),
+	BackgroundColor3 = C.bg, BorderSizePixel = 0, CanvasSize = UDim2.fromOffset(0, 510),
 	Active = true, ScrollBarThickness = 2, ScrollingDirection = Enum.ScrollingDirection.Y,
 	ScrollBarImageColor3 = C.lineStrong,
 }, root)
-round(sidebar, 12)
-stroke(sidebar)
-if shared.veil then sidebar.BackgroundTransparency = 0.35 end
 -- Animate a clipping viewport, never the width of the mounted UI itself.
 -- Content uses pixel dimensions and stays right-aligned while the mask moves.
 local contentViewport = mk("Frame", {
@@ -969,8 +965,6 @@ content = mk("Frame", {
 	BorderSizePixel = 0, ClipsDescendants = true,
 }, contentViewport)
 round(content, 12)
-pcall(function() stroke(content).BorderStrokePosition = Enum.BorderStrokePosition.Inner end) -- the viewport clips outside it
-if shared.veil then content.BackgroundTransparency = 0.2 end
 do
 	local radius = (UIKit and UIKit.RADIUS) or { small = 6, card = 12 }
 	local textSize = ((UIKit and UIKit.TYPE) or { body = 14 }).body
@@ -1026,7 +1020,6 @@ setPage = function(name)
 		if not on then p.Visible = false end
 	end
 	if changed then
-		shared.winkIn(pages[name])
 		if shared.heroArt and name == "Home" then
 			shared.heroArt.Position = UDim2.fromOffset(18, 0)
 			tween(shared.heroArt, { Position = UDim2.new() }, MOTION.slow * 3)
@@ -1039,31 +1032,17 @@ setPage = function(name)
 		glide.Visible = true
 		tween(glide, { Position = to.Position }, (changed and not fresh) and MOTION.spring or 0,
 			"spring")
-		local bar = glide:FindFirstChild("R3ST_GlideBar")
-		if bar and changed then
-			bar.Size = UDim2.new(0, 3, 0, 6)
-			tween(bar, { Size = UDim2.new(0, 3, 0, 20) }, MOTION.spring, "spring")
-		end
 	end
 	for k, b in pairs(navButtons) do
 		local on = (k == name)
-		tween(b, { BackgroundColor3 = on and C.accentSoft or C.panel,
+		tween(b, { BackgroundColor3 = on and C.card or C.bg,
 			BackgroundTransparency = glide and 1 or 0 }, changed and MOTION.fast or 0)
 		local lbl = navLabels[k]
 		if lbl then
 			tween(lbl, { TextColor3 = on and C.text or C.dim }, changed and MOTION.fast or 0)
 			lbl.Font = on and FONT.bold or FONT.semi
 		end
-		if shared.navArt and shared.navArt[k] then
-			tween(shared.navArt[k], { ImageTransparency = on and 0 or 0.38 }, changed and MOTION.fast or 0)
-			if on and changed then UIKit.wink(shared.navArt[k]) end
-		else
-			iconColor(navIcons[k], on and C.accentText or C.dim)
-		end
-		local mark = b:FindFirstChild("R3ST_Active")
-		if mark then
-			mark.Size = UDim2.new(0, 3, 0, (on and not glide) and 18 or 0)
-		end
+		iconColor(navIcons[k], on and C.text or C.dim)
 		-- The sliding highlight is enough; icons stay at their final pixel size.
 	end
 	saveConfig()
@@ -1072,7 +1051,7 @@ local thumbCache = {}
 local thumbInFlight = {}
 local function applyThumbnail(imageObj, entry)
 	if entry.gameId then
-		imageObj.Image = "rbxthumb://type=GameIcon&id=" .. tostring(entry.gameId) .. "&w=150&h=150"
+		imageObj.Image = "rbxthumb://type=GameIcon&id=" .. tostring(entry.gameId) .. "&w=256&h=256"
 		return
 	end
 	local id = entry.placeId
@@ -1213,98 +1192,75 @@ local function tryLaunch(entry, feedbackBtn, feedbackIcon)
 		end)
 	end
 end
--- Rows read as two lines: name over what it does, so the list is scannable
--- without hovering. Category and state sit right, actions at the far edge.
-local ROW_H, ROW_STEP = 60, 66
-local function makeGameRow(parent, entry, y, width)
+-- A game is a cover first: art, name, what it does. A grid of them is scannable at a glance.
+local TILE_MIN, TILE_GAP, TILE_TEXT = 184, 14, 82
+local function makeGameTile(parent, entry)
 	local ready = canLaunch(entry)
-	local row = card(parent, UDim2.new(1, width or 0, 0, ROW_H), UDim2.fromOffset(0, y))
-	if ready then row:FindFirstChildOfClass("UIStroke").Color = C.accent end
-	local icon = mk("ImageLabel", {
-		Size = UDim2.fromOffset(44, 44), Position = UDim2.fromOffset(8, 8),
-		BackgroundColor3 = C.panel,
+	local tile = card(parent, UDim2.fromOffset(TILE_MIN, 200))
+	tile.Name = "R3ST_Tile"
+	if ready then tile:FindFirstChildOfClass("UIStroke").Color = C.moon end
+	local cover = mk("ImageLabel", {
+		Name = "R3ST_Cover", Size = UDim2.new(1, 0, 1, -TILE_TEXT), BackgroundColor3 = C.row,
 		BorderSizePixel = 0, ScaleType = Enum.ScaleType.Crop,
-		ImageTransparency = ready and 0 or 0.35,
-	}, row)
-	round(icon, 9)
-	applyThumbnail(icon, entry)
-	local title =
-		label(row, entry.name, UDim2.new(1, -340, 0, 22), UDim2.fromOffset(64, 9), 16, C.text, true)
+	}, tile)
+	round(cover, 12)
+	applyThumbnail(cover, entry)
+	-- The art melts into the card, so the name never sits under a hard seam.
+	local melt = mk("Frame", { Size = UDim2.new(1, 0, 0, 44), Position = UDim2.new(0, 0, 1, -TILE_TEXT - 43),
+		BackgroundColor3 = C.card, BorderSizePixel = 0 }, tile)
+	mk("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(1, 0) }, melt)
+	local title = label(tile, entry.name, UDim2.new(1, -28, 0, 20), UDim2.new(0, 14, 1, -TILE_TEXT + 2), 15, C.text, true)
 	title.TextTruncate = Enum.TextTruncate.AtEnd
-	local description = label(
-		row,
-		entry.desc or "",
-		UDim2.new(1, -340, 0, 18), UDim2.fromOffset(64, 32), 13,
-		C.dim
-	)
-	description.TextTruncate = Enum.TextTruncate.AtEnd
-	description.Font = FONT.body
-	local status = label(
-		row,
-		ready and "Supported here" or "Join to use",
-		UDim2.fromOffset(104, 24), UDim2.new(1, -96, 0.5, 0), 13,
-		ready and C.good or C.dim, ready
-	)
-	status.AnchorPoint = Vector2.new(1, 0.5)
-	status.TextXAlignment = Enum.TextXAlignment.Right
-	local category = mk("TextLabel", {
-		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -212, 0.5, 0),
-		Size = UDim2.fromOffset(0, 26), AutomaticSize = Enum.AutomaticSize.X,
-		BackgroundColor3 = C.row, BorderSizePixel = 0, Text = entry.cat or "",
-		TextColor3 = C.dim, Font = FONT.semi, TextSize = 12,
-	}, row)
-	round(category, 13)
-	local kind = shared.picture(category, (entry.cat or ""):lower(), 20, UDim2.new(0, -23, 0.5, 0), Vector2.new(0, 0.5))
-	mk("UIPadding", { PaddingLeft = UDim.new(0, kind and 29 or 11), PaddingRight = UDim.new(0, 11) }, category)
-	local function layoutRow()
-		local w = row.AbsoluteSize.X
-		category.Visible = w >= 640 and (entry.cat or "") ~= ""
-		status.Visible = w >= 440
-		local reserve = category.Visible and 336 or (status.Visible and 212 or 100)
-		title.Size = UDim2.new(1, -(64 + reserve), 0, 22)
-		description.Size = UDim2.new(1, -(64 + reserve), 0, 18)
+	local description = label(tile, entry.desc or "", UDim2.new(1, -28, 0, 34), UDim2.new(0, 14, 1, -TILE_TEXT + 28), 13, C.dim)
+	description.TextWrapped, description.TextTruncate = true, Enum.TextTruncate.AtEnd
+	description.TextYAlignment, description.Font = Enum.TextYAlignment.Top, FONT.body
+	if ready then
+		local tag = mk("TextLabel", { Name = "R3ST_Ready", Position = UDim2.fromOffset(10, 10), Size = UDim2.fromOffset(0, 22),
+			AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = C.moon, BorderSizePixel = 0, Text = "Playing",
+			TextColor3 = C.onMoon, Font = FONT.bold, TextSize = 12, ZIndex = 2 }, tile)
+		round(tag, 11)
+		mk("UIPadding", { PaddingLeft = UDim.new(0, 9), PaddingRight = UDim.new(0, 9) }, tag)
 	end
-	connect(row:GetPropertyChangedSignal("AbsoluteSize"), layoutRow)
-	layoutRow()
+	local tileHit = mk("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+		Text = "", AutoButtonColor = false, ZIndex = 2 }, tile)
 	local starred = state.favorites[entry.id] and true or false
-	local fav, favIcon = iconButton(
-		row,
-		starred and "starOn" or "star",
-		UDim2.fromOffset(38, 38), UDim2.new(1, -88, 0, 11),
-		starred and C.warn or C.dim
-	)
+	local fav, favIcon = iconButton(tile, starred and "starOn" or "star", UDim2.fromOffset(30, 30),
+		UDim2.new(1, -40, 0, 10), starred and C.warn or C.text)
+	fav.BackgroundTransparency = 0.25
 	UIKit.raise(fav, 3)
-	local play, playIcon = iconButton(
-		row,
-		ready and "play" or "copy",
-		UDim2.fromOffset(38, 38), UDim2.new(1, -46, 0, 11),
-		ready and C.accentText or C.dim
-	)
+	local play, playIcon = iconButton(tile, ready and "play" or "copy", UDim2.fromOffset(30, 30),
+		UDim2.new(1, -76, 0, 10), C.text)
+	play.BackgroundTransparency = 0.25
 	UIKit.raise(play, 3)
 	play:SetAttribute("R3ST_Label", ready and "Open" or "Copy game link")
-	local rowHit = mk("TextButton", {
-		Size = UDim2.new(1, -96, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, Text = "",
-		AutoButtonColor = false, ZIndex = 1,
-	}, row)
-	local function toggleFav()
+	connect(fav.Activated, function()
 		state.favorites[entry.id] = (not state.favorites[entry.id]) or nil
 		local on = state.favorites[entry.id] and true or false
-		if favIcon then
-			iconSet(favIcon, on and "starOn" or "star", on and C.warn or C.dim)
-		else
-			fav.Text = ""
-		end
+		iconSet(favIcon, on and "starOn" or "star", on and C.warn or C.text)
+		if favIcon then UIKit.raise(favIcon, 3) end
 		saveConfig(true)
 		if rowRefresh.Favorites then rowRefresh.Favorites() end
 		if rowRefresh.Home then rowRefresh.Home() end
+	end)
+	local function launch() tryLaunch(entry, play, playIcon) end
+	connect(play.Activated, launch)
+	interactive(tileHit, tile, "raised", ready and { edge = function() return C.moon end } or nil)
+	connect(tileHit.Activated, launch)
+	return tile
+end
+-- Places tiles in as many equal columns as fit; returns the height they take.
+local function layoutTiles(list, tiles)
+	local width = list.AbsoluteSize.X - 8 -- the scrollbar's lane
+	local columns = math.max(1, math.floor((width + TILE_GAP) / (TILE_MIN + TILE_GAP)))
+	local w = math.floor((width - TILE_GAP * (columns - 1)) / columns)
+	local h = math.floor(math.min(w, 260) * 0.64) + TILE_TEXT
+	for i, tile in ipairs(tiles) do
+		tile.Size = UDim2.fromOffset(w - 2, h)
+		tile.Position = UDim2.fromOffset(1 + (i - 1) % columns * (w + TILE_GAP), 1 + (i - 1) // columns * (h + TILE_GAP))
 	end
-	connect(fav.Activated, toggleFav)
-	local function launchFromRow() tryLaunch(entry, play, playIcon) end
-	connect(play.Activated, launchFromRow)
-	interactive(rowHit, row, "raised",
-		ready and { edge = function() return C.accent end } or nil)
-	connect(rowHit.Activated, launchFromRow)
-	return row
+	local height = math.ceil(#tiles / columns) * (h + TILE_GAP)
+	list.CanvasSize = UDim2.fromOffset(0, height)
+	return height
 end
 local function scrollList(parent, pos, size)
 	local list = mk("ScrollingFrame", {
@@ -1319,17 +1275,11 @@ local function emptyState(parent, title, body, iconName, action)
 	card.Name = "R3ST_EmptyState"
 	-- Icon tile on the left so an empty page reads as intentional, not broken.
 	local tile = mk("Frame", {
-		Size = UDim2.fromOffset(40, 40), Position = UDim2.fromOffset(16, 18),
-		BackgroundColor3 = C.accentSoft, BorderSizePixel = 0,
+		Size = UDim2.fromOffset(48, 48), Position = UDim2.fromOffset(20, 20),
+		BackgroundColor3 = C.row, BorderSizePixel = 0,
 	}, card)
-	round(tile, 10)
-	local art = ({ search = "find", starOn = "favorites", clock = "recent", info = "about" })[iconName or "info"]
-	if art and shared.picture(tile, art, 60, UDim2.fromScale(0.5, 0.5), Vector2.new(0.5, 0.5)) then
-		tile.BackgroundTransparency, tile.Position = 1, UDim2.fromOffset(18, 24)
-	else
-		icon(tile, iconName or "info", 20, C.accentText, UDim2.fromScale(0.5, 0.5),
-			Vector2.new(0.5, 0.5))
-	end
+	round(tile, 12)
+	icon(tile, iconName or "info", 22, C.text, UDim2.fromScale(0.5, 0.5), Vector2.new(0.5, 0.5))
 	label(card, title, UDim2.new(1, -104, 0, 24), UDim2.fromOffset(88, 14), 16, C.text, true)
 	local b = label(card, body, UDim2.new(1, -104, 0, 40), UDim2.fromOffset(88, 40), 13, C.dim)
 	b.TextWrapped = true
@@ -1433,128 +1383,49 @@ mk("UIListLayout", {
 	SortOrder = Enum.SortOrder.LayoutOrder, VerticalAlignment = Enum.VerticalAlignment.Center,
 }, chipStrip)
 -- Hero: what the Hub can do in this server, over the moonrise.
-local HERO_H = 112
+local HERO_H = 148
 local featured = mk("Frame", {
 	Name = "R3ST_Hero", Size = UDim2.new(1, -48, 0, HERO_H), Position = UDim2.fromOffset(24, 164),
 	BackgroundTransparency = 1, BorderSizePixel = 0,
 }, home)
 local hero = mk("CanvasGroup", { Size = UDim2.new(1, 0, 0, HERO_H), BackgroundColor3 = C.bg, BorderSizePixel = 0 }, featured)
 round(hero, 12)
-stroke(hero)
+stroke(hero).Color = C.lineSoft
 if UIKit.art then
 	shared.heroArt = mk("ImageLabel", {
-		Name = "R3ST_HeroArt", ImageColor3 = Color3.fromRGB(225, 225, 235), Size = UDim2.new(1, 18, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0,
+		Name = "R3ST_HeroArt", Size = UDim2.new(1, 18, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0,
 		Image = UIKit.art.ids.banner, ScaleType = Enum.ScaleType.Crop,
 	}, hero)
 end
 do
 	local tile = mk("ImageLabel", {
-		Size = UDim2.fromOffset(72, 72), Position = UDim2.fromOffset(20, 20), BackgroundColor3 = C.row,
+		Size = UDim2.fromOffset(92, 92), Position = UDim2.fromOffset(28, 28), BackgroundColor3 = C.row,
 		BackgroundTransparency = activeEntry and 0 or 1, BorderSizePixel = 0, ScaleType = Enum.ScaleType.Crop,
 		ZIndex = 2,
 	}, hero)
 	if activeEntry then
-		round(tile, 14)
-		stroke(tile).Color = C.accentText
+		round(tile, 16)
 		applyThumbnail(tile, activeEntry)
 	else
 		tile.ImageTransparency = 1
-		if not shared.picture(tile, "games", 80, UDim2.fromScale(0.5, 0.5), Vector2.new(0.5, 0.5)) then
-			icon(tile, "grid", 32, C.accentText, UDim2.fromScale(0.5, 0.5), Vector2.new(0.5, 0.5))
-		end
+		icon(tile, "grid", 40, C.dim, UDim2.fromScale(0.5, 0.5), Vector2.new(0.5, 0.5))
 	end
 	local function line(text, y, h, size, color, bold)
-		local t = label(hero, text, UDim2.new(0.62, -112, 0, h), UDim2.fromOffset(112, y), size, color, bold)
+		local t = label(hero, text, UDim2.new(0.6, -144, 0, h), UDim2.fromOffset(144, y), size, color, bold)
 		t.TextTruncate, t.ZIndex = Enum.TextTruncate.AtEnd, 2
 		return t
 	end
-	line(activeEntry and "Playing now" or "Nothing for this server", 19, 18, 13, activeEntry and C.dawn or C.dim, true)
-	line(activeEntry and activeEntry.name or "Pick a game", 37, 30, 24, C.text, true).Font = FONT.heavy
+	line(activeEntry and "Playing now" or "Nothing for this server", 32, 18, 13, activeEntry and C.dawn or C.dim, true)
+	line(activeEntry and activeEntry.name or "Pick a game", 51, 34, 28, C.text, true).Font = FONT.heavy
 	line(activeEntry and (activeEntry.desc or "Works in this server.") or "Copy a link below, join it, then load the Hub.",
-		70, 20, 14, C.dim)
+		91, 20, 14, C.dim)
 	if activeEntry then
-		local open = primaryButton(hero, "Open", UDim2.fromOffset(120, 36), UDim2.new(1, -138, 1, -52))
+		local open = primaryButton(hero, "Open", UDim2.fromOffset(124, 38), UDim2.new(1, -148, 1, -62))
 		open.TextSize = 15
 		UIKit.raise(open, 3)
 		connect(open.Activated, function() openGame(activeEntry) end)
 	end
 end
-local featuredScroll = mk("ScrollingFrame", {
-	Position = UDim2.fromOffset(-6, HERO_H + 10), Size = UDim2.new(1, 6, 0, 102),
-	BackgroundTransparency = 1,
-	BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = C.lineStrong,
-	ScrollingDirection = Enum.ScrollingDirection.X, Active = true, CanvasSize = UDim2.new(),
-}, featured)
-local function makeFeaturedCard(parent, entry, index)
-	local x = 6 + (index - 1) * 150
-	local ready = canLaunch(entry)
-	local card = card(parent, UDim2.fromOffset(142, 96), UDim2.fromOffset(x, 1), true)
-	local thumb = mk("ImageLabel", {
-		Size = UDim2.new(1, 0, 0, 70), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Crop,
-		ImageTransparency = ready and 0 or 0.35,
-	}, card)
-	applyThumbnail(thumb, entry)
-	-- Scrim: fades the art into the card so the title never sits on a hard seam.
-	local scrim = mk("Frame", {
-		Size = UDim2.new(1, 0, 0, 30), Position = UDim2.fromOffset(0, 41),
-		BackgroundColor3 = C.raised, BorderSizePixel = 0,
-	}, card)
-	mk("UIGradient", {
-		Rotation = 90,
-		Transparency = NumberSequence.new(1, 0),
-	}, scrim)
-	local name =
-		label(card, entry.name, UDim2.new(1, -16, 0, 22), UDim2.new(0, 8, 1, -25), 14, C.text, true)
-	name.TextTruncate = Enum.TextTruncate.AtEnd
-	name.Active = false
-	local badge = mk("TextLabel", {
-		Size = UDim2.fromOffset(26, 26), Position = UDim2.new(1, -32, 0, 6),
-		BackgroundColor3 = ready and C.accent or Color3.new(),
-		BackgroundTransparency = ready and 0 or 0.35, Text = "",
-		TextColor3 = C.white,
-		Font = FONT.bold, TextSize = 12,
-	}, card)
-	round(badge, 13)
-	badge.Active = false
-	local badgeIcon = icon(
-		badge,
-		ready and "play" or "dash",
-		12, C.white, UDim2.fromScale(0.5, 0.5),
-		Vector2.new(0.5, 0.5)
-	)
-	if badgeIcon then UIKit.raise(badgeIcon, 3) end
-	connect(card.Activated, function() tryLaunch(entry, card, badgeIcon) end)
-	return card
-end
-local function refreshSession()
-	for _, child in ipairs(featuredScroll:GetChildren()) do
-		child:Destroy()
-	end
-	pruneConnections()
-	local order, seen = {}, {}
-	local function push(entry)
-		if entry and not seen[entry.id] and #order < 6 then
-			seen[entry.id] = true
-			order[#order + 1] = entry
-		end
-	end
-	if activeEntry then seen[activeEntry.id] = true end -- already the hero above
-	for _, entry in ipairs(REGISTRY) do
-		if state.favorites[entry.id] then push(entry) end
-	end
-	for _, id in ipairs(state.recent) do
-		push(entryById[id])
-	end
-	for i, entry in ipairs(order) do
-		makeFeaturedCard(featuredScroll, entry, i)
-	end
-	featuredScroll.CanvasSize = UDim2.fromOffset(6 + #order * 150, 0)
-	-- No starred or recent game needs no shelf: give the space to the list.
-	shared.shelf = #order > 0
-	if shared.homeLayout then shared.homeLayout() end
-end
-rowRefresh.Home = refreshSession
-refreshSession()
 local resultCount = label(
 	home,
 	"All games · " .. tostring(registryCount),
@@ -1562,17 +1433,20 @@ local resultCount = label(
 	true
 )
 local allList = scrollList(home, UDim2.fromOffset(24, 396), UDim2.new(1, -48, 1, -420))
-local gameRows = {}
--- Games playable in this server float to the top; the rest keep registry order.
-local homeOrder = {}
+local gameTiles = {}
 for _, entry in ipairs(REGISTRY) do
-	if canLaunch(entry) then homeOrder[#homeOrder + 1] = entry end
+	gameTiles[entry.name] = makeGameTile(allList, entry)
 end
-for _, entry in ipairs(REGISTRY) do
-	if not canLaunch(entry) then homeOrder[#homeOrder + 1] = entry end
-end
-for _, entry in ipairs(homeOrder) do
-	gameRows[entry.name] = makeGameRow(allList, entry, 0, -8)
+-- Playable here first, then starred games, then registry order.
+local function homeOrder()
+	local out = {}
+	for rank = 1, 3 do
+		for _, entry in ipairs(REGISTRY) do
+			local own = canLaunch(entry) and 1 or (state.favorites[entry.id] and 2 or 3)
+			if own == rank then out[#out + 1] = entry end
+		end
+	end
+	return out
 end
 local homeFilter = { cat = "All", first = nil, chips = {} }
 local noResults = emptyState(allList, "No matching games",
@@ -1583,27 +1457,26 @@ noResults.Visible = false
 local function refreshHomeList()
 	local q = string.lower(search.Text):match("^%s*(.-)%s*$")
 	searchClear.Visible = search.Text ~= ""
-	local y, shown = 0, 0
+	local shown = {}
 	homeFilter.first = nil
-	for _, entry in ipairs(homeOrder) do
-		local row = gameRows[entry.name]
+	for _, entry in ipairs(homeOrder()) do
+		local tile = gameTiles[entry.name]
 		local hit = (homeFilter.cat == "All" or entry.cat == homeFilter.cat) and (q == ""
 			or string.find(string.lower(entry.name), q, 1, true) ~= nil
 			or string.find(string.lower(entry.cat or ""), q, 1, true) ~= nil
 			or string.find(string.lower(entry.desc or ""), q, 1, true) ~= nil)
-		row.Visible = hit
+		tile.Visible = hit
 		if hit then
 			homeFilter.first = homeFilter.first or entry
-			row.Position = UDim2.fromOffset(0, y)
-			y += ROW_STEP
-			shown += 1
+			shown[#shown + 1] = tile
 		end
 	end
-	noResults.Visible = shown == 0
-	allList.CanvasSize = UDim2.fromOffset(0, shown == 0 and 160 or y)
+	noResults.Visible = #shown == 0
+	layoutTiles(allList, shown)
+	if #shown == 0 then allList.CanvasSize = UDim2.fromOffset(0, 160) end
 	local scope = homeFilter.cat == "All" and "All games" or homeFilter.cat
-	resultCount.Text = (shown == registryCount) and (scope .. " · " .. tostring(shown))
-		or (scope .. " · " .. tostring(shown) .. " of " .. tostring(registryCount))
+	resultCount.Text = (#shown == registryCount) and (scope .. " · " .. tostring(#shown))
+		or (scope .. " · " .. tostring(#shown) .. " of " .. tostring(registryCount))
 end
 do
 	local cats, counts = { "All" }, { All = registryCount }
@@ -1615,10 +1488,10 @@ do
 	local function paintChips()
 		for name, chip in pairs(homeFilter.chips) do
 			local on = name == homeFilter.cat
-			tween(chip, { BackgroundColor3 = on and C.accent or C.card,
-				TextColor3 = on and C.white or C.dim }, MOTION.fast)
+			tween(chip, { BackgroundColor3 = on and C.moon or C.card,
+				TextColor3 = on and C.onMoon or C.dim }, MOTION.fast)
 			chip:SetAttribute("R3ST_Selected", on)
-			chip:FindFirstChildOfClass("UIStroke").Color = on and C.accent or C.line
+			chip:FindFirstChildOfClass("UIStroke").Color = on and C.moon or C.lineSoft
 		end
 	end
 	for i, name in ipairs(cats) do
@@ -1631,11 +1504,7 @@ do
 		}, chipStrip)
 		round(chip, 16)
 		stroke(chip)
-		local kind = shared.picture(chip, name:lower(), 22, UDim2.new(0, -26, 0.5, 0), Vector2.new(0, 0.5))
-		if kind then
-			kind.Active = false
-		end
-		mk("UIPadding", { PaddingLeft = UDim.new(0, kind and 34 or 14), PaddingRight = UDim.new(0, 14) }, chip)
+		mk("UIPadding", { PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14) }, chip)
 		homeFilter.chips[name] = chip
 		connect(chip.MouseEnter, function()
 			if homeFilter.cat ~= name then tween(chip, { TextColor3 = C.text }, MOTION.fast) end
@@ -1659,6 +1528,8 @@ do
 	paintChips()
 end
 refreshHomeList()
+rowRefresh.Home = refreshHomeList
+connect(allList:GetPropertyChangedSignal("AbsoluteSize"), refreshHomeList)
 connect(search:GetPropertyChangedSignal("Text"), refreshHomeList)
 -- Enter launches the top match, so search works as a quick launcher.
 connect(search.FocusLost, function(enter)
@@ -1674,24 +1545,28 @@ rowRefresh.Favorites = function()
 		child:Destroy()
 	end
 	pruneConnections()
-	local y = 0
+	local tiles = {}
 	for _, entry in ipairs(REGISTRY) do
 		if state.favorites[entry.id] then
-			makeGameRow(favList, entry, y, -8)
-			y += ROW_STEP
+			tiles[#tiles + 1] = makeGameTile(favList, entry)
 		end
 	end
-	if y == 0 then
+	if #tiles == 0 then
 		emptyState(
 			favList, "Nothing starred yet",
 			"Star games on Home to keep them close.",
 			"starOn", { label = "Browse games", run = function() setPage("Home") end }
 		)
-		y = 160
+		favList.CanvasSize = UDim2.fromOffset(0, 160)
+	else
+		layoutTiles(favList, tiles)
 	end
-	favList.CanvasSize = UDim2.fromOffset(0, y)
+	shared.favTiles = tiles
 end
 rowRefresh.Favorites()
+connect(favList:GetPropertyChangedSignal("AbsoluteSize"), function()
+	if #shared.favTiles > 0 then layoutTiles(favList, shared.favTiles) end
+end)
 local recentPage = newPage("Recent")
 pageHeader(recentPage, "Recent", "Last 8 successfully loaded modules, newest first.")
 local recentList = scrollList(recentPage, UDim2.fromOffset(24, 96), UDim2.new(1, -48, 1, -160))
@@ -1700,26 +1575,30 @@ local function refreshRecent()
 		child:Destroy()
 	end
 	pruneConnections()
-	local y = 0
+	local tiles = {}
 	for _, id in ipairs(state.recent) do
 		local entry = entryById[id]
 		if entry then
-			makeGameRow(recentList, entry, y, -8)
-			y += ROW_STEP
+			tiles[#tiles + 1] = makeGameTile(recentList, entry)
 		end
 	end
-	if y == 0 then
+	if #tiles == 0 then
 		emptyState(
 			recentList, "No launches recorded",
 			"Modules appear here after they load successfully.",
 			"clock", { label = "Browse games", run = function() setPage("Home") end }
 		)
-		y = 160
+		recentList.CanvasSize = UDim2.fromOffset(0, 160)
+	else
+		layoutTiles(recentList, tiles)
 	end
-	recentList.CanvasSize = UDim2.fromOffset(0, y)
+	shared.recentTiles = tiles
 end
 refreshRecent()
 rowRefresh.Recent = refreshRecent
+connect(recentList:GetPropertyChangedSignal("AbsoluteSize"), function()
+	if #shared.recentTiles > 0 then layoutTiles(recentList, shared.recentTiles) end
+end)
 local clearRecent =
 	button(recentPage, "Clear history", UDim2.fromOffset(160, 34), UDim2.new(0, 24, 1, -52))
 connect(clearRecent.Activated, function()
@@ -1817,12 +1696,12 @@ do
 			return nil
 		end
 		local find = field(p, "R3ST_Find", "Find a setting (Ctrl+F)", UDim2.fromOffset(240, 28),
-			UDim2.new(1, -434, 0, 9))
-		local results = card(p, UDim2.fromOffset(330, 40), UDim2.new(1, -524, 0, 42))
+			UDim2.new(1, -434, 0, 17))
+		local results = card(p, UDim2.fromOffset(330, 40), UDim2.new(1, -524, 0, 50))
 		results.Name, results.Visible = "R3ST_FindResults", false
-		local setups = button(p, "Setups", UDim2.fromOffset(84, 28), UDim2.new(1, -186, 0, 9))
+		local setups = button(p, "Setups", UDim2.fromOffset(84, 28), UDim2.new(1, -186, 0, 17))
 		setups.Name, setups.TextSize = "R3ST_Setups", 13
-		local panel = card(p, UDim2.fromOffset(380, 330), UDim2.new(1, -482, 0, 42))
+		local panel = card(p, UDim2.fromOffset(380, 330), UDim2.new(1, -482, 0, 50))
 		panel.Name, panel.Visible = "R3ST_SetupPanel", false
 		local matches = {}
 		local function closeResults()
@@ -1956,6 +1835,8 @@ do
 			if panel.Visible then paint() end
 		end)
 		shared.focusFind = function() find:CaptureFocus() end
+		UIKit.raise(find, 6)
+		UIKit.raise(setups, 6)
 	end
 end
 local function makeHostPage(name, entry, subtitle)
@@ -1966,18 +1847,19 @@ local function makeHostPage(name, entry, subtitle)
 		UDim2.fromOffset(20, 10), 14, C.dim)
 	status.Visible = false
 	status.TextTruncate = Enum.TextTruncate.AtEnd
-	local reload = button(p, "Reload", UDim2.fromOffset(84, 28), UDim2.new(1, -96, 0, 9))
+	local reload = button(p, "Reload", UDim2.fromOffset(84, 28), UDim2.new(1, -96, 0, 17))
 	reload.TextSize = 13
 	reload.Name = "R3ST_Reload_" .. tostring(entry.id)
 	reload:SetAttribute("R3ST_Reload", tostring(entry.id))
+	UIKit.raise(reload, 6)
 	if entry.placeId then shared.moduleTools(p, entry) end
 	local host, ancestryConnection
 	local function ensureHost()
 		if host and host.Parent == p then return host end
 		local rebuild = host ~= nil
 		host = mk("Frame", {
-			Name = "R3ST_Host_" .. tostring(entry.id), Position = UDim2.fromOffset(8, 46),
-			Size = UDim2.new(1, -16, 1, -54), BackgroundTransparency = 1, BorderSizePixel = 0,
+			Name = "R3ST_Host_" .. tostring(entry.id), Position = UDim2.fromOffset(8, 50),
+			Size = UDim2.new(1, -16, 1, -58), BackgroundTransparency = 1, BorderSizePixel = 0,
 			ClipsDescendants = true,
 		}, p)
 		host:SetAttribute("R3ST_Host", tostring(entry.id))
@@ -1997,6 +1879,19 @@ local function makeHostPage(name, entry, subtitle)
 	ensureHost()
 	p:SetAttribute("R3ST_HostPage", tostring(entry.id))
 	hostPages[entry.id] = { page = p, host = host, reload = reload, entry = entry }
+	-- A kit module's header leaves its right end free, so the controls above share that line.
+	-- Anything else (old panels, narrow windows, messages) keeps the strip to itself.
+	local function fitHost()
+		local owner
+		for _, child in ipairs(host:GetChildren()) do owner = owner or UIKit.shells[child] end
+		local tools = entry.placeId and 446 or 108
+		local joined = owner ~= nil and owner.reserveHeader ~= nil and not status.Visible
+			and p.AbsoluteSize.X >= tools + 340
+		host.Position = UDim2.fromOffset(8, joined and 0 or 50)
+		host.Size = UDim2.new(1, -16, 1, joined and -8 or -58)
+		if owner and owner.reserveHeader then owner.reserveHeader(joined and tools - 12 or 0) end
+	end
+	connect(p:GetPropertyChangedSignal("AbsoluteSize"), fitHost)
 	local function mount(force)
 		-- A module that unloaded itself is mounted again instead of leaving an empty page.
 		if mountedModules[entry.id] and G[entry.gkey] ~= nil and not force then return true end
@@ -2030,6 +1925,7 @@ local function makeHostPage(name, entry, subtitle)
 				emptyState(ensureHost(), "Could not load " .. entry.file, tostring(err))
 			end
 		end
+		fitHost()
 		return ok, err
 	end
 	connect(reload.Activated, function() shared.reloadLatest(reload) end)
@@ -2102,10 +1998,10 @@ local settingsScroll =
 	scrollList(settings, UDim2.fromOffset(SPACE.xl, 96), UDim2.new(1, -2 * SPACE.xl, 1, -120))
 local function applyTheme(name)
 	-- RGB ladders: bg, panel, raised, row, line, rowHover, lineSoft, lineStrong.
-	-- Midnight is the kit's own night blue; Slate leans blue; Carbon is neutral.
+	-- Midnight is the kit's own graphite; Slate leans blue; Carbon is neutral.
 	local LADDERS = {
-		Midnight = { { 10, 11, 22 }, { 17, 18, 34 }, { 26, 28, 50 }, { 37, 40, 68 }, { 51, 55, 90 },
-			{ 49, 53, 88 }, { 36, 39, 64 }, { 96, 104, 160 } },
+		Midnight = { { 12, 12, 16 }, { 20, 20, 26 }, { 29, 29, 37 }, { 42, 42, 53 }, { 48, 48, 60 },
+			{ 55, 55, 69 }, { 38, 38, 48 }, { 94, 95, 114 } },
 		Slate = { { 16, 19, 26 }, { 24, 28, 38 }, { 33, 38, 51 }, { 44, 50, 66 }, { 60, 68, 88 },
 			{ 56, 64, 83 }, { 42, 48, 63 }, { 98, 108, 136 } },
 		Carbon = { { 10, 10, 10 }, { 19, 19, 19 }, { 28, 28, 28 }, { 39, 39, 39 }, { 54, 54, 54 },
@@ -2152,7 +2048,6 @@ local function applyTheme(name)
 		C[k] = v
 	end
 	root.BackgroundColor3 = C.bg
-	if shared.veil then shared.veil.ImageTransparency = ({ Midnight = 0.15, Slate = 0.7, Carbon = 1 })[name] end
 	state.theme = name
 end
 if UIKit then
@@ -2321,7 +2216,7 @@ do
 	}
 	-- Newest first; keep it to what a player would notice.
 	local news = {
-		"A new look: moonlit colors, carved icons that move, and switches that are little moons.",
+		"A new look: calm graphite, bright moonlight, and game covers instead of a long list.",
 		"Reload now loads the newest version of the whole Hub.",
 		"Find any setting in a game: press Ctrl+F on its page.",
 		"Setups: save how a game is set up, switch back, or send it to a friend as a code.",
@@ -2428,47 +2323,42 @@ do
 	aboutBody.CanvasSize = UDim2.fromOffset(0, y + 184)
 end
 do
-	-- Each group opens with a small-caps heading instead of a bare rule, so the
+	-- Each group opens with a quiet heading instead of a bare rule, so the
 	-- sidebar reads as Playing / Library / Tools / Hub at a glance.
 	if activeEntry then
-		navOrder[#navOrder + 1] = { "", "-", "PLAYING" }
+		navOrder[#navOrder + 1] = { "", "-", "Playing" }
 		navOrder[#navOrder + 1] = { "dot", activeEntry.name }
 	end
 	for _, group in ipairs({
-		{ "LIBRARY", { "home", "Home" }, { "starOn", "Favorites" }, { "clock", "Recent" } },
-		{ "TOOLS", { "terminal", "Admin" }, { "anims", "Anims" } },
-		{ "HUB", { "gear", "Settings" }, { "info", "About" } },
+		{ "Library", { "home", "Home" }, { "starOn", "Favorites" }, { "clock", "Recent" } },
+		{ "Tools", { "terminal", "Admin" }, { "anims", "Anims" } },
+		{ "Hub", { "gear", "Settings" }, { "info", "About" } },
 	}) do
 		navOrder[#navOrder + 1] = { "", "-", group[1] }
 		for i = 2, #group do
 			navOrder[#navOrder + 1] = group[i]
 		end
 	end
-	local y = 6
+	local y = 0
 	local glide = mk("Frame", {
-		Name = "R3ST_NavGlide", Size = UDim2.new(1, -18, 0, 40), Position = UDim2.fromOffset(9, 0),
-		BackgroundColor3 = C.accentSoft, BorderSizePixel = 0, Visible = false, ZIndex = 1,
+		Name = "R3ST_NavGlide", Size = UDim2.new(1, -4, 0, 36), Position = UDim2.fromOffset(4, 0),
+		BackgroundColor3 = C.card, BorderSizePixel = 0, Visible = false, ZIndex = 1,
 	}, sidebar)
-	round(glide, 9)
-	round(mk("Frame", {
-		Name = "R3ST_GlideBar", BackgroundColor3 = C.accent, BorderSizePixel = 0,
-		AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0),
-		Size = UDim2.new(0, 3, 0, 20), ZIndex = 1,
-	}, glide), 2)
+	round(glide, 8)
 	for _, item in ipairs(navOrder) do
 		if item[2] == "-" then
 			local heading = label(sidebar, item[3] or "", UDim2.new(1, -40, 0, 16),
-				UDim2.fromOffset(20, y + 12), 11, C.faint, true)
+				UDim2.fromOffset(16, y + 14), 12, C.faint)
 			heading.Name = "R3ST_NavHeading"
-			y += 34
+			y += 36
 		else
 			local b = mk("TextButton", {
-				Size = UDim2.new(1, -18, 0, 40), Position = UDim2.fromOffset(9, y),
-				BackgroundColor3 = C.panel,
+				Size = UDim2.new(1, -4, 0, 36), Position = UDim2.fromOffset(4, y),
+				BackgroundColor3 = C.bg,
 				BorderSizePixel = 0, Text = "", TextColor3 = C.dim, Font = FONT.semi,
 				TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, AutoButtonColor = false,
 			}, sidebar)
-			round(b, 9)
+			round(b, 8)
 			local navIcon
 			if activeEntry and item[2] == activeEntry.name then
 				local art = mk("ImageLabel", { Name = "R3ST_GameIcon", Size = UDim2.fromOffset(22, 22),
@@ -2477,66 +2367,46 @@ do
 				round(art, 6)
 				applyThumbnail(art, activeEntry)
 			else
-				local art = UIKit.sprite(b, "icon:" .. item[2]:lower(), { name = "R3ST_Icon", size = 28,
-					pos = UDim2.new(0, 6, 0.5, 0), anchor = Vector2.new(0, 0.5) })
-				if art then
-					shared.navArt = shared.navArt or {}
-					shared.navArt[item[2]] = art
-					connect(b.MouseEnter, function()
-						UIKit.wink(art)
-						tween(art, { ImageTransparency = 0 }, MOTION.fast)
-					end)
-					connect(b.MouseLeave, function()
-						tween(art, { ImageTransparency = state.page == item[2] and 0 or 0.38 }, MOTION.fast)
-					end)
-				else
-					navIcon = icon(b, item[1], 17, C.dim, UDim2.new(0, 12, 0.5, 0), Vector2.new(0, 0.5))
-				end
+				navIcon = icon(b, item[1], 18, C.dim, UDim2.new(0, 12, 0.5, 0), Vector2.new(0, 0.5))
 			end
 			local navText =
-				label(b, item[2], UDim2.new(1, -48, 1, 0), UDim2.fromOffset(41, 0), 15, C.dim)
+				label(b, item[2], UDim2.new(1, -52, 1, 0), UDim2.fromOffset(42, 0), 15, C.dim)
 			navText.TextYAlignment = Enum.TextYAlignment.Center
 			navText.TextTruncate = Enum.TextTruncate.AtEnd
 			navText.Active = false
 			b:SetAttribute("R3ST_Nav", item[2])
 			navLabels[item[2]] = navText
 			navIcons[item[2]] = navIcon
-			mk("Frame", {
-				Name = "R3ST_Active", BackgroundColor3 = C.accent, BorderSizePixel = 0,
-				AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, -6, 0.5, 0),
-				Size = UDim2.new(0, 3, 0, 0),
-			}, b)
-			round(b:FindFirstChild("R3ST_Active"), 2)
-			interactive(b, b, function() return state.page == item[2] and C.accentSoft or C.panel end, {
-				hover = function() return state.page == item[2] and C.accentSoft or C.row end,
+			interactive(b, b, function() return state.page == item[2] and C.card or C.bg end, {
+				hover = function() return C.card end,
 				edge = function() return C.line end,
 			})
 			navButtons[item[2]] = b
 			connect(b.Activated, function() setPage(item[2]) end)
-			y += 44
+			y += 38
 		end
 	end
 	mk("Frame", {
-		Size = UDim2.new(1, -24, 0, 1), Position = UDim2.fromOffset(SPACE.md, y + SPACE.md),
+		Size = UDim2.new(1, -28, 0, 1), Position = UDim2.fromOffset(SPACE.lg, y + SPACE.lg),
 		BackgroundColor3 = C.lineSoft, BorderSizePixel = 0,
 	}, sidebar)
 	local dot = mk("Frame", {
-		Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(20, y + 34),
+		Size = UDim2.fromOffset(6, 6), Position = UDim2.fromOffset(17, y + 38),
 		BackgroundColor3 = activeEntry and C.good or C.faint, BorderSizePixel = 0,
 	}, sidebar)
 	round(dot, 4)
 	label(
 		sidebar,
 		activeEntry and "Ready in this game" or "Game not supported",
-		UDim2.fromOffset(130, 18), UDim2.fromOffset(36, y + 29), 13,
-		activeEntry and C.good or C.dim, true
+		UDim2.fromOffset(140, 18), UDim2.fromOffset(32, y + 32), 13,
+		activeEntry and C.text or C.dim
 	)
 	-- Shortcut legend: the hub's hotkeys are otherwise invisible.
 	local keys = label(
 		sidebar,
 		"",
-		UDim2.fromOffset(140, 50), UDim2.fromOffset(20, y + 54), 12,
-		C.dim
+		UDim2.fromOffset(150, 54), UDim2.fromOffset(16, y + 58), 12,
+		C.faint
 	)
 	keys.TextYAlignment = Enum.TextYAlignment.Top
 	keys.LineHeight = 1.15
@@ -2545,13 +2415,7 @@ do
 		keys.Text = "Ctrl+B  sidebar\nCtrl+F  search\n" .. (state.hideKey == "RightShift" and "RShift" or state.hideKey) .. "  hide hub"
 	end
 	shared.paintKeys()
-	label(
-		sidebar,
-		"build " .. BUILD_VERSION,
-		UDim2.fromOffset(140, 16), UDim2.fromOffset(20, y + 110), 11,
-		C.faint or C.dim
-	).Font = FONT.mono
-	sidebar.CanvasSize = UDim2.fromOffset(0, y + 136)
+	sidebar.CanvasSize = UDim2.fromOffset(0, y + 116)
 end
 do
 	local VirtualUser = game:GetService("VirtualUser")
@@ -2932,7 +2796,7 @@ connect(UIS.InputBegan, function(i, gp)
 end)
 do
 	local navToggle =
-		iconButton(header, "menu", UDim2.fromOffset(36, 34), UDim2.fromOffset(14, 15))
+		bareButton("menu", UDim2.fromOffset(16, 15))
 	navToggle.Name = "ToggleNavigation"
 	local menuIcon = navToggle:FindFirstChild("R3ST_Icon")
 	if menuIcon and #menuIcon:GetChildren() == 0 then
@@ -2946,12 +2810,11 @@ do
 	shared.homeLayout = function()
 		local h = root.Size.Y.Offset
 		featured.Visible = h >= 560
-		featuredScroll.Visible = shared.shelf and h >= 640
-		featured.Size = UDim2.new(1, -48, 0, featuredScroll.Visible and HERO_H + 112 or HERO_H)
-		local top = featured.Visible and 164 + featured.Size.Y.Offset + 12 or 164
+		featured.Size = UDim2.new(1, -48, 0, HERO_H)
+		local top = featured.Visible and 164 + HERO_H + 14 or 160
 		resultCount.Position = UDim2.fromOffset(24, top)
 		allList.Position = UDim2.fromOffset(24, top + 30)
-		allList.Size = UDim2.new(1, -48, 1, -(top + 54))
+		allList.Size = UDim2.new(1, -40, 1, -(top + 30))
 	end
 	local navTicket = 0
 	local lastW, lastH, lastHidden, lastMinimized
