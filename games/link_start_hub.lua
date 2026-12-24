@@ -1,4 +1,4 @@
--- Link Start Hub v2026-12-14.1 (2026-12-14)
+-- Link Start Hub v2026-12-14.10 (2026-12-14)
 -- Rungs 1/2: replicated state and owned overlays. Automation calls native client
 -- functions (rung 6 indirectly); all automation boots OFF each session.
 -- Capture 126607615038559 / 2026-12-07T09:43:13Z, collection PASS:
@@ -7,7 +7,7 @@
 -- Server sees native block/sprint/gather/fishing/prompt actions, not new protocols.
 -- No movement tolerance is established: no speed/CFrame writes or remote travel.
 -- Re-inject safe: owned cleanup; End = unload, F8 = panic.
-local BUILD_VERSION = "2026-12-14.1"
+local BUILD_VERSION = "2026-12-14.10"
 if game.GameId ~= 10773025436 or game.PlaceId ~= 126607615038559 then return end
 local G, GKEY = getgenv(), "__LINK_START_HUB"
 local HOST = G.__R3ST_HOST
@@ -25,9 +25,9 @@ local CS = game:GetService("CollectionService")
 local RS = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local Http = game:GetService("HttpService")
-local CFG = {Mobs = true, QuestPriority = true, Nodes = false, Locations = true, Forges = false, ForgesRedOnly = true,
+local CFG = {Mobs = true, QuestPriority = true, Nodes = false, Players = false, Locations = true, Forges = false, ForgesRedOnly = true,
     AutoParry = false, AutoCollect = false, AutoStrike = false, AutoSprint = false,
-    AutoFish = false, AutoClash = false, FaceAttacker = true, AutoDodge = false, Distance = 600, Lead = 100, Jitter = 20, MaxLabels = 60}
+    AutoFish = false, AutoClash = false, AutoDodge = false, BossOpenings = true, Distance = 1500, Lead = 100, Jitter = 20, MaxLabels = 60}
 local sessionKeys = {AutoParry = true, AutoDodge = true, AutoCollect = true, AutoStrike = true,
     AutoSprint = true, AutoFish = true, AutoClash = true}
 local FILE = "link_start_config.json"
@@ -154,6 +154,23 @@ local function reelHold(state, data)
     local braking = state.speed * math.abs(state.speed) / math.max(2 * accel, 0.001)
     return state.fish - state.at > braking
 end
+-- Player swings: flat distance expected at contact, closing at the relative approach speed over the
+-- remaining time plus the attacker's view lag. X#1934 (flat 18.9) and X#1989 (flat 26.0) were
+-- rejected at reach 9 and then hit; a static distance check misses running players.
+-- Boss opening: a basic swing locks ~0.9 s (windup .48 + motion .12 + postDelay .05 + endlag .24,
+-- CombatConfig 0669:215) and startBlock refuses while it runs (1521:6141). Illfang's fastest next
+-- impact after `recover` is .55 s (AxeChopAgain, MobData 1306); combo attacks may chain after
+-- gap .1, so wait .35 s for a follow-up telegraph first. Returns the window a swing may START in.
+local SWING_LOCK, NEXT_TELL, PRESS_LEAD = 0.9, 0.55, 0.1
+local function bossOpening(hitAt, recover, combo)
+    local from = hitAt + (combo and 0.35 or 0.05)
+    local to = hitAt + (recover or 0) + NEXT_TELL - SWING_LOCK - PRESS_LEAD
+    if to <= from then return nil end
+    return from, to
+end
+local function playerContactFlat(flat, closing, window)
+    return flat - math.max(closing, 0) * math.max(window, 0)
+end
 local function parryDue(now, due, last, cooldown, lead)
     return now >= due - lead and now <= due + 0.06 and now - last >= cooldown
 end
@@ -198,7 +215,8 @@ local function mobPlan(attack, windup, hold)
     if TRAVEL[kind] then reach = math.min(math.max(reach, num(attack.maxRange) or 0), 40) end
     reach = reach + math.min((num(attack.walk) or 0) * (windup + 0.25), 8)
     local plan = {kind = kind, reach = reach, noAuto = attack.noAutoParry == true, defense = dodge and "dodge" or "parry", tell = tell,
-        auto = num(attack.autoParry), anyFacing = attack.anyFacing == true}
+        auto = num(attack.autoParry), anyFacing = attack.anyFacing == true,
+        recover = num(attack.recover), combo = type(attack.combo) == "table"}
     if kind == "charge" then
         plan.start = base; plan.speed = num(attack.speed) or 40; plan.duration = num(attack.duration) or 0.6
         plan.reach = (num(attack.width) or 4) / 2 + 2.5; plan.times = {}
@@ -289,7 +307,7 @@ local function resolveAdapters()
         CombatClient = {startBlock = true, stopBlock = true, toggleSprint = true, attackDown = true, cancelSwing = true, tryDodge = true, tryFeintM1 = true},
         GatherClient = {findTarget = true, start = true, strike = true},
         MobClient = {attackOf = true},
-        FishingClient = {press = true, stepReel = true},
+        FishingClient = {press = true, release = true, stepReel = true},
     }
     local needed, found = 0, 0
     for _, names in pairs(wanted) do
@@ -368,7 +386,7 @@ local function visual(object, part, title, color, highlight)
     local row = visuals[object]
     if not row then
         local tag = Instance.new("BillboardGui")
-        tag.Name = "LinkStartLabel"; tag.Size = UDim2.fromOffset(230, 38)
+        tag.Name = "LinkStartLabel"; tag.Size = UDim2.fromOffset(260, 56)
         tag.AlwaysOnTop = true; tag.LightInfluence = 0; tag.StudsOffsetWorldSpace = Vector3.new(0, 3.5, 0)
         tag.Parent = layer
         local text = Instance.new("TextLabel")
@@ -382,12 +400,20 @@ local function visual(object, part, title, color, highlight)
         end
     end
     row.tag.Adornee = part; row.text.Text = title; row.text.TextColor3 = color
-    if row.highlight then row.highlight.FillColor = color; row.highlight.OutlineColor = color end
+    if row.highlight then
+        -- "outline": white edge only (player ESP); otherwise tinted fill + outline.
+        local outline = highlight == "outline"
+        row.highlight.FillColor = color; row.highlight.FillTransparency = outline and 1 or 0.82
+        row.highlight.OutlineColor = outline and Color3.new(1, 1, 1) or color
+    end
 end
 local function partOf(object)
     if object:IsA("BasePart") then return object end
     if object:IsA("Model") then return object.PrimaryPart or object:FindFirstChildWhichIsA("BasePart", true) end
 end
+local nodeNote, visualError = nil, nil
+local RARE = Color3.fromRGB(200, 110, 255)
+local bossOpen, bossGuardOn = {}, false
 local function updateVisuals(root)
     local candidates, seen = {}, {}
     local needs, items = questNeeds(QuestState, QuestData)
@@ -411,7 +437,29 @@ local function updateVisuals(root)
                 local hp = handle:GetAttribute("Health")
                 if type(hp) == "number" then name ..= "  " .. math.ceil(hp) .. " HP" end
                 if priority > 0 then name = (priority == 2 and "MAIN QUEST · " or "QUEST · ") .. name end
-                add(model, partOf(model), name, priority, priority > 0 and GOLD or BLUE, true)
+                local color = priority > 0 and GOLD or BLUE
+                if type(def) == "table" and def.boss then
+                    -- Boss state from the live threat plan (MobData attack via telegraph), the
+                    -- opening window and StunnedUntil: tells when to respect vs punish.
+                    local row, open = threats[handle], bossOpen[handle]
+                    local now = os.clock()
+                    local stun = handle:GetAttribute("StunnedUntil") or model:GetAttribute("StunnedUntil")
+                    local state
+                    if row and row.plan and row.hits and row.hits[1] and not row.hits[#row.hits].result and now <= row.untilAt then
+                        if row.plan.defense == "dodge" then state, color = "DANGER " .. row.label .. ": dodge", Color3.fromRGB(255, 60, 60)
+                        elseif row.plan.start then state, color = "RUSH " .. row.label .. ": hold block", Color3.fromRGB(255, 140, 40)
+                        else state, color = "PARRY " .. row.label, Color3.fromRGB(255, 220, 60) end
+                    elseif type(stun) == "number" and stun > workspace:GetServerTimeNow() then
+                        state, color = "STUNNED: free hits", Color3.fromRGB(80, 255, 120)
+                    elseif open and now >= open.from and now <= open.to then
+                        state, color = "OPENING: M1 now", Color3.fromRGB(80, 255, 120)
+                    else
+                        state, color = "NEUTRAL: wait", Color3.fromRGB(220, 220, 220)
+                    end
+                    name = state .. "\n" .. name
+                    priority = math.max(priority, 2)
+                end
+                add(model, partOf(model), name, priority, color, true)
             end
         end
     end
@@ -428,12 +476,46 @@ local function updateVisuals(root)
                 if item then priorityNodes[id] = items[item] end
             end
         end
+        -- GatherClient indexes GatherNode Models by GetPivot (1579:175); streamed-out nodes stay tagged
+        -- outside workspace, so filter like QuestWaypoint (1702:210).
+        local tagged, live, noPart, before = 0, 0, 0, #candidates
         for _, node in ipairs(CS:GetTagged("GatherNode")) do
+            tagged += 1
             local id = node:GetAttribute("Node")
             local priority = priorityNodes[id] or 0
-            if (CFG.Nodes or priority > 0) and node:GetAttribute("Depleted") ~= true then
-                local name = (priority > 0 and "QUEST · " or "") .. (id or node.Name)
-                add(node, partOf(node), name, priority, priority > 0 and GOLD or GREEN, false)
+            if (CFG.Nodes or priority > 0) and node:GetAttribute("Depleted") ~= true and node:IsDescendantOf(workspace) then
+                live += 1
+                local part = partOf(node)
+                if not part then noPart += 1 end
+                -- Rare: node proficiency >= 40 (LifeSkillData node defs 0745:4633).
+                local def = LifeData and LifeData.node and id and LifeData.node(id)
+                local rare = type(def) == "table" and (def.proficiency or 0) >= 40
+                local name = (priority > 0 and "QUEST · " or "") .. (rare and "★ " or "") .. (def and def.name or id or node.Name)
+                add(node, part, name, priority, priority > 0 and GOLD or rare and RARE or GREEN, false)
+            end
+        end
+        local note = string.format("nodes tagged=%d live=%d noPart=%d inRange=%d", tagged, live, noPart, #candidates - before)
+        if note ~= nodeNote and (tagged == 0 or live == 0 or #candidates == before or nodeNote == nil) then Log.info(note) end
+        nodeNote = note
+    end
+    if CFG.Players then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local char = plr ~= LP and plr.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if hrp and hum and hum.Health > 0 then
+                -- Player attributes Level/MaxHealth/Karma/WeaponId (attributes_catalog). Label tint:
+                -- green = lower level than us, red = higher, white = within 2.
+                local lvl, my = plr:GetAttribute("Level"), LP:GetAttribute("Level")
+                local maxHp = plr:GetAttribute("MaxHealth") or hum.MaxHealth
+                local tint = Color3.new(1, 1, 1)
+                if type(lvl) == "number" and type(my) == "number" then
+                    tint = lvl > my + 2 and Color3.fromRGB(255, 90, 90) or lvl < my - 2 and Color3.fromRGB(110, 255, 140) or tint
+                end
+                local karma = plr:GetAttribute("Karma")
+                local text = string.format("%s  Lv%s%s\n%d/%d HP · %s", plr.DisplayName, tostring(lvl or "?"),
+                    karma == "red" and " · RED" or "", math.ceil(hum.Health), math.ceil(maxHp), tostring(plr:GetAttribute("WeaponId") or "?"))
+                add(char, hrp, text, 0, tint, "outline")
             end
         end
     end
@@ -586,16 +668,6 @@ local function addThreat(key, row, plan, reason)
         Log.info(string.format("T#%d %s %s/%s hits=%d due=%dms reach=%.1f d=%.1f cal=%+dms", row.id, row.label, plan.kind, plan.defense or "parry",
             math.max(#plan.times, 1), math.floor(((plan.start or plan.times[1] or 0)) * 1000), plan.reach, d, math.floor(off * 1000)))
     end
-end
-local function faceToward(root, hum, pos)
-    -- Same yaw-only write the native LockOn makes every frame (0046:921), with its guards.
-    if not CFG.FaceAttacker or root:GetAttribute("Spinning") == true then return end
-    if LP.Character and LP.Character:GetAttribute("Ragdolled") == true then return end
-    if hum and hum.PlatformStand then return end
-    local flat = Vector3.new(pos.X - root.Position.X, 0, pos.Z - root.Position.Z)
-    if flat.Magnitude < 0.5 then return end
-    if root.CFrame.LookVector:Dot(flat.Unit) > 0.985 then return end
-    pcall(function() root.CFrame = CFrame.lookAt(root.Position, root.Position + flat.Unit) end)
 end
 local function facingDot(root, pos)
     local flat = Vector3.new(pos.X - root.Position.X, 0, pos.Z - root.Position.Z)
@@ -813,7 +885,7 @@ local function telegraph(kind, a, b, c, d, e)
     local resolved = MobState.resolve(handle)
     if not resolved or type(windup) ~= "number" then return end
     local model = (MobState.modelOf and MobState.modelOf(resolved)) or resolved
-    threats[resolved] = nil
+    threats[resolved] = nil; bossOpen[resolved] = nil
     local ok, attack = call("MobClient", "attackOf", model, attackId)
     if (not ok or not attack) and model ~= resolved then
         ok, attack = call("MobClient", "attackOf", resolved, attackId)
@@ -830,6 +902,7 @@ local function telegraph(kind, a, b, c, d, e)
         local hip = type(def) == "table" and type(def.hipHeight) == "number" and def.hipHeight or 0
         plan.yTol = 12 + hip
         plan.flat = TRAVEL[plan.kind] == true
+        plan.boss = type(def) == "table" and def.boss ~= nil
         -- A server zone already scheduled for this mob at the same moment is this attack.
         for key, row in pairs(threats) do
             if row.zone and row.handle == resolved and row.hits[1] and not row.hits[1].result
@@ -972,7 +1045,7 @@ local function pressBlock(row, hit, mode, now, root, pos, early)
     else
         local last = hit.at
         for _, other in ipairs(row.hits) do if not other.result and other.at > last then last = other.at end end
-        ownedBlock = {at = last + 0.15, mode = "block"}
+        ownedBlock = {at = last + (row.plan.start and 0.3 or 0.15), mode = "block"}
     end
     lastPress = {id = row.id, at = now}
     Log.info(string.format("P#%d %s h%d %s early=%dms rtt=%dms d=%.1f face=%.2f native=%s%s", row.id, row.label,
@@ -1003,10 +1076,43 @@ local function dodgeHit(row, hit, now, root, hum, pos)
         table.find(row.hits, hit) or 0, tostring(row.plan.tell or "?"), math.floor((hit.at - now) * 1000),
         math.floor(pingLead() * 1000), (pos - root.Position).Magnitude))
 end
+-- Boss stunned (posture break/parry stun) long enough for a full swing: free to attack.
+local function bossStunned(handle, model)
+    local t = workspace:GetServerTimeNow() + SWING_LOCK
+    for _, inst in ipairs({handle, model}) do
+        local v = inst and inst:GetAttribute("StunnedUntil")
+        if type(v) == "number" and v >= t then return true end
+    end
+    return false
+end
+local function bossGuard(now, root)
+    -- R#3962/4473/4563/4570/4577: Illfang hits landed while our own M1 refused the block.
+    -- Near a boss, M1 is sunk except inside an opening after its attack, or while it is stunned.
+    if not (CFG.BossOpenings and CFG.AutoParry and MobState and MobData) then return false end
+    for _, handle in ipairs(MobState.handles()) do
+        local model = MobState.modelOf(handle)
+        local id = handle:GetAttribute("MobId") or (model and model:GetAttribute("MobId"))
+        local def = id and MobData[id]
+        if type(def) == "table" and def.boss and handle:GetAttribute("Dead") ~= true then
+            local part = model and partOf(model)
+            if part and (part.Position - root.Position).Magnitude <= 70 then
+                local open = bossOpen[handle]
+                if not (open and now >= open.from and now <= open.to) and not bossStunned(handle, model) then
+                    if not bossGuardOn then bossGuardOn = true; Log.info("B boss guard on " .. tostring(def.name or id)) end
+                    return true
+                end
+            end
+        end
+    end
+    if bossGuardOn then bossGuardOn = false; Log.info("B boss guard off (opening/stun/out of range)") end
+    return false
+end
 local function combatStep(now, root, hum)
     if ownedBlock and now >= ownedBlock.at then releaseBlock() end
     -- True while a parry/block is due within one M1 cycle: new swings would make startBlock refuse.
     local guard = false
+    -- Sink M1 for a full swing lock before contact, not .6 s: P#592/609/640 (due 1010 ms) were
+    -- refused because a swing started between telegraph and contact-.6 s still locked at press.
     summary(false)
     local lead = CFG.Lead / 1000 + pingLead()
     -- Contact ~100 ms into the 0.3 s iFrames (CombatConfig.Dodge 0669:2812), after one round trip.
@@ -1014,6 +1120,11 @@ local function combatStep(now, root, hum)
     for key, row in pairs(threats) do
         local pos = positionOf(row)
         if now > row.untilAt or (row.model and not row.model.Parent) or not pos then
+            local last = row.hits[#row.hits]
+            if row.plan and row.plan.boss and row.handle and last then
+                local from, to = bossOpening(last.at, row.plan.recover, row.plan.combo)
+                if from then bossOpen[row.handle] = {from = from, to = to} end
+            end
             for i, hit in ipairs(row.hits) do
                 if hit.pressAt and not hit.result then
                     local outcome = hit.mode == "dodge" and "evaded" or "none"
@@ -1029,18 +1140,27 @@ local function combatStep(now, root, hum)
                 local at = chargeImpact(row.chargeStart, plan.speed, plan.duration, plan.reach, delta.Magnitude)
                 if at then
                     row.projected = at
-                    if now >= at - lead - 0.05 then
+                    if now >= at - lead - 0.3 then
                         row.hits[1] = {at = at, raw = at - offsetFor(row.label)}
                     end
                 end
             end
             for _, hit in ipairs(row.hits) do
-                if (plan.defense == "dodge" and CFG.AutoDodge or plan.defense ~= "dodge" and CFG.AutoParry) and not hit.result and now >= hit.at - 0.6 and now <= hit.at + 0.05
+                if (plan.defense == "dodge" and CFG.AutoDodge or plan.defense ~= "dodge" and CFG.AutoParry) and not hit.result and now >= hit.at - (SWING_LOCK + PRESS_LEAD + 0.05) and now <= hit.at + 0.05
                     and (plan.start ~= nil or delta.Magnitude <= plan.reach + 8) then guard = true end
+                if not hit.mode and not hit.earlyFeint and plan.defense ~= "dodge" and CFG.AutoParry
+                    and now >= hit.at - 0.6 and delta.Magnitude <= plan.reach + 14
+                    and adapters.CombatClient and adapters.CombatClient.tryFeintM1 then
+                    -- R#456/479/877/1017: our own M1 had passed its hit frame by press time, so the
+                    -- feint (allowed only before it, 1521:5749) failed. Feint at telegraph instead.
+                    hit.earlyFeint = true
+                    -- tryFeintM1 returns nothing; it is a no-op unless mid-M1 before the hit frame.
+                    call("CombatClient", "tryFeintM1")
+                end
                 if not hit.mode then
                     if hit.jitter == nil then hit.jitter, hit.miss = parryJitter(CFG.Jitter) end
-                    local hitLead = math.clamp((plan.defense == "dodge" and dodgeLead or lead) + hit.jitter, 0.01, 0.45)
-                    if plan.defense ~= "dodge" and now >= hit.at - hitLead - 0.25 and not plan.anyFacing then faceToward(root, hum, pos) end
+                    -- Charges landed 109-209 ms before projection (R#4075/4363/4493/4533 Rush): press .2 s earlier and hold.
+                    local hitLead = math.clamp((plan.defense == "dodge" and dodgeLead or lead) + hit.jitter + (plan.start and 0.2 or 0), 0.01, 0.45)
                     if now > hit.at + 0.06 then
                         hit.mode = "late"
                     elseif now >= hit.at - hitLead and now >= (hit.nextTry or 0) then
@@ -1050,14 +1170,23 @@ local function combatStep(now, root, hum)
                         if plan.start ~= nil then
                             -- Charges: chargeImpact gates timing; still refuse presses the dash cannot reach.
                             inRange = inRange and flat <= plan.reach + (plan.speed or 40) * math.max(hit.at - now, 0) + 6
+                        elseif row.isPlayer then
+                            local hrp = row.model and row.model:FindFirstChild("HumanoidRootPart")
+                            local rel = (hrp and hrp.AssemblyLinearVelocity or Vector3.zero) - (root.AssemblyLinearVelocity or Vector3.zero)
+                            local closing = flat > 0.01 and -(rel.X * delta.X + rel.Z * delta.Z) / flat or 0
+                            local window = math.max(hit.at - now, 0) + 2 * pingLead() + 0.15
+                            hit.contact = playerContactFlat(flat, closing, window)
+                            -- X#931 RunSlash contact=21.5 at reach 9 still hit: running swings lunge.
+                            inRange = inRange and hit.contact <= plan.reach + 14
                         else
                             inRange = inRange and flat <= plan.reach + 8
                         end
                         if not inRange then
                             hit.mode = "out"
                             if flat <= 60 then
-                                Log.info(string.format("X#%d %s h%d out flat=%.1f dy=%.1f reach=%.1f ytol=%.1f", row.id, row.label,
-                                    table.find(row.hits, hit) or 0, flat, delta.Y, plan.reach, plan.yTol or 12))
+                                Log.info(string.format("X#%d %s h%d out flat=%.1f dy=%.1f reach=%.1f ytol=%.1f%s", row.id, row.label,
+                                    table.find(row.hits, hit) or 0, flat, delta.Y, plan.reach, plan.yTol or 12,
+                                    hit.contact and string.format(" contact=%.1f", hit.contact) or ""))
                             end
                         elseif LifeState.gathering or LifeState.fishing then
                             hit.mode = "busy"
@@ -1068,6 +1197,7 @@ local function combatStep(now, root, hum)
                         else
                             local mode = hitMode(hit.at, lastParried[key], autoWindow(plan), plan.noAuto,
                                 now - lastParry >= parryCooldown(), hit.miss)
+                            if plan.start and mode == "parry" then mode = "block" end
                             if mode == "auto" then
                                 hit.mode = "auto"; bump(row.label, "auto")
                             else
@@ -1075,15 +1205,30 @@ local function combatStep(now, root, hum)
                             end
                         end
                     end
-                elseif hit.pressAt and plan.defense ~= "dodge" and not hit.result and now <= hit.at + 0.12 and not plan.anyFacing then
-                    faceToward(root, hum, pos)
                 end
             end
         end
     end
     return guard
 end
+-- Recast = native cast key: press() starts the charge, release() casts at power
+-- (t - .15)/.75 along the facing (FishingClient 1564:1100,1064,976). Armed by the player's own Cast.
+local fishCast = {armed = false, at = 0, pos = nil, refused = 0, releaseAt = nil}
+local function recastStep(now)
+    local _, hum, root = character()
+    if not (fishCast.armed and root) then fishCast.releaseAt = nil; return end
+    if fishCast.pos and (root.Position - fishCast.pos).Magnitude > 6 or (hum and hum.MoveDirection.Magnitude > 0.1) then
+        fishCast.armed = false; fishCast.releaseAt = nil; Log.info("F recast disarmed: moved"); return
+    end
+    if fishCast.releaseAt then
+        if now >= fishCast.releaseAt then fishCast.releaseAt = nil; call("FishingClient", "release") end
+    elseif fishCast.at > 0 and now >= fishCast.at and not LifeState.fishing and not LifeState.gathering then
+        fishCast.at = 0
+        if call("FishingClient", "press") then fishCast.releaseAt = now + 0.15 + 0.75 * (0.8 + math.random() * 0.2) end
+    end
+end
 local function fishingStep(now)
+    if CFG.AutoFish then recastStep(now) else fishCast.armed = false; fishCast.releaseAt = nil end
     if not CFG.AutoFish or not LifeState.fishing then nextHook = 0; releaseFish(); return end
     local panel = findFishPanel()
     if fishState and fishKeys and panel and panel.Visible then
@@ -1133,6 +1278,7 @@ local function step()
         nextHook = 0; table.clear(threats); releaseBlock(); releaseFish(); stopSprint(); setClashGuard(false); return
     end
     local parryGuard = combatStep(now, root, hum)
+    if bossGuard(now, root) then parryGuard = true end
     local ringOn = CFG.AutoClash and CombatHUD and clashState and CombatHUD.ringOn() or false
     setClashGuard(ringOn or parryGuard)
     if ringOn and clashLoggedToken ~= clashState.token then
@@ -1171,7 +1317,11 @@ local function step()
         if ok and target then call("GatherClient", "start", target) end
     end
     fishingStep(now)
-    if now >= refreshAt then refreshAt = now + 0.2; pcall(updateVisuals, root) end
+    if now >= refreshAt then refreshAt = now + 0.2; 
+        local ok, err = pcall(updateVisuals, root)
+        local note = not ok and tostring(err) or nil
+        if note ~= visualError then visualError = note; if note then Log.err("ESP update failed: " .. note) end end
+    end
 end
 local function indexGate(object)
     if object:IsA("ProximityPrompt") and object.Name == "Teleport"
@@ -1248,7 +1398,7 @@ local function boot()
                     if value then nextSprint = 0 else stopSprint() end
                 end
                 if key == "AutoStrike" and not value then beat = nil end
-                if key == "AutoFish" and not value then releaseFish(); nextHook = 0 end
+                if key == "AutoFish" and not value then releaseFish(); nextHook = 0; fishCast.armed = false; fishCast.releaseAt = nil end
                 if not sessionKeys[key] then refreshAt = 0 end
                 Log.info(key .. "=" .. tostring(value)); return true
             end}
@@ -1273,7 +1423,7 @@ local function boot()
     W.section(combat, "Timed defense")
     toggle(combat, "AutoParry", "Auto parry", "Every parryable mob and player hit; held block when the parry is on cooldown.")
     toggle(combat, "AutoDodge", "Auto dodge unblockables", "Native dodge key action for red/purple tells, timed into the i-frames.")
-    toggle(combat, "FaceAttacker", "Face attacker for parries", "Turn toward the attacker just before contact, like native lock-on.")
+    toggle(combat, "BossOpenings", "Boss: swing only in openings", "Near a boss, M1 only goes out right after its attack or while it is stunned, so your swing never blocks the next parry.")
     toggle(combat, "AutoClash", "Auto clash skill checks", "Press once at each native ring arc; no attack spam outside the ring.")
     W.slider(combat, {key = "Lead", label = "Parry lead (ms)", min = 30, max = 160, step = 5,
         get = function() return CFG.Lead end, set = function(v) CFG.Lead = v end})
@@ -1287,10 +1437,11 @@ local function boot()
     toggle(esp, "Mobs", "Mob ESP", "Names, observed health and distance.")
     toggle(esp, "QuestPriority", "Quest priority ESP", "Unfinished active objectives; main quests rank first.")
     toggle(esp, "Nodes", "Resource and loot node ESP", "Loaded, non-depleted gathering nodes.")
+    toggle(esp, "Players", "Player ESP", "White outline, name and health on other players.")
     toggle(esp, "Forges", "Forge ESP", "Every smithing forge on this floor, any distance. Red = usable with a red name (outside the town wall); grey = inside the town wall.")
     toggle(esp, "ForgesRedOnly", "Forges: hide red-blocked", "While your name is red, hide forges inside the town wall.")
     toggle(esp, "Locations", "Quest destination", "Follows the game's current tracked destination.")
-    W.slider(esp, {key = "Distance", label = "ESP range", min = 50, max = 2500, step = 50,
+    W.slider(esp, {key = "Distance", label = "ESP range", min = 50, max = 10000, step = 50,
         get = function() return CFG.Distance end, set = function(v) CFG.Distance = v end})
     W.slider(esp, {key = "MaxLabels", label = "Maximum visible labels", min = 10, max = 100, step = 5,
         get = function() return CFG.MaxLabels end, set = function(v) CFG.MaxLabels = v end})
@@ -1298,7 +1449,7 @@ local function boot()
     W.section(skills, "Gathering and fishing")
     toggle(skills, "AutoCollect", "Auto collect nearby nodes", "Uses native reach, tools and requirements; includes Looting nodes.")
     toggle(skills, "AutoStrike", "Auto gathering skill checks", "Strike once per server beat for mining, lumbering and gathering.")
-    toggle(skills, "AutoFish", "Auto hook and reel", "Start a cast normally; follows the fish and manages tension.")
+    toggle(skills, "AutoFish", "Auto fish", "Cast once yourself; hooks, reels, and recasts from the same spot until you move or the game refuses.")
     W.statusRow(skills, function() return LifeState.gathering and "Gathering" or LifeState.fishing and "Fishing" or "Ready for nearby resources" end)
     local travel = Shell.page("Travel")
     W.section(travel, "Teleport gates")
@@ -1322,7 +1473,22 @@ local function boot()
         telegraph(kind, ...)
     end)
     connect(remotes.LifeSkillEvent.OnClientEvent, function(kind, char, node, at)
+        if kind == "Refused" and fishCast.armed then
+            fishCast.refused += 1
+            Log.info("F refused: " .. tostring(char) .. " (" .. fishCast.refused .. ")")
+            if fishCast.refused >= 2 then fishCast.armed = false; Log.info("F recast disarmed: refused twice") end
+        end
         if char ~= LP.Character then return end
+        if kind == "Cast" and CFG.AutoFish then
+            local _, _, root = character()
+            fishCast.armed = true; fishCast.refused = 0; fishCast.pos = root and root.Position
+        elseif kind == "Caught" then
+            Log.info(string.format("F caught %s perfect=%s", tostring(node), tostring(type(at) == "table" and at.perfect == true)))
+        end
+        if (kind == "Caught" or kind == "Stop") and CFG.AutoFish and fishCast.armed then
+            if kind == "Stop" then Log.info("F lost/stopped") end
+            fishCast.at = os.clock() + 1.6 + math.random() * 0.6
+        end
         if kind == "Beat" and type(at) == "number" and CFG.AutoStrike then beat = {at = at, char = char, node = node}
         elseif kind == "Bite" and CFG.AutoFish then nextHook = os.clock() + 0.12
         elseif kind == "Hooked" then nextHook = 0

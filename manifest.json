@@ -1,11 +1,11 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-14.0238",
-    "revision":  "2f2c3af479210e75932b9f5dbe6ad3a74a2ec39f",
+    "release":  "2026-12-23.2301",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
-                                  "sha256":  "b614101c6e11e9cc3bef7a62865c445e4c5706b2eb3c53f2bb92f0e2b4983fc2",
+                                  "sha256":  "ba5e5dd09ca63fa6c878484fbdb681a4236d8378520303f6f3eadf3d4c64abd8",
                                   "localName":  "hub.lua"
                               },
                   "r3st_runtime.lua":  {
@@ -205,9 +205,13 @@
                                                  "localName":  "abd_item_esp.lua"
                                              },
                   "games/link_start_hub.lua":  {
-                                                   "sha256":  "3c19ccfc4eb65af9a15c85d5bbf8ad5b3d8b3cc3bcf323d17dbcd2c7185dde71",
+                                                   "sha256":  "b528d08ef41ada1f3dde26760e60292a5553b2087014f0c6a4f503c4f9afe95a",
                                                    "localName":  "link_start_hub.lua"
                                                },
+                  "games/eleons_hub.lua":  {
+                                               "sha256":  "cfc7c14cd5760fab14b373035f29099f853bdfa2720172b33b3485aca5f839fa",
+                                               "localName":  "eleons_hub.lua"
+                                           },
                   "games/clover_hub.lua":  {
                                                "sha256":  "49631c34dca187a5f553220c9976723581f7febcb32048f7d8af2f8808a3f96a",
                                                "localName":  "clover_hub.lua"
@@ -493,6 +497,12 @@
                         "gameId":  10773025436,
                         "placeId":  126607615038559,
                         "path":  "games/link_start_hub.lua"
+                    },
+                    {
+                        "id":  "eleons",
+                        "gameId":  10066492989,
+                        "placeId":  135338626509366,
+                        "path":  "games/eleons_hub.lua"
                     },
                     {
                         "id":  "clover-rpg",

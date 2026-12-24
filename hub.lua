@@ -1,4 +1,5 @@
--- R3ST Hub v2026-12-13.2 (2026-12-13)
+-- R3ST Hub v2026-12-22.1 (2026-12-22)
+-- 2026-12-22.1: register Eleons autoplay, autoskip and rare ESP module.
 -- 2026-12-13.2: tag the Hub screen and remove orphaned RBXH_ windows after takeover.
 -- 2026-12-13.1: teardown is best-effort (never leaves the old Hub lingering); new Hub ends prior modules.
 -- .2: register PRIMAL: EVOLVED CLOVER (ESP + native auto eat/drink).
@@ -17,7 +18,7 @@
 -- Client UI shell. Re-inject safe; RightShift show/hide; K unload.
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
-local BUILD_VERSION = "2026-12-13.2"
+local BUILD_VERSION = "2026-12-22.1"
 local Runtime
 for _, path in ipairs({ "../scripts/r3st_runtime.lua", "r3st_runtime.lua", "scripts/r3st_runtime.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -449,6 +450,11 @@ local REGISTRY = {
 		placeId = 126607615038559, gameId = 10773025436,
 		file = "link_start_hub.lua", embed = true, gkey = "__LINK_START_HUB",
 		desc = "Timed mob parry, quest-priority ESP, native autosprint, gathering skill checks, hook/reel assist and teleport gates.",
+	},
+	{ id = "eleons", moduleKey = "Eleons", name = "Eleons", cat = "RPG",
+		placeId = 135338626509366, gameId = 10066492989,
+		file = "eleons_hub.lua", embed = true, gkey = "__ELEONS_HUB",
+		desc = "Full autoplay with a battle engine, auto grind, heal, catch and claims, autoskip, rare Eleon ESP and alerts.",
 	},
 	{ id = "clover-rpg", moduleKey = "CloverRPG", name = "Clover RPG", cat = "RPG",
 		placeId = 8248288152, placeIds = {8248288152, 8248164019}, gameId = 3164482049,
