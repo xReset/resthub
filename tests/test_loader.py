@@ -3,6 +3,7 @@
 Compilation and real SHA-256 checks are separate release-gate/network checks.
 This suite verifies routing, dependency staging and failure ordering, not Roblox.
 """
+import os
 import json
 from pathlib import Path
 import subprocess
@@ -10,7 +11,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-LUAU = ROOT.parent / "Potassium/tools/luau.exe"
+LUAU = Path(os.environ.get("POTASSIUM_SOURCE") or Path(__file__).absolute().parents[2] / "Potassium") / "tools/luau.exe"
 
 
 def literal(value):

@@ -6,6 +6,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
+$env:POTASSIUM_SOURCE = (Resolve-Path -LiteralPath $Source).ProviderPath  # the tests compare with what is released
 $Sync = Join-Path $PSScriptRoot "sync-from-potassium.ps1"
 function Invoke-Git { & git.exe -C $Root @args; if ($LASTEXITCODE -ne 0) { throw "git $args failed" } }
 

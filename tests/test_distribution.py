@@ -1,4 +1,5 @@
 """The public release must cover the canonical registry and shared dependencies."""
+import os
 import hashlib
 import importlib.util
 import json
@@ -7,7 +8,8 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT.parent / "Potassium"
+# Not resolve(): the clone may be reached through a folder link, away from its neighbour.
+SOURCE = Path(os.environ.get("POTASSIUM_SOURCE") or Path(__file__).absolute().parents[2] / "Potassium")
 spec = importlib.util.spec_from_file_location("public_registry", ROOT / "tools/registry.py")
 registry = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(registry)

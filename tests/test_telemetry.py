@@ -1,11 +1,12 @@
 """Run the actual telemetry client offline. All identifiers/configs are synthetic."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-LUAU = ROOT.parent / "Potassium/tools/luau.exe"
+LUAU = Path(os.environ.get("POTASSIUM_SOURCE") or Path(__file__).absolute().parents[2] / "Potassium") / "tools/luau.exe"
 SOURCE = (ROOT / "telemetry.lua").read_text(encoding="utf-8")
 
 
