@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-24.2 -- Quest autoplay, auto battle, autogrind, autoskip, ESP
+-- Eleons Hub v2026-12-24.3 -- Quest autoplay, auto battle, autogrind, autoskip, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -53,7 +53,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-24.2"
+local BUILD_VERSION = "2026-12-24.3"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -2459,12 +2459,16 @@ end
 -- A goal that failed to move on after two crossings must not bounce between servers all night.
 function Trip.can(goal)
 	if not Trip.armed or not CFG.changeServers or not (S.autoHunt or Trip.full()) then return false end
-	local same, all = 0, 0
+	local same, all, last = 0, 0, 0
 	for _, hop in ipairs(Trip.hops) do
+		last = math.max(last, tonumber(hop.at) or 0)
 		if os.time() - hop.at < 3600 then all = all + 1; if hop.goal == goal then same = same + 1 end end
 	end
 	-- Going back to a route with wild Eleons is what ends a dead end, so it may repeat more.
-	return same < (string.sub(goal, 1, 5) == "home:" and 5 or 2) and all < 10
+	local home = string.sub(goal, 1, 5) == "home:"
+	-- Every lost fight costs two changes (to the Lobby and back). Live 2026-12-24 06:09 the tenth one left a friend in the Lobby,
+	-- where nothing can be done, for the rest of the hour. Leaving a dead end is always allowed, three minutes apart.
+	return same < (home and 5 or 2) and all < 10 or home and os.time() - last >= 180
 end
 function Trip.aim(goal) Trip.goal = goal; Trip.save() end
 -- A dropped connection ends the night unless something joins again. Only plain network, idle
@@ -3665,7 +3669,9 @@ function Story.route(name) return name and lib("Sheets").Routes[name] or nil end
 -- Another host place means a real teleport to another server.
 function Story.sameServer(name)
 	local here, there = Story.route(Story.map()), Story.route(name)
-	return here ~= nil and there ~= nil and here.HostPlaceName == there.HostPlaceName
+	-- Right after joining the map is still unknown and only the server's name is there ("ForestArea", live 2026-12-24 05:59:26):
+	-- that counted as another server and every arrival used up a server change.
+	return there ~= nil and (here and here.HostPlaceName or Story.map()) == there.HostPlaceName
 end
 function Story.skip(key, seconds, why)
 	Story.bad[key] = os.clock() + seconds
@@ -4109,7 +4115,10 @@ function Story.ended(won, battle)
 	if Story.hunting() and Story.key == "npc:Victrious:" then Story.bossRuns = (Story.bossRuns or 0) + 1 return end
 	Story.lost = (Story.lost or 0) + 1
 	Story.train(leadLevel() + math.min(3, 1 + Story.lost), "lost a trainer battle", Story.beatenBy)
-	if Story.key then Story.skip(Story.key, 60, "lost the battle") end
+	-- A trainer nobody asked for can wait: a loss also throws us out to the Lobby (live 2026-12-24 06:06 and 06:09).
+	if Story.key then Story.skip(Story.key, string.sub(Story.key, 1, 8) == "trainer:" and 1800 or 60, "lost the battle") end
+	-- The teleport follows within seconds: write it down now or it is forgotten on arrival.
+	Trip.save()
 end
 -- A gym puzzle that is open (3753 started/completed tags) forgets every flower when the player leaves the gym:
 -- live 16:25:01 one trip wiped Pink, Red, Purple and Orange. Stay until it is done, half an hour at most.
@@ -4942,6 +4951,12 @@ function Story.betterRoute(level)
 	return Story.travel(best, "better levels")
 end
 
+-- Whatever is being looked for: a place without wild Eleons worth fighting (the Lobby) is no place to stay.
+function Story.leave(level)
+	local here = Story.map()
+	return Story.route(here) ~= nil and not Story.wildLevels(here) and Story.betterRoute(level)
+end
+
 -- ---------------------------------------------------------------- quest planner
 -- Reads the open quest step from the game's own rules (3122 rows, 3828 parsed conditions) and
 -- turns what is still missing into something to do: craft, catch, field, evolve, or a rule to keep.
@@ -5488,7 +5503,8 @@ function Story.trainer(root, level)
 	for _, trainer in ipairs(lib("Trainers").getTrainers()) do
 		local key, state = "trainer:" .. trainer.npcId, Rematch.getState(trainer.npcId)
 		local foe = Story.npcLevel(trainer.npcId)
-		local worth = foe and state ~= "cooldown" and (state == "undefeated" or foe >= level - 8)
+		-- Talking to an ally of Victrious starts the fight with Victrious himself (live 2026-12-24 06:09:15: 982 health, three on the field).
+		local worth = foe and not string.find(trainer.npcId, "^Victrious_Ally") and state ~= "cooldown" and (state == "undefeated" or foe >= level - 8)
 		local fits = worth and (foe <= level + 2 or foe <= level + 8 and Story.odds(trainer.npcId) ~= nil) and not Story.outmatched(trainer.npcId)
 		-- Far ones stream in and out: 85 changes of mind between Trainer5 and the grass (live 19:05 to 19:16).
 		local at = fits and positionOf(trainer.model)
@@ -5767,7 +5783,7 @@ function Story.tick(root)
 		if Story.sinking() then return grindTick(root) end
 		if Story.huntTick(root) then return true end
 		-- Nothing to do for the hunt itself right now (no plates yet): fights pay for them.
-		return S.autoHunt and grindTick(root) or false
+		return S.autoHunt and (Story.leave(level) or grindTick(root)) or false
 	end
 	if not Story.cache or now > Story.cacheUntil or Story.map() ~= Story.cacheMap then
 		S.goal = nil
@@ -5824,7 +5840,7 @@ function Story.tick(root)
 	elseif Story.need and Story.need.away then
 		if Story.seekRoute() then return true end
 	elseif Story.betterRoute(level) then return true end
-	return grindTick(root)
+	return Story.leave(level) or grindTick(root)
 end
 
 -- Answers a dialogue with more than one reply.
