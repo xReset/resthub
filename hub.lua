@@ -1,4 +1,5 @@
--- R3ST Hub v2026-12-24.2 (2026-12-24)
+-- R3ST Hub v2026-12-24.3 (2026-12-24)
+-- 2026-12-24.3: The Hub starts after you press Allow on a full-screen question.
 -- 2026-12-24.2: Logs of what the Hub does can be sent to the developer; asks once.
 -- 2026-12-24.1: Admin runs on its own Hub page for everyone; Anims works again; both survive a reload.
 -- 2026-12-23.4: Moonstone interface: Blender icons, moon switches, playing-now hero.
@@ -23,7 +24,7 @@
 -- Client UI shell. Re-inject safe; RightShift show/hide; K unload.
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
-local BUILD_VERSION = "2026-12-24.2"
+local BUILD_VERSION = "2026-12-24.3"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -2226,12 +2227,13 @@ if UIKit then
 		},
 		{
 			section = "Privacy", label = "Send logs", key = "shareErrors",
-			desc = "Errors and a log of what the Hub does go to the developer while you play. Names, IDs and folders are removed.",
+			desc = "Errors and a log of what the Hub does go to the developer while you play. Names, IDs and folders are removed. Needed to use the Hub: turning it off closes it.",
 			get = function() return shared.errors ~= nil and shared.errors.shared() == true and shared.errors.asked() end,
 			apply = function(value)
 				if not shared.errors then return false, "r3st_errors.lua is missing" end
-				if shared.closeConsent then shared.closeConsent() end
-				return shared.errors.setShare(value)
+				local ok, why = shared.errors.setShare(value)
+				if not value then task.defer(function() destroy() end) end
+				return ok, why
 			end,
 		},
 	}
@@ -2992,30 +2994,49 @@ do
 	connect(root:GetPropertyChangedSignal("Size"), function() layout(false) end)
 	layout(false)
 end
--- Asked once per PC, and once more if the yes was only for errors. Nothing new is uploaded before an answer.
-if shared.errors and not shared.errors.asked() then
-	local ask = card(root, UDim2.fromOffset(520, 124), UDim2.new(0.5, -260, 1, -148))
-	ask.Name, ask.ZIndex = "R3ST_ErrorConsent", 60
-	local title = label(ask, "Send logs to the developer?", UDim2.new(1, -32, 0, 20), UDim2.fromOffset(16, 12), 15, C.text, true)
-	local body = label(ask, "Errors and a log of what the Hub does are sent while you play, so problems get fixed without asking you. "
-		.. "Names, IDs and folders are removed. You can change this in Settings.",
-		UDim2.new(1, -32, 0, 34), UDim2.fromOffset(16, 36), 12, C.dim)
-	body.TextWrapped = true
-	local allow = primaryButton(ask, "Allow", UDim2.fromOffset(120, 30), UDim2.new(1, -136, 1, -42))
-	local deny = button(ask, "No thanks", UDim2.fromOffset(120, 30), UDim2.new(1, -264, 1, -42))
-	UIKit.raise(ask, 60)
-	for _, item in ipairs({ title, body, allow, deny }) do UIKit.raise(item, 61) end
-	icon(ask, "shield", 22, C.accentText, UDim2.fromOffset(16, 88))
-	function shared.closeConsent()
-		shared.closeConsent = nil
-		ask:Destroy()
+-- The Hub runs only for people who allow logs (owner decision 2026-12-24). Until then a screen covers everything,
+-- no module starts and nothing is uploaded. Without the reporter file there is nothing to allow, so nobody is locked out.
+shared.waiting = {}
+function shared.allowed()
+	return not shared.errors or (shared.errors.shared() == true and shared.errors.asked())
+end
+function shared.whenAllowed(fn)
+	if shared.allowed() then task.defer(fn) else table.insert(shared.waiting, fn) end
+end
+if not shared.allowed() then
+	local gate = Instance.new("TextButton")
+	gate.Name, gate.Text, gate.AutoButtonColor, gate.Modal = "R3ST_ErrorConsent", "", false, true
+	gate.Size, gate.BackgroundColor3, gate.BackgroundTransparency, gate.BorderSizePixel = UDim2.fromScale(1, 1), C.bg, 0, 0
+	gate.ZIndex, gate.Parent = 900, screen
+	local view = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize
+	local k = view and math.clamp(math.min(view.X / 820, view.Y / 500), 0.4, 1.4) or 1
+	local function px(n) return math.round(n * k) end
+	local panel = Instance.new("Frame")
+	panel.Size, panel.AnchorPoint, panel.Position = UDim2.fromOffset(px(760), px(440)), Vector2.new(0.5, 0.5), UDim2.fromScale(0.5, 0.5)
+	panel.BackgroundTransparency, panel.ZIndex, panel.Parent = 1, 901, gate
+	local function centred(text, y, height, size, color, bold)
+		local item = label(panel, text, UDim2.new(1, 0, 0, px(height)), UDim2.fromOffset(0, px(y)), px(size), color, bold)
+		item.TextXAlignment, item.TextWrapped = Enum.TextXAlignment.Center, true
 	end
-	local function answer(value)
-		shared.errors.setShare(value)
-		if shared.closeConsent then shared.closeConsent() end
-	end
-	connect(allow.Activated, function() answer(true) end)
-	connect(deny.Activated, function() answer(false) end)
+	icon(panel, "shield", px(64), C.accentText, UDim2.new(0.5, 0, 0, 0), Vector2.new(0.5, 0))
+	centred("PRESS ALLOW TO USE R3ST HUB", 80, 52, 42, C.text, true)
+	centred("The Hub sends its errors and a log of what it does to the developer, so problems get fixed without asking you.",
+		144, 56, 20, C.text)
+	centred("Player names, IDs and folders are removed. You can turn this off in Settings, which closes the Hub.", 212, 44, 16, C.dim)
+	local allow = primaryButton(panel, "ALLOW", UDim2.fromOffset(px(420), px(84)), UDim2.new(0.5, -px(210), 0, px(274)))
+	allow.TextSize = px(36)
+	local leave = button(panel, "Close the Hub", UDim2.fromOffset(px(180), px(32)), UDim2.new(0.5, -px(90), 0, px(384)))
+	for _, item in ipairs(panel:GetChildren()) do UIKit.raise(item, 902) end
+	connect(allow.Activated, function()
+		if not gate.Parent then return end
+		shared.errors.setShare(true)
+		gate:Destroy()
+		hubLog("info", "logs allowed")
+		local start = shared.waiting
+		shared.waiting = {}
+		for _, fn in ipairs(start) do task.defer(fn) end
+	end)
+	connect(leave.Activated, function() destroy() end)
 end
 applyTheme(state.theme)
 setPage(state.page)
@@ -3042,7 +3063,7 @@ if not activeEntry then
 	)
 end
 if state.autoOpen or handoffBoot then
-	task.defer(function()
+	shared.whenAllowed(function()
 		if not alive then return end
 		if activeEntry and activeEntry.embed and mountActiveGame then setPage(activeEntry.name) end
 		for id, mount in pairs(hostMounts) do
@@ -3066,7 +3087,7 @@ do
 	end
 	-- A copy that already runs only gets its page back.
 	if resident or (not handoffBoot and state.autoAdmin ~= false and not adminKicks) then
-		task.defer(function()
+		shared.whenAllowed(function()
 			if not alive then return end
 			local ok, err = mountAdmin(false)
 			if not ok then hubLog("warn", "admin autostart failed: " .. tostring(err)) end
