@@ -144,6 +144,12 @@ end
         self.run_loader('manifest.files["r3st_errors.lua"]={sha256=string.rep("e",64),localName="r3st_errors.lua"}\n'
                         'bodies["r3st_errors.lua"]="-- errors"; digests["-- errors"]=string.rep("e",64)\n' + setup, assertions)
 
+    def test_artwork_is_optional_and_a_broken_copy_never_blocks_the_hub(self):
+        art = ('manifest.files["r3st_art.lua"]={sha256=string.rep("a",64),localName="r3st_art.lua"}\n'
+               'bodies["r3st_art.lua"]="-- art"; digests["-- art"]=string.rep("a",64)\n')
+        self.run_loader(art, 'assert(ok,err); assert(hubRan and cache["r3st_art.lua"])')
+        self.run_loader(art + 'bodies["r3st_art.lua"]="corrupt"', 'assert(ok,err); assert(hubRan)')
+
     def test_reporter_starts_first_and_receives_hub_failure(self):
         self.with_errors("hubThrows=true", '''
 assert(not ok and reported:find("^loaderERRhub runtime error") and reported:find("hub exploded"))

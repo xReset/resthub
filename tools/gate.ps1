@@ -6,7 +6,7 @@ $manifestPath = Join-Path $Root "manifest.json"
 if (!(Test-Path $manifestPath -PathType Leaf)) { throw "GATE FAIL missing manifest.json" }
 $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
 $Lua = @("loader.lua") + @($manifest.files.PSObject.Properties.Name)
-foreach ($required in @("hub.lua", "r3st_runtime.lua", "r3st_ui.lua", "r3st_errors.lua", "anims.lua", "log.lua")) {
+foreach ($required in @("hub.lua", "r3st_runtime.lua", "r3st_ui.lua", "r3st_errors.lua", "r3st_art.lua", "anims.lua", "log.lua")) {
     if (!$manifest.files.PSObject.Properties[$required]) { throw "GATE FAIL missing dependency $required" }
 }
 foreach ($path in $Lua) {

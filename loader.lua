@@ -246,6 +246,7 @@ if manifest.files["r3st_runtime.lua"] then required[#required + 1] = "r3st_runti
 if selected then required[#required + 1] = selected.path end
 local optional = { "telemetry.lua" }
 if manifest.files["r3st_errors.lua"] then optional[#optional + 1] = "r3st_errors.lua" end
+if manifest.files["r3st_art.lua"] then optional[#optional + 1] = "r3st_art.lua" end
 local releaseRoot = RAW_ROOT .. manifest.revision .. "/"
 local staged = {}
 local specs = {}
