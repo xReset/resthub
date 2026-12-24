@@ -1,4 +1,4 @@
--- Shared Hub shell v2026-10-30.1 (2026-10-30)
+-- Shared Hub shell v2026-12-24.1 (2026-12-24)
 ------------------------------------------------------------------------
 -- Build a Base RNG Hub v1.8.0 (2026-09-02) -- PlaceId 99108783264633
 --
@@ -44,7 +44,7 @@
 -- Overdrive and server-action toggles boot OFF. Local reel settings resume.
 ------------------------------------------------------------------------
 
-local BUILD_VERSION = "2026-10-30.1"
+local BUILD_VERSION = "2026-12-24.1"
 local EXPECTED_PLACE = 99108783264633
 local EXPECTED_GAME = 10253235584
 local GKEY = "__BUILD_A_BASE_RNG_HUB"
@@ -280,6 +280,11 @@ local function log(level, event, fields)
 		table.remove(LogRing, 1)
 	end
 	appendPath(LOG_FILE, line)
+	-- The Hub's activity log (r3st_errors.lua): cleaned there, sent only after the person's yes.
+	pcall(function()
+		local reporter = getgenv().__R3ST_ERRORS
+		if type(reporter) == "table" then reporter.log("bab_hub", (level == "ERR" or level == "WARN") and level or "INFO", tostring(event) .. " " .. (fields and fmtKV(fields) or "")) end
+	end)
 	if level == "PROBE" or level == "ERR" then
 		appendPath(PROBE_FILE, line)
 	end

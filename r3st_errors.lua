@@ -1,10 +1,10 @@
--- R3ST errors v2026-12-24.1 (2026-12-24)
+-- R3ST errors v2026-12-24.2 (2026-12-24)
 -- 2026-12-24.1 Activity log: what our scripts write to their logs is cleaned and sent too, after its own yes.
 -- 2026-12-23.1 First build: Hub-wide error capture, cleaning, local log and consented upload.
 -- Listens only: no hooks, no game remotes, no prints. Nothing leaves this PC until the
 -- person allows it once (r3st_errors.json); "Send report" sends that one report.
 -- REINJECT: a newer build replaces the resident one; the Hub that owns it destroys it.
-local BUILD_VERSION = "2026-12-24.1"
+local BUILD_VERSION = "2026-12-24.2"
 local KEY = "__R3ST_ERRORS"
 -- Write-only public intake. Nothing can be read back from it.
 local ENDPOINT = "https://discord-bot.tail380340.ts.net/hub-errors"
@@ -42,8 +42,10 @@ local function remember(player)
 	for _, name in ipairs({ player.Name, player.DisplayName, tostring(player.UserId) }) do
 		if type(name) == "string" and #name >= 3 then
 			-- Whole words only, but a display name may start or end with a symbol.
-			private[name] = (name:match("^[%w_]") and "%f[%w_]" or "") .. name:gsub("%p", "%%%0")
-				.. (name:match("[%w_]$") and "%f[^%w_]" or "")
+			local plain = name:gsub("%p", "%%%0")
+			private[name] = (name:match("^[%w_]") and "%f[%w_]" or "") .. plain .. (name:match("[%w_]$") and "%f[^%w_]" or "")
+			-- Games glue the account name onto their own names ("SomebodyCar"), so a long one goes anywhere.
+			if name == player.Name and #name >= 6 then private[name] = plain end
 		end
 	end
 end

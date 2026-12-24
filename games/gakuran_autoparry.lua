@@ -1,5 +1,5 @@
 -- ==========================================================
---  Gakuran autoparry v2026-10-24.2 (2026-10-24) — gen53 backend, Hub UI port.
+--  Gakuran autoparry v2026-12-24.1 (2026-12-24) — gen53 backend, Hub UI port.
 --  Policy: M1/light → parry only; M2/heavy + grab/slam → Evasive dodge.
 --  Never clears Blocking mid-Perfect for lights (standalone autododge race fixed).
 --  Re-inject safe: self-teardown on load; K = unload
@@ -12,7 +12,7 @@
 --    2026-10-24.2: kit shell, keyed ON/OFF autosave, owned UI teardown; backend unchanged.
 -- ==========================================================
 
-local BUILD_VERSION = "2026-10-24.2"
+local BUILD_VERSION = "2026-12-24.1"
 local PLACE_ID = 128736949265057
 local GUI_NAME = "GakuranAutoparryHUD"
 local LOG_FILE = "logs/gakuran_autoparry.log"
@@ -94,6 +94,11 @@ local Log do
                 writefile(LOG_FILE, line .. "\n")
             end
         end)
+        -- The Hub's activity log (r3st_errors.lua): cleaned there, sent only after the person's yes.
+        if level ~= "DEBUG" then pcall(function()
+            local reporter = getgenv().__R3ST_ERRORS
+            if type(reporter) == "table" then reporter.log("gakuran_autoparry", level, msg) end
+        end) end
         if CONSOLE_LEVELS[level] then
             warn("[autoparry] " .. line)
         end

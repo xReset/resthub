@@ -1,5 +1,5 @@
 --------------------------------------------------------------------------
--- gd2.lua -- R3ST Hub / Ghost Driver v2026-10-28.gd2.51 (2026-10-28)   PlaceId 137228775845999
+-- gd2.lua -- R3ST Hub / Ghost Driver v2026-12-24.gd2.52 (2026-10-28)   PlaceId 137228775845999
 -- .50: pass-through clears CanQuery with CanCollide -- driving inside another
 -- player's car left ~67 queryable parts, A-Chassis raycasts the ground, and the
 -- ray hit their floor instead of the road, so a wheel and the lip sank through
@@ -139,7 +139,7 @@ local SoundService = game:GetService("SoundService")
 local HttpService = game:GetService("HttpService")
 
 local LP = Players.LocalPlayer
-local BUILD_VERSION = "2026-10-28.gd2.51"
+local BUILD_VERSION = "2026-12-24.gd2.52"
 local LOG_FILE = "logs/gd2.log"
 local CFG_FILE = "gd2_config.json"
 local OLD_CFG_FILE = "gd_config.json"
@@ -189,6 +189,11 @@ local function logflush()
 end
 
 local function log(msg)
+	-- The Hub's activity log (r3st_errors.lua): cleaned there, sent only after the person's yes.
+	pcall(function()
+		local reporter = getgenv().__R3ST_ERRORS
+		if type(reporter) == "table" then reporter.log("gd2", "INFO", msg) end
+	end)
 	LOGBUF[#LOGBUF + 1] = ("[%.2f] %s\n"):format(os.clock(), tostring(msg))
 	if #LOGBUF < 24 and os.clock() - LOGLAST < 2 then
 		return

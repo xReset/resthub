@@ -1,8 +1,8 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-24.0123",
-    "revision":  "5c540e8813cf259d8a5d9f9eee3ca1c3df903866",
+    "release":  "2026-12-24.0312",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
                                   "sha256":  "aee8f2d27a0f1a20327c7aad85c6a15751c733d6fc7c77508164a6b2641d3700",
@@ -17,7 +17,7 @@
                                       "localName":  "r3st_ui.lua"
                                   },
                   "r3st_errors.lua":  {
-                                          "sha256":  "40c982f6fc1b82a7c406846f9cedc9bb955644b5ece03de4c5efed8cecb50fb4",
+                                          "sha256":  "3bcc8e385bb9034ec4fe0190ea1d5249ee468052aadfe48d74f75d543df5f69d",
                                           "localName":  "r3st_errors.lua"
                                       },
                   "r3st_art.lua":  {
@@ -93,11 +93,11 @@
                                                  "localName":  "wideopen_hub.lua"
                                              },
                   "games/gd2.lua":  {
-                                        "sha256":  "0887c4871feda7ad95b4acb0ac9eff52009f48af4ccee4f96976784f8a7837cc",
+                                        "sha256":  "2f57662a55d2c695a046886a173e99459a42fe743dd47cb7262dc58d189fa991",
                                         "localName":  "gd2.lua"
                                     },
                   "games/blr_hub.lua":  {
-                                            "sha256":  "ab759e83cce1c080f4b3946b6640a5476e2d444eca20418b309f68dae40ef694",
+                                            "sha256":  "499b6654d2b270e26930e8c82d68116abd07f1c444d3d44ed1350642e1f9fcba",
                                             "localName":  "blr_hub.lua"
                                         },
                   "games/vbl_hub.lua":  {
@@ -113,11 +113,11 @@
                                              "localName":  "cs_admin.lua"
                                          },
                   "games/gakuran_autoparry.lua":  {
-                                                      "sha256":  "a364cf6b3ee71382ee1cc9eab233d6e6ab5ef3396834c355965b877451cdf636",
+                                                      "sha256":  "26c219a47189e12c6391aec841afb410383a8e8b918edf14f9a6541602d30cc8",
                                                       "localName":  "gakuran_autoparry.lua"
                                                   },
                   "games/bab_hub.lua":  {
-                                            "sha256":  "fffea0ab03671457e7001da83547c20e8b7c86f209261b40b9012ad9e682f4fa",
+                                            "sha256":  "1b8ce58daa45f7772309dee2cb38703080401a314772188af3af8c0d6161e6a6",
                                             "localName":  "bab_hub.lua"
                                         },
                   "games/fisch_hub.lua":  {
@@ -165,7 +165,7 @@
                                                            "localName":  "ninety_nine_nights_hub.lua"
                                                        },
                   "games/evade_kit.lua":  {
-                                              "sha256":  "e1ffedc81b321f214c0bb5a5926df55da81c032e10ab0eaa0534f7aa7e5b6d76",
+                                              "sha256":  "35131fd78d3542151579ccdbac073b898dc3dc322441f073bf851899e1944301",
                                               "localName":  "evade_kit.lua"
                                           },
                   "games/vantage_hub.lua":  {

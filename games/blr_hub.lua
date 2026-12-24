@@ -1,4 +1,4 @@
--- Shared Hub shell v2026-10-30.1 (2026-10-30)
+-- Shared Hub shell v2026-12-24.1 (2026-12-24)
 -- Blue Lock Rivals Hub v2026-09-07.35 (2026-09-07)
 -- PlaceId 18668065416. Dump 2026-08-28T07-29-39Z.
 -- Client limiters, all module-level locals in ReplicatedStorage.Controllers:
@@ -301,7 +301,7 @@
 --       casting slot now stays shut for the length of the cast; the other two are
 --       untouched and the real 40s cooldown is still bypassed.
 
-local BUILD_VERSION = "2026-10-30.1"
+local BUILD_VERSION = "2026-12-24.1"
 local EXPECTED_PLACE = 18668065416
 -- Universe id. A VIP / private server is the SAME experience but the client can
 -- land on a different PlaceId inside it, so a PlaceId-only gate fails closed in
@@ -329,7 +329,7 @@ if type(G[GKEY]) == "table" and type(G[GKEY].destroy) == "function" then
 end
 
 -- Per-inject segmented journal. Rewrites only this session's current 128-line
--- segment; never overwrites earlier sessions. No appendfile dependency or upload.
+-- segment; never overwrites earlier sessions. No appendfile dependency; the journal is never uploaded.
 local Trace = (function()
 	local t = { seq = 0, segment = 1, lines = {}, counts = {}, dropped = 0, errors = 0 }
 	t.bootClock = os.clock()
@@ -390,6 +390,11 @@ local function log(message)
 		table.remove(logLines, 1)
 	end
 	pcall(writefile, LOG_FILE, table.concat(logLines, "\n") .. "\n")
+	-- The Hub's activity log (r3st_errors.lua): cleaned there, sent only after the person's yes.
+	pcall(function()
+		local reporter = getgenv().__R3ST_ERRORS
+		if type(reporter) == "table" then reporter.log("blr_hub", "INFO", message) end
+	end)
 end
 
 -- Every toggle now resumes as saved, on the user's explicit instruction (.9).

@@ -1,4 +1,4 @@
--- Shared Hub shell v2026-10-30.1 (2026-10-30)
+-- Shared Hub shell v2026-12-24.1 (2026-12-24)
 ------------------------------------------------------------------------
 -- Evade Kit v1.7.0-2026-10-24.1 -- PlaceId 9872472334
 --
@@ -199,7 +199,7 @@
 -- corrupt or hand-edited file degrades to defaults instead of throwing.
 ------------------------------------------------------------------------
 
-local BUILD_VERSION = "2026-10-30.1"
+local BUILD_VERSION = "2026-12-24.1"
 local EXPECTED_PLACE = 9872472334
 local GKEY = "__EVADE_KIT"
 
@@ -292,6 +292,7 @@ local logReady, logExists = false, false
 
 local function log(level, msg, data)
 	local line = string.format("[%s] [%s] %s", os.date("%H:%M:%S"), level, tostring(msg))
+	local prefix = #line - #tostring(msg)
 	if type(data) == "table" then
 		local parts = {}
 		for k, v in pairs(data) do
@@ -302,6 +303,11 @@ local function log(level, msg, data)
 	elseif data ~= nil then
 		line = line .. " | " .. tostring(data)
 	end
+	-- The Hub's activity log (r3st_errors.lua): cleaned there, sent only after the person's yes.
+	pcall(function()
+		local reporter = getgenv().__R3ST_ERRORS
+		if type(reporter) == "table" then reporter.log("evade_kit", level == "ERROR" and "ERR" or level, line:sub(prefix + 1)) end
+	end)
 	pcall(function()
 		if not logReady then
 			logReady = true
