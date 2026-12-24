@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-23.58 -- Quest autoplay, auto battle, autogrind, autoskip, ESP
+-- Eleons Hub v2026-12-23.60 -- Quest autoplay, auto battle, autogrind, autoskip, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -53,7 +53,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-23.58"
+local BUILD_VERSION = "2026-12-23.60"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -3306,6 +3306,8 @@ function Story.shop()
 	if #why > 0 and due("shop-why", 1200) then Log.info("shop: bought nothing of " .. table.concat(why, ", ")) end
 	Story.brew(credits)
 end
+-- Credits left alone. A loss costs none (live 23:03:54), so the hunt puts nearly all of them into plates.
+function Story.reserve() return Story.hunting() and 50 or 300 end
 -- The shop has no revives; the workbench makes them from a Heal Potion, 2 Pieces and credits (3102).
 function Story.brew(credits)
 	if os.clock() < (Story.bad.brew or 0) then return end
@@ -3314,8 +3316,8 @@ function Story.brew(credits)
 	for _, want in ipairs(Story.hunting() and Story.huntBrew(credits) or { { "Hexaplate", 8, 4 }, { "Revival Potion I", 5 }, { "Heal Potion", 8 } }) do
 		if (have[want[1]] or 0) < want[2] and Story.recipes().item[want[1]] then
 			local plan = Story.planCraft({ { item = want[1], n = want[3] or 1 } })
-			if want[3] and (next(plan.missing) or plan.credits + 300 > credits) then plan = Story.planCraft({ { item = want[1], n = 1 } }) end
-			if not plan.blocked and next(plan.missing) == nil and plan.credits + 300 <= credits then
+			if want[3] and (next(plan.missing) or plan.credits + Story.reserve() > credits) then plan = Story.planCraft({ { item = want[1], n = 1 } }) end
+			if not plan.blocked and next(plan.missing) == nil and plan.credits + Story.reserve() <= credits then
 				for _, step in ipairs(plan.steps) do
 					local done, why = Story.make(step)
 					Log.info(string.format("brew %s ok=%s %s", tostring(step.item), tostring(done), tostring(why)))
@@ -4180,7 +4182,8 @@ Story.GOOD = { A1_T2_Plate = true, A1_T3_Plate = true, A1_Legendary_Plate = true
 -- catches 1.5 times as often as a T1. So T1 first and T2 once credits allow. A revive costs 113 credits and a loss heals everyone
 -- for nothing, so revives are not made for the hunt. A1_T3 needs 8000 credits of workbench first.
 function Story.huntBrew(credits)
-	if Story.stage().need then return { { "Hexaplate", 10, 4 }, { "A1_T1_Plate", 12, 3 }, { "Heal Potion", 3 } } end
+	local need = Story.stage().need
+	if need and need.album ~= "Train" then return { { "Hexaplate", 10, 4 }, { "A1_T1_Plate", 12, 3 }, { "Heal Potion", 3 } } end
 	local list = { { "Hexaplate", Story.sleeper() and 3 or 6, 3 }, { "A1_T1_Plate", credits < 2500 and 14 or 8, 3 }, { "Heal Potion", 3 } }
 	if credits >= 1000 or (bag().A1_T1_Plate or 0) >= 14 then table.insert(list, credits < 2500 and 3 or 1, { "A1_T2_Plate", 20, 4 }) end
 	list[#list + 1] = { "A1_T1_Plate", 20, 3 }
@@ -4267,6 +4270,27 @@ function Story.missing()
 	return { album = "Catch", job = "album:" .. best.route, optional = true, seek = best.seek, catch = table.clone(best.seek), foes = {}, routes = { [best.route] = 1 },
 		away = best.route ~= Story.map(), mark = string.format("catch %s: %d missing", best.route, best.n), text = string.format("%d species missing on %s", best.n, tostring((Story.route(best.route) or {}).DisplayName or best.route)) }
 end
+-- The hardest route whose weakest grass an Eleon of this level can still win in: the most experience for it.
+function Story.school(level)
+	local top, low = nil, -1
+	for _, name in lib("Data").getRouteNames() do
+		local levels = Story.wildLevels(name)
+		local from = levels and tonumber(levels[1])
+		if from and from > low and from <= level and Story.sameServer(name) and Story.reach(name) and os.clock() >= (Story.bad["travel:" .. name] or 0) then top, low = name, from end
+	end
+	return top
+end
+-- The one with the sleep move, while it is too weak to stand in front of a rare: live 23:08 it was Lv 26 against Lv 42 and
+-- stayed out, and an awake Legendary took 17 plates at under 2% each. Asleep every plate counts 2.5 times.
+function Story.tutor()
+	local id, level = Story.sleeper()
+	if not id or level >= leadLevel() - 10 or os.clock() < (Story.bad["job:album:sleeper"] or 0) then return nil end
+	local record, route = inventory().EleonsData[id], Story.school(level)
+	if not route then return nil end
+	return { album = "Train", job = "album:sleeper", optional = true, seek = {}, catch = {}, foes = {}, lead = id, level = level, routes = { [route] = 1 }, away = route ~= Story.map(),
+		mark = "train " .. record.Name .. ": Lv " .. level,
+		text = string.format("%s to put rares to sleep (Lv %d of %d)", tostring((lib("Data").findEleon(record.Name) or {}).displayName or record.Name), level, leadLevel() - 10) }
+end
 -- The owned Eleon closest to a form nobody has had yet. Merges are left out: they use up another Eleon.
 function Story.evolve()
 	local inv, best = inventory(), nil
@@ -4292,7 +4316,7 @@ function Story.evolve()
 				for from, chance in item ~= "Credits" and Story.droppers(item) or {} do need.seek[from] = (need.seek[from] or 0) + chance end
 			end
 			-- Nothing to look for and still not to be made: something else first.
-			if not next(need.seek) and (need.plan.blocked or next(need.plan.missing) or need.plan.credits + 300 > (bag().Credits or 0)) then
+			if not next(need.seek) and (need.plan.blocked or next(need.plan.missing) or need.plan.credits + Story.reserve() > (bag().Credits or 0)) then
 				Story.bad["job:" .. need.job] = os.clock() + 1800
 				return nil
 			end
@@ -4303,13 +4327,7 @@ function Story.evolve()
 			for _, route in ipairs(lib("RouteInfo").routesWithEleon(name)) do if Story.sameServer(route) and Story.reach(route) then need.routes[route] = (need.routes[route] or 0) + need.seek[name] end end
 		end
 	else
-		-- The hardest grass it can still stand in gives the most experience.
-		local top, low = nil, -1
-		for _, name in lib("Data").getRouteNames() do
-			local levels = Story.wildLevels(name)
-			local from = levels and tonumber(levels[1])
-			if from and from > low and from <= best.record.Level + 2 and Story.sameServer(name) and Story.reach(name) then top, low = name, from end
-		end
+		local top = Story.school(best.record.Level)
 		if top then need.routes[top] = 1 end
 	end
 	need.away = next(need.routes) ~= nil and not need.routes[Story.map()]
@@ -4326,6 +4344,8 @@ function Story.stage()
 		for _, rarity in ipairs({ "Legendary", "Mythical" }) do
 			local best, locked = Story.rareRoute(rarity)
 			shut = shut or locked
+			local tutor = best and Story.tutor()
+			if tutor then return { kind = "Train", need = tutor, text = "training " .. tutor.text } end
 			if best then
 				-- Skunsquire (Lv 34 and up) lives in the Ruins and knows Drowsy Spell: 2.5 times the catch chance for every one after it.
 				local route = not Story.sleeper() and Story.reach("G1_2_Forest") and "G1_2_Forest" or best.route
@@ -4347,9 +4367,9 @@ function Story.stage()
 end
 -- Catching what is missing and evolving what is owned, outside of Survival runs.
 function Story.fillAlbum(root, need)
-	S.goal = need.album == "Catch" and "Catching: " .. need.text or "Evolving: " .. need.text
+	S.goal = (need.album == "Catch" and "Catching: " or need.album == "Train" and "Training " or "Evolving: ") .. need.text
 	local have, now = bag(), os.clock()
-	if need.plan and not need.plan.blocked and next(need.plan.missing) == nil and need.plan.credits + 300 <= (have.Credits or 0) and due("album-craft", 20) then
+	if need.plan and not need.plan.blocked and next(need.plan.missing) == nil and need.plan.credits + Story.reserve() <= (have.Credits or 0) and due("album-craft", 20) then
 		for _, step in ipairs(need.plan.steps) do
 			local done, why = Story.make(step)
 			Log.info(string.format("craft %s ok=%s %s", tostring(step.item), tostring(done), tostring(why)))
@@ -4367,6 +4387,8 @@ function Story.fillAlbum(root, need)
 		local best, most = nil, 0
 		for route, score in need.routes do if score > most then best, most = route, score end end
 		if best and Story.travel(best, "album") then return true end
+		-- A refused training ground is left out by Story.school, so the next best one is picked (live 23:15:48 training stopped instead).
+		if best and need.album == "Train" and now < (Story.bad["travel:" .. best] or 0) then Story.stageAt = 0 return false end
 		if best then Story.bad["job:" .. need.job], Story.stageAt = now + 600, 0 end
 		return false
 	end
@@ -4420,14 +4442,14 @@ function Story.extra(view)
 	if info and info.rarity == "Rare" and not Story.have(species) then return "New rare " .. tostring(info.displayName or species) end
 	return nil
 end
--- Chance to catch a rare with the plates in the bag, brought down to one hit point.
+-- Chance to catch a rare with the plates in the bag, at 15% health: live 23:08 that is about where a rare gets, not one hit point.
 function Story.catchOdds(have)
 	local stock, asleep = {}, select(2, Story.sleeper()) or 0
 	asleep = asleep >= leadLevel() - 12
 	for name, count in have or bag() do
 		if count > 0 and string.find(string.lower(name), "plate$") then
 			-- Half the throws find it awake again: count sleep as twice, not 2.5 times.
-			local ok, chance = pcall(lib("Capture").previewCatchPercent, name, "swordvereign", 200, 1, asleep and "panic" or nil, {})
+			local ok, chance = pcall(lib("Capture").previewCatchPercent, name, "swordvereign", 200, 30, asleep and "panic" or nil, {})
 			if ok and tonumber(chance) then stock[#stock + 1] = { chance, count } end
 		end
 	end
@@ -4531,7 +4553,7 @@ end
 function Story.scrapWanted()
 	local have = bag()
 	local need = 2 * math.max(0, 20 - (have.A1_T2_Plate or 0)) + 3 * math.max(0, 14 - (have.A1_T1_Plate or 0)) + 2 * math.max(0, 3 - (have.Hexaplate or 0))
-	return math.min(need, 3 * math.floor(((have.Credits or 0) - 300) / 80)) - (have["Plate Scrap"] or 0)
+	return math.min(need, 3 * math.floor(((have.Credits or 0) - Story.reserve()) / 80)) - (have["Plate Scrap"] or 0)
 end
 -- Without a sleeper the first run is for catching one: plain plates are enough and it makes every later throw count 2.5 times.
 function Story.seekSleeper()
@@ -4640,7 +4662,8 @@ function Story.huntTick(root)
 	if stage.need then Story.wantRun = nil return Story.fillAlbum(root, stage.need) end
 	local seek = Story.seekSleeper()
 	if odds < 0.85 and not seek and Story.farm(root) then S.goal = "Rare hunt: plates first"; Story.wantRun = nil; return true end
-	if odds < 0.2 and not seek then Story.wantRun = nil; S.goal = "Rare hunt: waiting for plates" return false end
+	-- Live 23:08 a run begun at 30% met the Legendary, threw all 17 plates and lost it.
+	if odds < 0.5 and not seek then Story.wantRun = nil; S.goal = string.format("Rare hunt: waiting for plates (%d%% of 50%%)", math.floor(odds * 100)) return false end
 	-- The brew before a run needs a moment; the shop is asked every few minutes only.
 	local route = stage.route
 	if Story.map() ~= route then
@@ -4672,7 +4695,9 @@ function Story.travel(name, why)
 	Log.info(string.format("travel %s (%s) ok=%s %s", name, why, tostring(done), tostring(reason)))
 	-- Refused because a fight had just begun (live 22:59:55) says nothing about the route.
 	local busy = not done and string.find(tostring(reason), "in a battle", 1, true) ~= nil
-	if not done then Story.bad["travel:" .. name] = os.clock() + (busy and 5 or 300) end
+	-- "Unable to travel" came back every time for the Graveyard (8 of 8 on 2026-12-23).
+	local never = not done and string.find(tostring(reason), "Unable to travel", 1, true) ~= nil
+	if not done then Story.bad["travel:" .. name] = os.clock() + (busy and 5 or never and 1800 or 300) end
 	Story.cache, S.patch, S.roam = nil, nil, nil
 	return done or busy
 end

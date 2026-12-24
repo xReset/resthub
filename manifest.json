@@ -1,11 +1,11 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-23.2301",
-    "revision":  "b1f01544df64490bf5870fe150d682fd93b2a764",
+    "release":  "2026-12-23.2318",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
-                                  "sha256":  "ba5e5dd09ca63fa6c878484fbdb681a4236d8378520303f6f3eadf3d4c64abd8",
+                                  "sha256":  "6f35da95ab0c17cb90a598cb9321f6cf9d4b484c13b6e71d584a8f9b17988992",
                                   "localName":  "hub.lua"
                               },
                   "r3st_runtime.lua":  {
@@ -13,15 +13,19 @@
                                            "localName":  "r3st_runtime.lua"
                                        },
                   "r3st_ui.lua":  {
-                                      "sha256":  "a651763e69ebf5e2453b70c6e3d026b3ba597f9a2689edb70a83fcc6209b6087",
+                                      "sha256":  "4e8cdf142334dd7224cd9a8b0d00d3821029339a22fb9e7d06c96819fff7ac09",
                                       "localName":  "r3st_ui.lua"
                                   },
+                  "r3st_errors.lua":  {
+                                          "sha256":  "8283c9164d95f0b4b97631125bdd1c5f23baf6958834b4987418cad87c2e08d1",
+                                          "localName":  "r3st_errors.lua"
+                                      },
                   "anims.lua":  {
                                     "sha256":  "39118adac65273ffc5781028e26b487dc062a2ae1afe0934e421af4beeb22b9f",
                                     "localName":  "anims.lua"
                                 },
                   "log.lua":  {
-                                  "sha256":  "55e3b7b153a7d36c7c2be110c189010100ff1a85d45e325cb1d05f34b60258b8",
+                                  "sha256":  "1f71a3d89e1c8bcc433f3fa18278115cfc1b92fe9b0cb9ccbcfa89eecded8f3d",
                                   "localName":  "log.lua"
                               },
                   "telemetry.lua":  {
@@ -209,7 +213,7 @@
                                                    "localName":  "link_start_hub.lua"
                                                },
                   "games/eleons_hub.lua":  {
-                                               "sha256":  "cfc7c14cd5760fab14b373035f29099f853bdfa2720172b33b3485aca5f839fa",
+                                               "sha256":  "dd1ed67f331e3899394906962bed220df9250eff0ca9f5b5392e150d7a5ec194",
                                                "localName":  "eleons_hub.lua"
                                            },
                   "games/clover_hub.lua":  {

@@ -38,10 +38,14 @@ return function(tag, opts)
         local line = string.format("[%s] [%s] %s", ts, level, tostring(msg))
         if err ~= nil then
             line = line .. " | " .. tostring(err)
-            if debug and debug.traceback then
-                line = line .. "\n" .. debug.traceback(tostring(err), 2)
-            end
         end
+        local trace = err ~= nil and debug and debug.traceback and debug.traceback(tostring(err), 2) or nil
+        if trace then line = line .. "\n" .. trace end
+        -- Hub-wide error log (scripts/r3st_errors.lua), when the Hub is running.
+        pcall(function()
+            local errors = getgenv and getgenv().__R3ST_ERRORS
+            if type(errors) == "table" then errors.log(tag, level, msg, err, trace) end
+        end)
         pcall(function()
             if not fileExists and isfile then fileExists = isfile(file) end
             if appendfile and fileExists then

@@ -1,4 +1,5 @@
--- R3ST UI kit v2026-11-02.1
+-- R3ST UI kit v2026-12-23.1
+-- Changelog: 2026-12-23.1 Errors the kit catches in module callbacks reach the Hub error log.
 -- Changelog: 2026-11-02.1 Release readable controls and measured note reflow with Hub.
 -- Changelog: 2026-10-30.2 Readable supporting text and room for wrapped descriptions.
 -- Changelog: 2026-10-30.1 Page-owned refresh, explicit restore and observable save failures.
@@ -60,7 +61,19 @@
 -- template must never mean rewriting a proven page of controls.
 
 local Kit = {}
-Kit.VERSION = "2026-11-02.1"
+Kit.VERSION = "2026-12-23.1"
+-- pcall that also tells the Hub error log. The kit keeps panels alive when a
+-- module callback throws; without this nobody ever hears about it.
+local function try(what, fn, ...)
+	local result = table.pack(pcall(fn, ...))
+	if not result[1] then
+		pcall(function()
+			local errors = getgenv().__R3ST_ERRORS
+			if errors then errors.log("ui", "ERR", what .. ": " .. tostring(result[2])) end
+		end)
+	end
+	return table.unpack(result, 1, result.n)
+end
 
 -- The version of the module-shell contract this kit implements. hub.lua and
 -- tools/check_hub.py assert on it; a module built against a different one is a
@@ -1354,7 +1367,7 @@ function Kit.configWriter(o)
 	local dirty, scheduled, closed, generation = false, false, false, 0
 	local C = {}
 	local function write()
-		local ran, result, reason = pcall(o.write)
+		local ran, result, reason = try("ui.save", o.write)
 		if not ran or result == false then
 			dirty = true
 			C.error = tostring(ran and reason or result)
@@ -1399,9 +1412,9 @@ function Kit.bind(host)
 	local live = host.live or {}
 	local conns = host.conns or {}
 	local closed = false
-	local dispatch = host.guard or function(_, fn, ...)
+	local dispatch = host.guard or function(what, fn, ...)
 		if type(fn) == "function" then
-			local ok = pcall(fn, ...)
+			local ok = try(tostring(what), fn, ...)
 			return ok
 		end
 		return false
@@ -1452,7 +1465,7 @@ function Kit.bind(host)
 					if type(fn) == "function" then
 						local owner = liveOwners[fn]
 						if owner and visible[owner] == nil then visible[owner] = Kit.isVisible(owner) end
-						if not owner or visible[owner] then pcall(fn) end
+						if not owner or visible[owner] then try("ui.live", fn) end
 					end
 				end
 				if started then profile.record("ui.poll", os.clock() - started) end
@@ -1484,7 +1497,7 @@ function Kit.bind(host)
 	local function flushSave()
 		if closed then return false, "panel is closed" end
 		if not saveFn then return true end
-		local ok, result, reason = pcall(saveFn)
+		local ok, result, reason = try("ui.autosave", saveFn)
 		if not ok or result == false then
 			W.saveError = tostring(reason or result)
 			savePending = true
@@ -1519,7 +1532,7 @@ function Kit.bind(host)
 	function W.restore()
 		if closed then return false, "panel is closed" end
 		for _, item in ipairs(restores) do
-			local ok, result, reason = pcall(function() return item.apply(item.get()) end)
+			local ok, result, reason = try("ui.restore", function() return item.apply(item.get()) end)
 			if not ok or result == false then
 				return false, tostring(item.key) .. ": " .. tostring(reason or result)
 			end
@@ -1556,7 +1569,7 @@ function Kit.bind(host)
 			local previous = cfg[o.key]
 			cfg[o.key] = v
 			if o.set then
-				local ok, result, reason = pcall(o.set, v)
+				local ok, result, reason = try("ui.set." .. tostring(o.key), o.set, v)
 				if not ok or result == false then
 					cfg[o.key] = previous
 					return false, tostring(reason or result)
@@ -1825,7 +1838,7 @@ function Kit.bind(host)
 		local function readiness()
 			if not hasBackend then return false, "Blocked: backend is not wired" end
 			if not o.ready then return true, "" end
-			local ok, ready, reason = pcall(o.ready)
+			local ok, ready, reason = try("ui.ready." .. tostring(o.label), o.ready)
 			return ok and ready == true, ok and tostring(reason or (ready and "Available; outcome unverified" or "Backend unavailable")) or tostring(ready)
 		end
 		local function redraw()
@@ -1877,7 +1890,7 @@ function Kit.bind(host)
 				if not o.fromDisplay then on = get() end
 				local ready, reason = readiness()
 				if closed or not hasBackend or (not on and not ready) then failure = reason; return end
-				local ok, result, err = pcall(set, not on)
+				local ok, result, err = try("ui.toggle." .. tostring(o.label), set, not on)
 				failure = (not ok or result == false) and ("Apply failed: " .. tostring(err or result)) or nil
 			end)
 		end)
@@ -2560,7 +2573,7 @@ function Kit.moduleShell(o)
 		local transport = globals and globals.__R3ST_HOST
 		if transport and type(transport.reloadCleanup) == "function" then
 			transport.reloadCleanup(function()
-				local ok, result, reason = pcall(o.onUnload)
+				local ok, result, reason = try("ui.unload", o.onUnload)
 				local saved, saveReason = true, nil
 				if S.W then saved, saveReason = S.W.destroy() end
 				for _, conn in ipairs(S.conns) do pcall(function() conn:Disconnect() end) end

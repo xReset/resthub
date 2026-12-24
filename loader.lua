@@ -1,8 +1,9 @@
--- R3ST Hub remote loader v2026-10-26.5
+-- R3ST Hub remote loader v2026-12-23.1
+-- 2026-12-23.1: start the error reporter before the Hub; loader failures reach the same log.
 -- Public bootstrap: immutable release fetch, SHA-256 verification, verified cache fallback.
 -- Rung 2: distribution/bootstrap only; no game state or Roblox remotes touched.
 
-local LOADER_VERSION = 6
+local LOADER_VERSION = 7
 local OWNER, REPO, CHANNEL = "xReset", "resthub", "main"
 local RAW_ROOT = ("https://raw.githubusercontent.com/%s/%s/"):format(OWNER, REPO)
 local MANIFEST_URL = RAW_ROOT .. CHANNEL .. "/manifest.json"
@@ -42,10 +43,23 @@ local function log(level, message)
     end)
 end
 
+-- A failed launch is logged like any other error. Before this release is staged only the
+-- copy cached by an earlier launch exists. The reporter itself enforces the person's choice.
+local function reportFailure(message)
+    pcall(function()
+        if not G.__R3ST_ERRORS then
+            assert(loadstring(readfile("r3st_errors.lua"), "=resthub/r3st_errors.lua"))()
+        end
+        G.__R3ST_ERRORS.log("loader", "ERR", message)
+        task.spawn(G.__R3ST_ERRORS.flush)
+    end)
+end
+
 local function fail(message)
     run.running = false
     run.error = tostring(message)
     log("ERROR", message)
+    reportFailure(message)
     error("resthub: " .. tostring(message), 0)
 end
 
@@ -163,6 +177,7 @@ if manifest.files["log.lua"] then required[#required + 1] = "log.lua" end
 if manifest.files["r3st_runtime.lua"] then required[#required + 1] = "r3st_runtime.lua" end
 if selected then required[#required + 1] = selected.path end
 local optional = { "telemetry.lua" }
+if manifest.files["r3st_errors.lua"] then optional[#optional + 1] = "r3st_errors.lua" end
 local releaseRoot = RAW_ROOT .. manifest.revision .. "/"
 local staged = {}
 local specs = {}
@@ -219,7 +234,7 @@ local compiled = {}
 for remotePath, item in pairs(staged) do
     local chunk, compileError = loadstring(item.body, "=resthub/" .. remotePath)
     if not chunk then
-        if specs[remotePath] and remotePath ~= "telemetry.lua" then fail("compile failed for " .. remotePath .. ": " .. tostring(compileError)) end
+        if not table.find(optional, remotePath) then fail("compile failed for " .. remotePath .. ": " .. tostring(compileError)) end
         log("WARN", "optional compile failed for " .. remotePath .. ": " .. tostring(compileError))
         staged[remotePath] = nil
     else
@@ -232,6 +247,11 @@ for remotePath, item in pairs(staged) do
         local ok, writeError = pcall(writefile, specs[remotePath].localName, item.body)
         if not ok then fail("cache write failed for " .. remotePath .. ": " .. tostring(writeError)) end
     end
+end
+
+if type(compiled["r3st_errors.lua"]) == "function" then
+    local okErrors, errorsError = pcall(compiled["r3st_errors.lua"])
+    if not okErrors then log("WARN", "error reporter failed: " .. tostring(errorsError)) end
 end
 
 local hubChunk = compiled["hub.lua"]

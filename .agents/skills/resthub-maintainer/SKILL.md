@@ -12,7 +12,7 @@ This repo is public executable distribution. Stop if a diff contains credentials
 ## 1. Source ownership
 
 Potassium is canonical; resthub is a generated distribution. `tools/sync-from-potassium.ps1`
-copies `scripts/{hub,r3st_runtime,r3st_ui,anims}.lua`, `lib/log.lua` and every module in the
+copies `scripts/{hub,r3st_runtime,r3st_ui,r3st_errors,anims}.lua`, `lib/log.lua` and every module in the
 canonical Hub registry (via `tools/registry.py`) into `games/`, and prunes mirrored modules that
 left the registry. There is no hand-maintained file list.
 
@@ -30,6 +30,11 @@ For mirrored Luau: load Potassium's required skills, edit canonical source, pass
 - Telemetry failure never blocks Hub startup.
 
 ## 3. Telemetry gate
+
+`r3st_errors.lua` (synced from Potassium) is the Hub error log. Its intake address is
+the one approved public endpoint and `gate.ps1` allows that exact line only. It is an
+optional file: a missing or broken copy never blocks the Hub. The rules below cover
+`telemetry.lua`.
 
 Read `docs/TELEMETRY.md` before telemetry work. It is the common evidence plane for local MCP agents, repo agents, and remote friend support.
 

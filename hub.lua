@@ -1,4 +1,5 @@
--- R3ST Hub v2026-12-22.1 (2026-12-22)
+-- R3ST Hub v2026-12-23.1 (2026-12-23)
+-- 2026-12-23.1: Hub-wide error log (r3st_errors.lua): ask once, setting, Report a problem.
 -- 2026-12-22.1: register Eleons autoplay, autoskip and rare ESP module.
 -- 2026-12-13.2: tag the Hub screen and remove orphaned RBXH_ windows after takeover.
 -- 2026-12-13.1: teardown is best-effort (never leaves the old Hub lingering); new Hub ends prior modules.
@@ -18,18 +19,31 @@
 -- Client UI shell. Re-inject safe; RightShift show/hide; K unload.
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
-local BUILD_VERSION = "2026-12-22.1"
+local BUILD_VERSION = "2026-12-23.1"
+-- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
+for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
+	local found, source = pcall(readfile, path)
+	if found and type(source) == "string" then
+		pcall(function() assert(loadstring(source, "=r3st_errors.lua"))() end)
+		break
+	end
+end
+local function hubError(message)
+	local errors = getgenv().__R3ST_ERRORS
+	if errors then pcall(errors.log, "hub", "ERR", message) end
+end
 local Runtime
 for _, path in ipairs({ "../scripts/r3st_runtime.lua", "r3st_runtime.lua", "scripts/r3st_runtime.lua" }) do
 	local found, source = pcall(readfile, path)
 	if found and type(source) == "string" then
 		local ok, value = pcall(function() return assert(loadstring(source, "=r3st_runtime.lua"))() end)
-		if ok then Runtime = value end
+		if ok then Runtime = value else hubError("runtime failed: " .. tostring(value)) end
 		break -- never fall back from broken preferred bytes
 	end
 end
 if type(Runtime) ~= "table" or type(Runtime.boot) ~= "function" then
 	pcall(writefile, "logs/r3st_reload.log", "FAILED runtime dependency; resident Hub preserved\n")
+	hubError("FAILED runtime dependency; resident Hub preserved")
 	return
 end
 local booted, bootError = Runtime.boot(getgenv(), "__R3ST_HUB", function(scope)
@@ -86,6 +100,18 @@ local profiler = Runtime.profiler({ build = BUILD_VERSION, placeId = game.PlaceI
 		writefile("logs/r3st_perf_" .. sample.label .. ".json", HttpService:JSONEncode(sample))
 	end })
 scope.own(function() profiler.stop("startup failed") end)
+-- The reporter outlives a reload: whichever Hub owns it last may stop it.
+shared.errors = G.__R3ST_ERRORS
+if shared.errors then
+	shared.priorOwner = shared.errors.owner
+	shared.errors.owner = sessionId
+	shared.errors.setContext(function()
+		local handle = lastMounted and G[lastMounted.gkey]
+		return { hub = BUILD_VERSION, module = lastMounted and lastMounted.id,
+			moduleBuild = type(handle) == "table" and handle.build or nil }
+	end)
+	scope.own(function() shared.errors.owner = shared.priorOwner end)
+end
 pcall(function()
 	local ok, factory = pcall(loadfile, "log.lua")
 	if ok and type(factory) == "function" then
@@ -95,6 +121,10 @@ pcall(function()
 end)
 local function hubLog(level, message)
 	local line = ("[%s] %s %s"):format(os.date("%H:%M:%S"), BUILD_VERSION, tostring(message))
+	-- The shared logger already forwards to the error log; without it, do that here.
+	if not Log and shared.errors then
+		pcall(shared.errors.log, "rbx_hub", level == "warn" and "WARN" or "INFO", message)
+	end
 	if Log then
 		if level == "warn" and Log.warn then
 			Log.warn(message)
@@ -495,6 +525,13 @@ for _, entry in ipairs(REGISTRY) do
 		activeEntry = entry
 		break
 	end
+end
+if shared.errors then
+	local files = {}
+	for _, list in ipairs({ REGISTRY, GENERAL }) do
+		for _, entry in ipairs(list) do files[#files + 1] = entry.file end
+	end
+	shared.errors.own(files)
 end
 local function loadConfig()
 	local ok, raw = pcall(readfile, CONFIG_FILE)
@@ -1911,6 +1948,16 @@ if UIKit then
 			end,
 			ready = function() return handoff.status(state.teleportRecovery) end,
 		},
+		{
+			section = "Privacy", label = "Send error logs", key = "shareErrors",
+			desc = "Errors, recent Hub log lines, build and game go to the developer. Names, IDs and folders are removed.",
+			get = function() return shared.errors ~= nil and shared.errors.shared() == true end,
+			apply = function(value)
+				if not shared.errors then return false, "r3st_errors.lua is missing" end
+				if shared.closeConsent then shared.closeConsent() end
+				return shared.errors.setShare(value)
+			end,
+		},
 	}
 	local section = "Appearance"
 	for _, row in ipairs(rows) do
@@ -1920,7 +1967,7 @@ if UIKit then
 		end
 		local box = widgets.toggle(
 			settingsScroll,
-			{ label = row.label, desc = row.desc, key = row.key, set = row.apply, ready = row.ready }
+			{ label = row.label, desc = row.desc, key = row.key, get = row.get, set = row.apply, ready = row.ready }
 		)
 		for _, child in ipairs(box:GetChildren()) do
 			if child:IsA("TextLabel") and child.Text == row.label then
@@ -2027,30 +2074,37 @@ do
 		if alive then refreshStatus() end
 	end)
 	y = y + 196
-	local send = primaryButton(
-		aboutBody, "Send report to the developer", UDim2.fromOffset(260, 32),
-		UDim2.fromOffset(0, y + 8)
-	)
+	local note = mk("TextBox", {
+		Name = "R3ST_ReportNote", Size = UDim2.new(1, -8, 0, 32), Position = UDim2.fromOffset(0, y + 8),
+		BackgroundColor3 = C.panel, BorderSizePixel = 0, Text = "", TextColor3 = C.text,
+		PlaceholderText = "What went wrong? (optional)", PlaceholderColor3 = C.dim, Font = FONT.semi, TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false, ClipsDescendants = true,
+	}, aboutBody)
+	round(note, 8)
+	stroke(note)
+	mk("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, note)
+	local send = primaryButton(aboutBody, "Report a problem", UDim2.fromOffset(200, 32), UDim2.fromOffset(0, y + 48))
 	local result = label(
 		aboutBody,
-		"Sends build stamps and game/place IDs only. No player identity, notes or logs. "
-			.. "Only sends when you click and a private HTTPS destination is configured.",
-		UDim2.new(1, -8, 0, 30), UDim2.fromOffset(0, y + 46), 12,
+		"Sends your text, this session's errors, recent Hub log lines, build and game. Names, IDs and folders are removed.",
+		UDim2.new(1, -8, 0, 30), UDim2.fromOffset(0, y + 86), 12,
 		C.dim
 	)
 	result.TextWrapped = true
+	local sending = false
 	connect(send.Activated, function()
-		result.Text = "sending..."
+		if sending then return end
+		sending = true
+		result.Text = "Sending..."
 		task.spawn(function()
-			local api = G[GKEY]
-			if not api or not api.report then
-				result.Text = "report unavailable in this build"
-				return
-			end
-			local ok, msg = api.report()
-			result.Text = (ok and "sent — thank you. " or "could not send — ") .. tostring(msg)
+			local ok, sent, message = pcall(G[GKEY].report, note.Text)
+			sending = false
+			if not alive then return end
+			result.Text = (ok and sent) and "Sent. Thank you." or ("Not sent: " .. tostring(ok and message or sent))
+			if ok and sent then note.Text = "" end
 		end)
 	end)
+	y += 40
 	local capture = button(aboutBody, "Capture frames (30s)", UDim2.fromOffset(200, 30), UDim2.fromOffset(0, y + 100))
 	local stop = button(aboutBody, "Stop capture", UDim2.fromOffset(140, 30), UDim2.fromOffset(210, y + 100))
 	connect(capture.Activated, function()
@@ -2207,6 +2261,7 @@ destroy = function(force)
 	end
 	alive = false
 	pcall(profiler.stop, "Hub unloaded")
+	if shared.errors and shared.errors.owner == sessionId then pcall(shared.errors.destroy) end
 	pcall(toast.cancel)
 	pcall(function()
 		if handoff.disarm() then hubLog("info", "teleport handoff voided by unload") end -- no-op if a replacement owns it
@@ -2352,71 +2407,15 @@ local function reload(target)
 	end
 	return reloadModule(want)
 end
--- An optional private destination is supplied locally through G.__R3ST_REPORT_URL.
--- Never embed a private endpoint in the publicly mirrored source.
--- Positive allowlist: raw logs, notes, executor strings and status text stay local.
--- Legacy report(who, note) arguments are intentionally ignored for privacy.
-local function buildReport()
-	local function stamp(value)
-		return type(value) == "string" and #value <= 80 and value:match("^[%w%._%-]+$") and value or "unknown"
-	end
-	local function gameId(value)
-		return type(value) == "number" and value >= 0 and value < math.huge and value == math.floor(value) and tostring(value) or "unknown"
-	end
-	local parts = {
-		"r3st-report-schema: 2",
-		"hub-build: " .. stamp(BUILD_VERSION),
-		"place-id: " .. gameId(game.PlaceId),
-		"game-id: " .. gameId(game.GameId),
-	}
-	-- Only registered module IDs and their build constants; no player-derived text.
-	local ids = {}
-	for id in pairs(mountedModules) do
-		if hostEntries[id] then ids[#ids + 1] = id end
-	end
-	table.sort(ids)
-	for _, id in ipairs(ids) do
-		if #parts >= 36 then break end
-		local entry = hostEntries[id]
-		local handle = G[entry.gkey]
-		parts[#parts + 1] = "module: " .. stamp(id) .. " build=" .. stamp(type(handle) == "table" and handle.build)
-	end
-	return table.concat(parts, "\n")
-end
-local function sendReport()
-	local body = buildReport()
-	pcall(writefile, "logs/r3st_report_last.txt", body) -- always keep a local copy
-	local reportUrl = G.__R3ST_REPORT_URL
-	if type(reportUrl) ~= "string" or #reportUrl > 2048
-		or not (reportUrl:match("^https://[%w%.%-]+/[^%s?#@\\]*$") or reportUrl:match("^https://[%w%.%-]+$"))
-		or reportUrl:find("[%c]") then
-		return false, "no private HTTPS report destination configured; "
-			.. "logs/r3st_report_last.txt was written instead"
-	end
-	local req = (syn and syn.request) or (http and http.request) or http_request or request
-	if type(req) ~= "function" then
-		return false,
-			"this executor exposes no HTTP request function; "
-				.. "logs/r3st_report_last.txt was written instead"
-	end
-	local ok, res = pcall(req, {
-		Url = reportUrl, Method = "POST",
-		Headers = { ["Content-Type"] = "text/plain" }, Body = body,
-	})
-	if not ok then return false, "send failed; private destination details omitted" end
-	local code = type(res) == "table" and tonumber(res.StatusCode or res.Status) or 0
-	if type(code) ~= "number" or code ~= math.floor(code) or code < 100 or code > 599 then code = 0 end
-	if code >= 200 and code < 300 then
-		hubLog("info", "metadata report sent (" .. #body .. " bytes)")
-		return true, ("sent %d bytes of build metadata"):format(#body)
-	end
-	return false, "receiver returned " .. tostring(code)
-end
 local api = {
 	flush = shared.flush,
 	destroy = destroy, build = BUILD_VERSION, reload = reload, status = hubStatus,
 	targets = reloadTargets, inspect = hubInspect, contract = SHELL_CONTRACT, logFile = RELOAD_LOG,
-	report = sendReport, reportPreview = buildReport, profile = profiler,
+	report = function(note)
+		if not shared.errors then return false, "r3st_errors.lua is missing" end
+		return shared.errors.report(note)
+	end,
+	errors = function() return shared.errors and shared.errors.status() end, profile = profiler,
 	notify = setLaunchToast, handoff = function() return handoff.status(state.teleportRecovery) end,
 }
 if UIKit and UIKit.resizeGrip then
@@ -2594,6 +2593,29 @@ do
 	connect(root:GetPropertyChangedSignal("Size"), function() layout(false) end)
 	layout(false)
 end
+-- Asked once per PC. Nothing is uploaded before an answer; the setting changes it later.
+if shared.errors and shared.errors.shared() == nil then
+	local ask = card(root, UDim2.fromOffset(520, 124), UDim2.new(0.5, -260, 1, -148))
+	ask.Name, ask.ZIndex = "R3ST_ErrorConsent", 60
+	local title = label(ask, "Send error logs to the developer?", UDim2.new(1, -32, 0, 20), UDim2.fromOffset(16, 12), 15, C.text, true)
+	local body = label(ask, "If something breaks, the error, recent Hub log lines, build and game are sent so it can be fixed. "
+		.. "Names, IDs and folders are removed. You can change this in Settings.",
+		UDim2.new(1, -32, 0, 34), UDim2.fromOffset(16, 36), 12, C.dim)
+	body.TextWrapped = true
+	local allow = primaryButton(ask, "Allow", UDim2.fromOffset(120, 30), UDim2.new(1, -136, 1, -42))
+	local deny = button(ask, "No thanks", UDim2.fromOffset(120, 30), UDim2.new(1, -264, 1, -42))
+	for _, item in ipairs({ title, body, allow, deny }) do item.ZIndex = 61 end
+	function shared.closeConsent()
+		shared.closeConsent = nil
+		ask:Destroy()
+	end
+	local function answer(value)
+		shared.errors.setShare(value)
+		if shared.closeConsent then shared.closeConsent() end
+	end
+	connect(allow.Activated, function() answer(true) end)
+	connect(deny.Activated, function() answer(false) end)
+end
 applyTheme(state.theme)
 setPage(state.page)
 hubLog(
@@ -2703,5 +2725,6 @@ return api
 end)
 if not booted then
 	pcall(writefile, "logs/r3st_reload.log", "FAILED Hub startup: " .. tostring(bootError) .. "\n")
+	hubError("FAILED Hub startup: " .. tostring(bootError))
 end
 return booted

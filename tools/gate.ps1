@@ -6,7 +6,7 @@ $manifestPath = Join-Path $Root "manifest.json"
 if (!(Test-Path $manifestPath -PathType Leaf)) { throw "GATE FAIL missing manifest.json" }
 $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
 $Lua = @("loader.lua") + @($manifest.files.PSObject.Properties.Name)
-foreach ($required in @("hub.lua", "r3st_runtime.lua", "r3st_ui.lua", "anims.lua", "log.lua")) {
+foreach ($required in @("hub.lua", "r3st_runtime.lua", "r3st_ui.lua", "r3st_errors.lua", "anims.lua", "log.lua")) {
     if (!$manifest.files.PSObject.Properties[$required]) { throw "GATE FAIL missing dependency $required" }
 }
 foreach ($path in $Lua) {
@@ -36,9 +36,14 @@ foreach ($property in $manifest.files.PSObject.Properties) {
 }
 $tracked = git -C $Root ls-files
 $patterns = 'https?://[^\s"<>]*\.ts\.net(?:/[^\s"<>]*)?|gh[pousr]_[A-Za-z0-9]+|Authorization\s*[:=]\s*Bearer\s+[A-Za-z0-9._-]+|discord(?:app)?\.com/api/webhooks/|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY|password\s*[:=]\s*(?!%s\b)[^\s\[]+'
+# The one approved public address: the write-only error intake, in its one owning file.
+$intake = 'local ENDPOINT = "https://discord-bot.tail380340.ts.net/hub-errors"'
 $hits = foreach ($file in $tracked) {
     $full = Join-Path $Root $file
-    if (Test-Path $full -PathType Leaf) { Select-String -Path $full -Pattern $patterns -AllMatches -CaseSensitive:$false }
+    if (Test-Path $full -PathType Leaf) {
+        Select-String -Path $full -Pattern $patterns -AllMatches -CaseSensitive:$false |
+            Where-Object { !($file -in @('r3st_errors.lua', 'tools/gate.ps1') -and $_.Line.Replace('$intake = ', '').Trim("'") -ceq $intake) }
+    }
 }
 if ($hits) {
     $hits | ForEach-Object { Write-Host "SECRET_PATTERN_BLOCK $($_.Filename):$($_.LineNumber) [value omitted]" }

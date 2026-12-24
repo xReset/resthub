@@ -1,5 +1,10 @@
 # R3ST telemetry contract
 
+**Error logs use `r3st_errors.lua`, not this client.** It asks once, sends cleaned
+errors to the write-only intake after Allow, and is synced from Potassium, where
+`hub` distribution §10b owns its contract. The rest of this file covers only the
+older `telemetry.lua`, which stays inert without a local config.
+
 Telemetry v3 is optional, **metadata-only** support transport. The public repo
 contains the client/schema, not the endpoint, credentials, enrollment records or
 stored events. This contract applies whether or not the Hub is sold.

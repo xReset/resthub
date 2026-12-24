@@ -27,6 +27,7 @@ HARNESS = r'''
 local manifest = __MANIFEST__
 local bodies, digests, cache, fetched = {}, {}, {}, {}
 local cacheWrites, compiled, hubRan = 0, 0, false
+local reported, hubThrows
 local g = {}
 for path,spec in pairs(manifest.files) do
     bodies[path] = "-- "..path
@@ -64,7 +65,12 @@ local env = setmetatable({
         assert(cacheWrites==0,"compilation after cache publication")
         compiled+=1
         return function()
+            if name=="=resthub/r3st_errors.lua" then
+                assert(not hubRan,"reporter must start before the Hub")
+                g.__R3ST_ERRORS={log=function(tag,level,m) reported=tag..level..m end, flush=function() end}
+            end
             if name=="=resthub/hub.lua" then
+                if hubThrows then error("hub exploded") end
                 if manifest.files["log.lua"] then assert(cache["log.lua"]) end
                 if manifest.files["r3st_runtime.lua"] then assert(cache["r3st_runtime.lua"]) end
                 hubRan=true
@@ -106,6 +112,19 @@ for _,m in ipairs(manifest.modules) do
     if m.id~="bizarre-day-classic" then assert(not fetched[m.path]) end
 end
 ''')
+
+    def with_errors(self, setup, assertions):
+        # Stands on its own until a published manifest carries the reporter.
+        self.run_loader('manifest.files["r3st_errors.lua"]={sha256=string.rep("e",64),localName="r3st_errors.lua"}\n'
+                        'bodies["r3st_errors.lua"]="-- errors"; digests["-- errors"]=string.rep("e",64)\n' + setup, assertions)
+
+    def test_reporter_starts_first_and_receives_hub_failure(self):
+        self.with_errors("hubThrows=true", '''
+assert(not ok and reported:find("^loaderERRhub runtime error") and reported:find("hub exploded"))
+''')
+
+    def test_broken_reporter_never_blocks_the_hub(self):
+        self.with_errors('bodies["r3st_errors.lua"]="corrupt"', "assert(ok,err); assert(hubRan and not reported)")
 
     def test_universe_match_routes_other_places_in_same_game(self):
         self.run_loader("env.game.PlaceId=1", 'assert(ok,err); assert(hubRan and fetched["games/abd_item_esp.lua"])')
