@@ -40,7 +40,7 @@ class DistributionTests(unittest.TestCase):
         manifest = json.loads((ROOT / "manifest.json").read_text())
         version = int(re.search(r"local LOADER_VERSION = (\d+)", (ROOT / "loader.lua").read_text()).group(1))
         self.assertLessEqual(manifest["minLoader"], version)
-        for path in ("hub.lua", "r3st_runtime.lua", "r3st_ui.lua", "r3st_errors.lua", "anims.lua", "log.lua"):
+        for path in ("hub.lua", "r3st_runtime.lua", "r3st_ui.lua", "r3st_errors.lua", "anims.lua", "admin.lua", "log.lua"):
             with self.subTest(path=path):
                 self.assertEqual(manifest["files"][path]["localName"], path)
                 self.assertEqual(manifest["files"][path]["sha256"],

@@ -1,4 +1,5 @@
--- R3ST Hub v2026-12-23.4 (2026-12-23)
+-- R3ST Hub v2026-12-24.1 (2026-12-24)
+-- 2026-12-24.1: Admin runs on its own Hub page for everyone; Anims works again; both survive a reload.
 -- 2026-12-23.4: Moonstone interface: Blender icons, moon switches, playing-now hero.
 -- 2026-12-23.3: Reload fetches the newest Hub; find a setting; setups and codes; own keys; roomier Home; plain descriptions.
 -- 2026-12-23.1: Hub-wide error log (r3st_errors.lua): ask once, setting, Report a problem.
@@ -21,7 +22,7 @@
 -- Client UI shell. Re-inject safe; RightShift show/hide; K unload.
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
-local BUILD_VERSION = "2026-12-23.4"
+local BUILD_VERSION = "2026-12-24.1"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -525,8 +526,8 @@ local GENERAL = {
 	{ id = "anims", name = "Anims", file = "anims.lua", embed = true, gkey = "__ANIMS_GUI",
 		desc = "Animation packs: 21 custom, 35 Roblox, 57 UGC. Mix them per slot.",
 	},
-	{ id = "admin", name = "Admin", file = "admin.lua", gkey = "Admin",
-		desc = "The ] command bar backed by internal/admin_core.lua. Opens its own minimal bar.",
+	{ id = "admin", name = "Admin", file = "admin.lua", embed = true, gkey = "Admin",
+		desc = "Speed, teleport, players, camera and light for every game, plus the ] command bar.",
 	},
 }
 local registryCount = #REGISTRY
@@ -1995,7 +1996,14 @@ local function makeHostPage(name, entry, subtitle)
 	p:SetAttribute("R3ST_HostPage", tostring(entry.id))
 	hostPages[entry.id] = { page = p, host = host, reload = reload, entry = entry }
 	local function mount(force)
-		if mountedModules[entry.id] and not force then return true end
+		-- A module that unloaded itself is mounted again instead of leaving an empty page.
+		if mountedModules[entry.id] and G[entry.gkey] ~= nil and not force then return true end
+		-- Anims and Admin outlive the Hub. After an update the old copy must not be adopted again.
+		local resident = G[entry.gkey]
+		if not force and type(resident) == "table" and resident.build and type(resident.mount) == "function" then
+			local _, _, _, source = Runtime.resolve(entry.file, readfile, loadstring)
+			force = type(source) == "string" and not source:find(tostring(resident.build), 1, true)
+		end
 		status.Text = "Loading " .. entry.name .. "…"
 		status.TextColor3 = C.dim
 		status.Visible = true
@@ -2073,89 +2081,18 @@ local _, mountAnims = makeHostPage(
 	"Anims", animsEntry,
 	"Animation packs from the M7 capture. Backend unchanged; frontend is the hub's."
 )
-local launchAdmin
-do
-	local p = newPage("Admin")
-	pageHeader(p, "Admin", "The ] command bar with inline completion.")
-	local body = scrollList(p, UDim2.fromOffset(24, 96), UDim2.new(1, -48, 1, -120))
-	local panel = card(body, UDim2.new(1, -8, 0, 226))
-	local tile = mk("Frame", {
-		Size = UDim2.fromOffset(44, 44), Position = UDim2.fromOffset(16, 16),
-		BackgroundColor3 = C.accentSoft, BorderSizePixel = 0,
-	}, panel)
-	round(tile, 11)
-	icon(tile, "terminal", 22, C.accentText, UDim2.fromScale(0.5, 0.5), Vector2.new(0.5, 0.5))
-	UIKit.rim(tile, 11)
-	label(panel, "Command bar", UDim2.new(1, -150, 0, 22),
-		UDim2.fromOffset(74, 16), 15, C.text, true)
-	local desc = label(panel, "Run commands with inline completion. Press ] to open the bar.",
-		UDim2.new(1, -150, 0, 20), UDim2.fromOffset(74, 38), 13, C.dim)
-	desc.TextTruncate = Enum.TextTruncate.AtEnd
-	-- Keycap: the one shortcut this page exists to teach.
-	local cap = mk("TextLabel", {
-		Size = UDim2.fromOffset(30, 30), Position = UDim2.new(1, -46, 0, 22),
-		BackgroundColor3 = C.row, BorderSizePixel = 0, Text = "]", TextColor3 = C.text,
-		Font = FONT.mono, TextSize = 15,
-	}, panel)
-	round(cap, 7)
-	local capEdge = stroke(cap)
-	capEdge.Color = C.lineStrong
-	local go = primaryButton(panel, "Open command bar",
-		UDim2.new(0.6, -22, 0, 36), UDim2.fromOffset(16, 80))
-	local reload = button(panel, "Reload Admin",
-		UDim2.new(0.4, -18, 0, 36), UDim2.new(0.6, 2, 0, 80))
-	local st = label(panel, "Ready to open. Admin starts only when requested.",
-		UDim2.new(1, -32, 0, 34), UDim2.fromOffset(16, 128), 13, C.dim)
-	st.TextWrapped = true
-	body.CanvasSize = UDim2.fromOffset(0, 238)
-	reload.Name = "R3ST_Reload_admin"
-	reload:SetAttribute("R3ST_Reload", "admin")
-	function launchAdmin(force)
-		local ok, err = runModule({ name = "Admin", file = "admin.lua", gkey = "Admin", deferred = true }, nil, force)
-		if not ok then
-			st.Text = tostring(err)
-			st.TextColor3 = C.bad
-			return false
-		end
-		st.Text = "admin loader started — waiting for canonical core..."
-		st.TextColor3 = C.dim
-		task.spawn(function()
-			local deadline = os.clock() + 18
-			repeat
-				local admin = G.Admin
-				if type(admin) == "table" and admin._ready == true then
-					st.Text = "Admin "
-						.. tostring(admin.build or "unknown build")
-						.. " ready — press ]"
-					st.TextColor3 = C.good
-					return
-				end
-				task.wait(0.25)
-			until not alive or os.clock() >= deadline
-			if alive then
-				st.Text = "Admin core did not become ready — check logs/admin.log"
-				st.TextColor3 = C.bad
-			end
-		end)
-		return true
-	end
-	connect(go.Activated, function() launchAdmin(false) end)
-	connect(reload.Activated, function() launchAdmin(true) end)
-	-- Safety note in its own warm strip so it is read, not skimmed past.
-	local warnStrip = mk("Frame", {
-		Size = UDim2.new(1, -32, 0, 30), Position = UDim2.fromOffset(16, 178),
-		BackgroundColor3 = C.row, BorderSizePixel = 0,
-	}, panel)
-	round(warnStrip, 8)
-	mk("Frame", {
-		Size = UDim2.new(0, 3, 1, -12), Position = UDim2.fromOffset(6, 6),
-		BackgroundColor3 = C.warn, BorderSizePixel = 0,
-	}, warnStrip)
-	label(
-		warnStrip, "Critical Strike: open manually; never autoexec Admin.",
-		UDim2.new(1, -24, 1, 0), UDim2.fromOffset(18, 0), 13,
-		C.text
-	)
+local adminEntry = GENERAL[2]
+local _, mountAdmin = makeHostPage("Admin", adminEntry, adminEntry.desc)
+-- Critical Strike kicks for Admin, so there it waits for a deliberate press.
+local adminKicks = game.PlaceId == 8246089782 or game.GameId == 3163813433
+local function openAdmin()
+	local live = type(G.Admin) == "table" and G.Admin._ready == true
+	if live or not adminKicks then return mountAdmin(not live) end
+	local host = hostPages.admin.host
+	if #host:GetChildren() > 0 then return end
+	emptyState(host, "Admin is off here", "This game kicks players who use Admin. Start it only if you accept that.")
+	local go = button(host, "Start Admin anyway", UDim2.fromOffset(200, 36), UDim2.new(0.5, -100, 1, -52))
+	connect(go.Activated, function() mountAdmin(true) end)
 end
 local settings = newPage("Settings")
 pageHeader(settings, "Settings", "How the Hub looks, starts and responds to keys.")
@@ -2847,6 +2784,10 @@ local api = {
 	end,
 	errors = function() return shared.errors and shared.errors.status() end, profile = profiler,
 	notify = setLaunchToast,
+	open = function(name)
+		toggleShown(true)
+		setPage(name)
+	end,
 	reloadLatest = shared.reloadLatest, updateReady = function(release)
 		-- Called by the public loader when a newer release appears while playing.
 		if not alive or shared.updateShown == release then return end
@@ -3104,7 +3045,8 @@ if state.autoOpen or handoffBoot then
 		if not alive then return end
 		if activeEntry and activeEntry.embed and mountActiveGame then setPage(activeEntry.name) end
 		for id, mount in pairs(hostMounts) do
-			local ok, err = mount(false)
+			local ok, err = true, nil
+			if id ~= "admin" then ok, err = mount(false) end -- Admin has its own switch, below
 			if not ok then
 				hubLog("warn", "autoload " .. tostring(id) .. " failed: " .. tostring(err))
 			end
@@ -3112,21 +3054,26 @@ if state.autoOpen or handoffBoot then
 		if activeEntry and not activeEntry.embed then runModule(activeEntry, nil) end
 	end)
 end
-if handoffBoot then
-	if activeEntry then state.selectedGame = activeEntry.name end
-	hubLog("info", "teleport handoff to " .. (activeEntry and activeEntry.id or "no registry row")
-		.. "; admin autostart skipped: a handoff never starts admin.lua")
-elseif state.autoAdmin ~= false and launchAdmin then
-	if game.PlaceId == 8246089782 or game.GameId == 3163813433 then
+if handoffBoot and activeEntry then state.selectedGame = activeEntry.name end
+do
+	local resident = type(G.Admin) == "table" and G.Admin._ready == true
+	if handoffBoot then
+		hubLog("info", "teleport handoff to " .. (activeEntry and activeEntry.id or "no registry row")
+			.. "; admin autostart skipped: a handoff never starts admin.lua")
+	elseif adminKicks and not resident then
 		hubLog("info", "admin autostart skipped: Critical Strike kicks for admin.lua")
-	else
+	end
+	-- A copy that already runs only gets its page back.
+	if resident or (not handoffBoot and state.autoAdmin ~= false and not adminKicks) then
 		task.defer(function()
-			local resident = G.Admin
-			if not alive or (type(resident) == "table" and resident._ready == true) then return end
-			local ok, err = pcall(launchAdmin, false)
+			if not alive then return end
+			local ok, err = mountAdmin(false)
 			if not ok then hubLog("warn", "admin autostart failed: " .. tostring(err)) end
 		end)
 	end
+end
+if navButtons["Admin"] then
+	connect(navButtons["Admin"].Activated, openAdmin)
 end
 if navButtons["Anims"] then
 	connect(navButtons["Anims"].Activated, function() mountAnims(false) end)

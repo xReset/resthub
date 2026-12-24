@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-23.60 -- Quest autoplay, auto battle, autogrind, autoskip, ESP
+-- Eleons Hub v2026-12-24.1 -- Quest autoplay, auto battle, autogrind, autoskip, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -53,7 +53,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-23.60"
+local BUILD_VERSION = "2026-12-24.1"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -124,6 +124,8 @@ local CFG = {
 	-- the rung-6 toggles the user left on, and whose account that was
 	autoOn = "", autoUser = "", draft = "",
 	catchShiny = true, catchLegendary = true, catchMythical = true, catchUncaught = false, catchRare = false, rareHunt = true,
+	-- the Hunt page: which one, how many we had at the start, and what was switched on before
+	huntFor = "", huntHad = 0, huntBefore = "",
 	bestPlate = false, runCommons = false, bestPatch = true, lootFirst = true, extractAt = 25,
 }
 local LIMITS = {
@@ -160,6 +162,7 @@ local S = {
 	alive = true, build = BUILD_VERSION, conns = {}, status = "Ready", battleStatus = "No battle",
 	-- rung 6: OFF until the last saved state is restored at the end of the mount
 	autoBattle = false, autoCatch = false, autoGrind = false, autoHeal = false, autoLead = false, autoLearn = false, autoStory = false, autoGrow = false,
+	autoHunt = false,
 	autoApex = false, autoQuests = false, autoMail = false, autoPedia = false, autoHatch = false, autoChests = false, autoAstral = false,
 	battles = 0, wins = 0, turns = 0, caught = 0, claims = 0, engineTurns = 0, skipped = 0,
 }
@@ -1052,6 +1055,7 @@ local function caughtBefore(species)
 	return not ok or (tonumber(n) or 0) > 0
 end
 local function watched(species, label)
+	if S.autoHunt and species == CFG.huntFor then return true end
 	for word in string.gmatch(string.lower(CFG.watch), "[^,]+") do
 		word = string.match(word, "^%s*(.-)%s*$")
 		if word ~= "" and (string.find(string.lower(label), word, 1, true) or string.lower(species) == word) then return true end
@@ -1105,7 +1109,7 @@ local function chooseFor(session, battle, options)
 			if spare and Story.catching(battle.Eleons[id].Species) then target, reason, questOnly = id, "quest catch", true end
 			if not target and spare and S.autoGrow and not (Story.need and Story.need.noBag) and Story.mate(battle.Eleons[id]) then target, reason, questOnly = id, "a new teammate", true end
 			if not target and spare and Story.keeper(battle.Eleons[id]) then target, reason, questOnly = id, "a good fit for the team", true end
-			local extra = not target and S.autoCatch and Story.hunting() and Story.extra(battle.Eleons[id])
+			local extra = not target and S.autoCatch and not S.autoHunt and Story.hunting() and Story.extra(battle.Eleons[id])
 			if extra then target, reason, questOnly = id, extra, true end
 		elseif not current.trainer then current.trainer = true; pcall(Story.caught) end
 	end
@@ -1295,6 +1299,7 @@ local function battleTick()
 					if capture.Captured and capture.Seat == session.Seat then
 						S.caught = S.caught + 1
 						notify("Caught " .. tostring(capture.Species))
+						if S.autoHunt and capture.Species == CFG.huntFor then Story.gotIt = true end
 						if Story.keepers then Story.keepers[capture.Species] = nil end
 						dueAt.fit = nil
 						if Story.recruit and Story.recruit.species == capture.Species then Story.recruit, dueAt.scout = nil, nil end
@@ -1640,6 +1645,7 @@ end
 -- Wild Eleons that start a pointless fight on the way. Rare ones and quest targets are welcome. The ones that
 -- walk around are "Enraged" and are never offered for a catch (live 16:33:58); catches come from shaking grass.
 function Nav.welcome(model)
+	if S.autoHunt and model.Name == CFG.huntFor and not model:GetAttribute("IsShiny") then return false end
 	if model:GetAttribute("IsShiny") or Story.need and Story.need.seek[model.Name] then return true end
 	local info = lib("Data").findEleon(model.Name)
 	return info ~= nil and (info.rarity == "Mythical" or info.rarity == "Legendary" or watched(model.Name, info.displayName or info.name or model.Name))
@@ -2422,7 +2428,7 @@ function Trip.disarm()
 	end)
 end
 function Trip.save()
-	if not Trip.armed or not CFG.changeServers or not Trip.full() then return end
+	if not Trip.armed or not CFG.changeServers or not (S.autoHunt or Trip.full()) then return end
 	local on = {}
 	for key, value in S do if value == true and string.sub(key, 1, 4) == "auto" then on[#on + 1] = key end end
 	pcall(function()
@@ -2452,7 +2458,7 @@ function Trip.take()
 end
 -- A goal that failed to move on after two crossings must not bounce between servers all night.
 function Trip.can(goal)
-	if not Trip.armed or not CFG.changeServers or not Trip.full() then return false end
+	if not Trip.armed or not CFG.changeServers or not (S.autoHunt or Trip.full()) then return false end
 	local same, all = 0, 0
 	for _, hop in ipairs(Trip.hops) do
 		if os.time() - hop.at < 3600 then all = all + 1; if hop.goal == goal then same = same + 1 end end
@@ -3540,8 +3546,10 @@ function Story.upgrade()
 	end
 end
 function Story.grow()
-	if not S.autoGrow or not worldReady() or S.teaming or S.leading or S.healing then return end
+	if not (S.autoGrow or S.autoHunt) or not worldReady() or S.teaming or S.leading or S.healing then return end
 	Story.fieldLead()
+	-- A hunt only needs plates and potions; the team stays the user's unless they asked for more.
+	if not S.autoGrow then if CFG.buySupplies and not Story.running() and due("shop", 240) then Story.shop() end return end
 	-- 3842: nothing can be crafted during a Survival run, and its team stays as it is.
 	if Story.running() then if due("upgrade", 4) then Story.upgrade() end return end
 	if CFG.buySupplies and due("shop", 240) then Story.shop() return end
@@ -4192,6 +4200,7 @@ end
 Story.HUNTCARDS = { Mythical = 9.5, Legendary = 9, Shiny = 8.5, Rare = 6 }
 Story.tally = { runs = 0, battles = 0, met = 0, caught = 0, rank = 0 }
 function Story.hunting()
+	if S.autoHunt then return true end
 	if not (CFG.rareHunt and S.autoStory and S.autoCatch) then return false end
 	if due("hunt-open", 5) then
 		local data = playerData()
@@ -4222,6 +4231,7 @@ function Story.rares()
 			end
 		end
 		table.sort(book, function(a, b) return a.route .. a.species < b.route .. b.species end)
+		if #book == 0 then return book end -- the sheet is still loading
 		Story.rareBook = book
 	end
 	return Story.rareBook
@@ -4292,14 +4302,14 @@ function Story.tutor()
 		text = string.format("%s to put rares to sleep (Lv %d of %d)", tostring((lib("Data").findEleon(record.Name) or {}).displayName or record.Name), level, leadLevel() - 10) }
 end
 -- The owned Eleon closest to a form nobody has had yet. Merges are left out: they use up another Eleon.
-function Story.evolve()
+function Story.evolve(only)
 	local inv, best = inventory(), nil
 	for id, record in inv and inv.EleonsData or {} do
 		if type(id) == "string" and type(record) == "table" and record.Name and lib("Available").canUse(record) then
 			for _, option in lib("Evolution").optionsOf(record.Name) or {} do
 				local gap = math.max(0, (tonumber(option.Level) or 0) - record.Level)
-				if option.Target and not option.Absorbs and (option.Gender == nil or option.Gender == record.Gender) and os.clock() > (Story.bad["job:album:" .. option.Target] or 0)
-					and (not best or gap < best.gap or gap == best.gap and option.Target < best.target) and not Story.have(option.Target)
+				if option.Target and (not only or option.Target == only) and not option.Absorbs and (option.Gender == nil or option.Gender == record.Gender) and os.clock() > (Story.bad["job:album:" .. option.Target] or 0)
+					and (not best or gap < best.gap or gap == best.gap and option.Target < best.target) and (only or not Story.have(option.Target))
 					and (not option.Item or (bag()[option.Item] or 0) > 0 or Story.recipes().item[option.Item] or next(Story.droppers(option.Item))) then
 					best = { id = id, record = record, item = option.Item, gap = gap, target = option.Target }
 				end
@@ -4335,11 +4345,114 @@ function Story.evolve()
 	need.text = string.format("evolving %s (Lv %d)", tostring((lib("Data").findEleon(best.record.Name) or {}).displayName or best.record.Name), best.record.Level)
 	return need
 end
+-- ---------------------------------------------------------------- hunt for one species
+-- The Hunt page picks a species; everything below only decides where to go for it. Catching, plates, healing,
+-- travel and Route Survival are the same code the rare hunt uses.
+-- Everything owned plus everything ever caught, so one caught, evolved or traded all count as "got it".
+function Story.owned(species)
+	local n, inv, stats = 0, inventory(), lib("PlayerStats")
+	if not inv or not stats then return nil end -- still loading; a count without it would look like a catch later
+	for id, record in inv and inv.EleonsData or {} do if type(id) == "string" and type(record) == "table" and record.Name == species then n = n + 1 end end
+	local ok, caught = pcall(function() return playerData().attributes[stats.eleonsEverCaughtAttribute(species)] end)
+	return n + (ok and tonumber(caught) or 0)
+end
+function Story.nameOf(species)
+	local info = lib("Data").findEleon(species)
+	return tostring(info and info.displayName or species)
+end
+-- route -> chance in its grass now; the second value says it only comes out at the other time of day.
+function Story.grassOf(species)
+	local night, now, later = Lighting.ClockTime < 6 or Lighting.ClockTime >= 18, {}, {}
+	for _, grass in lib("Sheets").GrassSpawns or {} do
+		local dark = grass.EleonChancesNight and next(grass.EleonChancesNight) and grass.EleonChancesNight or nil
+		local day = tonumber((grass.EleonChances or {})[species]) or 0
+		local dusk = dark and (tonumber(dark[species]) or 0) or day
+		for _, route in type(grass.RouteName) == "table" and grass.RouteName or {} do
+			local chance, other = night and dusk or day, night and day or dusk
+			if chance > 0 then now[route] = math.max(now[route] or 0, chance) end
+			if other > 0 then later[route] = math.max(later[route] or 0, other) end
+		end
+	end
+	if next(now) then return now, false end
+	return later, next(later) ~= nil
+end
+-- One line for the list: where it comes from.
+function Story.sourceText(species)
+	local grass, other = Story.grassOf(species)
+	local best, most = nil, 0
+	for route, chance in grass do if chance > most or chance == most and best and route < best then best, most = route, chance end end
+	if best then return string.format("%s%s", tostring((Story.route(best) or {}).DisplayName or best), other and (Lighting.ClockTime < 6 or Lighting.ClockTime >= 18) and ", by day" or other and ", at night" or "") end
+	for _, rare in ipairs(Story.rares()) do if rare.species == species then return rare.rarity .. ", Route Survival" end end
+	local from, option = lib("Evolution").sourceOf(species)
+	if from then return option and option.Absorbs and "Needs a merge" or "Evolves from " .. Story.nameOf(from) end
+	return "Not found in the wild"
+end
+-- What to do next for `species`: a stage for Story.huntTick, or nil and why it cannot be done.
+function Story.quarry(species, depth)
+	local label, now = Story.nameOf(species), os.clock()
+	local grass, other = Story.grassOf(species)
+	if next(grass) then
+		local routes, locked, any = {}, nil, false
+		for route, chance in grass do
+			local ok, allowed = pcall(lib("MapAccess").canFastTravel, playerData(), route)
+			if route == Story.map() or ok and allowed == true then
+				any = true
+				if route == Story.map() or now > math.max(Story.bad["travel:" .. route] or 0, Story.bad["cross:" .. route] or 0) then
+					-- Another server only when this one has none.
+					routes[route] = chance * (Story.sameServer(route) and 1 or 0.01)
+				end
+			else locked = route end
+		end
+		if not any then return nil, string.format("%s lives on %s, which you have not unlocked yet", label, tostring((Story.route(locked) or {}).DisplayName or locked)) end
+		local best, most = Story.map(), 0
+		for route, chance in routes do if chance > most then best, most = route, chance end end
+		local text = string.format("%s on %s%s", label, tostring((Story.route(best) or {}).DisplayName or best), other and ", waiting for the time of day it comes out" or "")
+		return { kind = "Catch", text = text, need = { album = "Catch", job = "album:hunt", optional = false, seek = { [species] = 1 }, catch = { [species] = true }, foes = {},
+			routes = routes, away = routes[Story.map()] == nil, mark = "hunt " .. species .. " " .. best, text = text } }
+	end
+	for _, rare in ipairs(Story.rares()) do
+		if rare.species == species then
+			if not Story.survivalDone() then return nil, label .. " only appears in Route Survival. Finish the main story first." end
+			if rare.boss and not lib("Tags").GetAnyTag(playerData(), "HasDefeatedEncounterBoss_" .. species) then return nil, "Beat the boss " .. label .. " once first. Then it can be hunted." end
+			if not Story.reach(rare.route) then return nil, label .. " lives on a route you have not unlocked yet" end
+			return { kind = rare.rarity, route = rare.route, text = string.format("%s on %s", label, tostring((Story.route(rare.route) or {}).DisplayName or rare.route)) }
+		end
+	end
+	local from, option = lib("Evolution").sourceOf(species)
+	if not from or (depth or 0) > 3 then return nil, "No known way to find " .. label end
+	if option and option.Absorbs then return nil, label .. " needs a merge, which uses up another Eleon. Do that one yourself." end
+	if Story.find(from) then
+		local need = Story.evolve(species)
+		if not need then return nil, "Cannot get what " .. label .. " needs to evolve yet" end
+		need.optional = false
+		return { kind = "Evolve", need = need, text = need.text }
+	end
+	local stage, why = Story.quarry(from, (depth or 0) + 1)
+	if stage then stage.text = stage.text .. ", to evolve into " .. label end
+	return stage, why
+end
+function Story.survivalDone()
+	local ok, n = pcall(function() return playerData().attributes.QuestCompletedTimes_A1_Survival end)
+	return ok and (tonumber(n) or 0) > 0
+end
+function Story.huntStage()
+	local idle = { kind = "Catch", text = "", need = { album = "Catch", job = "album:hunt", seek = {}, catch = {}, foes = {}, routes = {}, mark = "hunt over", text = "" } }
+	if Story.gotIt or (Story.owned(CFG.huntFor) or 0) > CFG.huntHad then
+		Story.gotIt = nil
+		S.stopHunt("Got " .. Story.nameOf(CFG.huntFor) .. "!")
+		return idle
+	end
+	local stage, why = Story.quarry(CFG.huntFor)
+	if stage then return stage end
+	S.stopHunt(why)
+	return idle
+end
 function Story.stage()
 	local now = os.clock()
 	if Story.stageNow and now - Story.stageAt < 5 then return Story.stageNow end
 	Story.stageAt, Story.stageNow = now, Story.stageNow or { kind = "Shiny", text = "" }
 	local ok, stage = pcall(function()
+		if S.autoHunt then return Story.huntStage() end
 		local shut
 		for _, rarity in ipairs({ "Legendary", "Mythical" }) do
 			local best, locked = Story.rareRoute(rarity)
@@ -4387,6 +4500,7 @@ function Story.fillAlbum(root, need)
 		local best, most = nil, 0
 		for route, score in need.routes do if score > most then best, most = route, score end end
 		if best and Story.travel(best, "album") then return true end
+		if best and S.autoHunt then return not Story.sameServer(best) and Story.cross(best, "hunt:" .. best) end
 		-- A refused training ground is left out by Story.school, so the next best one is picked (live 23:15:48 training stopped instead).
 		if best and need.album == "Train" and now < (Story.bad["travel:" .. best] or 0) then Story.stageAt = 0 return false end
 		if best then Story.bad["job:" .. need.job], Story.stageAt = now + 600, 0 end
@@ -4628,7 +4742,7 @@ function Story.huntTick(root)
 		Story.odds1, Story.room = Story.catchOdds(), Story.storageLeft()
 		local id, level = Story.sleeper()
 		-- A fresh one is brought up to the team first; fights outside a run give the experience.
-		if id and level < leadLevel() - 8 and Story.draft ~= id and due("sleep-draft", 300) then
+		if id and not (S.autoHunt and Story.stage().need) and level < leadLevel() - 8 and Story.draft ~= id and due("sleep-draft", 300) then
 			Story.draft, Story.draftLevel, Story.draftFor, Story.draftAt = id, leadLevel() - 5, nil, now
 			Story.saveDraft()
 			S.teamKey, S.teamAt, dueAt["team-check"] = nil, 0, nil
@@ -4658,7 +4772,7 @@ function Story.huntTick(root)
 		S.goal = string.format("Rare hunt: rank %s, %s", tostring(Story.run.Rank), stage.text)
 		return grindTick(root)
 	end
-	if Story.boss(root) then S.goal = "Rare hunt: credits from Victrious"; Story.wantRun = nil; return true end
+	if not (S.autoHunt and stage.need) and Story.boss(root) then S.goal = "Rare hunt: credits from Victrious"; Story.wantRun = nil; return true end
 	if stage.need then Story.wantRun = nil return Story.fillAlbum(root, stage.need) end
 	local seek = Story.seekSleeper()
 	if odds < 0.85 and not seek and Story.farm(root) then S.goal = "Rare hunt: plates first"; Story.wantRun = nil; return true end
@@ -5000,8 +5114,9 @@ function Story.read()
 end
 function Story.study()
 	if not due("study", 3) then return end
-	Story.focus()
-	local ok, need = pcall(Story.read)
+	if not S.autoHunt then Story.focus() end
+	local ok, need = true, nil
+	if not S.autoHunt then ok, need = pcall(Story.read) end
 	if not ok then
 		if due("study-error", 300) then Log.err("quest planner", need) end
 		need = nil
@@ -5574,6 +5689,13 @@ function Story.tick(root)
 			Story.trainTo, Story.trainFoe = 0, nil
 		end
 	end
+	if S.autoHunt then
+		Story.main, Story.cache, Story.trainTo, Story.recruit = false, nil, 0, nil
+		if Story.sinking() then return grindTick(root) end
+		if Story.huntTick(root) then return true end
+		-- Nothing to do for the hunt itself right now (no plates yet): fights pay for them.
+		return S.autoHunt and grindTick(root) or false
+	end
 	if not Story.cache or now > Story.cacheUntil or Story.map() ~= Story.cacheMap then
 		S.goal = nil
 		local found, fromGame
@@ -5852,7 +5974,7 @@ local function worldTick()
 	-- The main story pays far more than anything beside it, so nothing cuts in while it has a goal.
 	-- `nil` means the story has not been looked at yet.
 	-- A hunt for a teammate also goes first: an Apex and four chests came before one look at the grass (live 16:32:41).
-	if not S.autoStory or Story.main == false and not Story.recruiting() and not Story.running() then
+	if not S.autoHunt and (not S.autoStory or Story.main == false and not Story.recruiting() and not Story.running()) then
 		if S.autoApex and apexTick(root) then return end
 		if S.autoChests and chestTick(root) then return end
 	end
@@ -5888,7 +6010,7 @@ local function pediaClaims()
 	return out
 end
 local function claimTick()
-	if Trip.full() and CFG.changeServers then
+	if (S.autoHunt or Trip.full()) and CFG.changeServers then
 		if Trip.arm() and due("trip-note", 60) then Trip.save() end
 	elseif Trip.armed then Trip.disarm() end
 	Story.grow()
@@ -6194,7 +6316,7 @@ local Shell
 Shell = Kit.moduleShell({
 	id = "eleons", title = "Eleons", version = BUILD_VERSION,
 	cfg = CFG, save = function() return saveConfig(true) end, conns = S.conns,
-	tabs = { "Main", "Catch", "World", "ESP", "Settings" }, keep = { folder },
+	tabs = { "Main", "Hunt", "Catch", "World", "ESP", "Settings" }, keep = { folder },
 	onUnload = function()
 		local handle = getgenv()[GKEY]
 		if handle and type(handle.destroy) == "function" then return handle.destroy() end
@@ -6236,6 +6358,36 @@ function S.fullAutoplay(value)
 	keepAuto()
 	Log.info("full autoplay -> " .. tostring(value == true))
 end
+-- The hunt borrows what it needs and gives everything back as it was.
+local BORROW = { "autoStory", "autoBattle", "autoCatch", "autoHeal", "autoLead" }
+function S.startHunt()
+	local species = CFG.huntFor
+	if species == "" then S.huntSays = "Pick an Eleon first" return false end
+	if S.autoHunt then return true end
+	local stage, why = asGame(Story.quarry, species)
+	if not stage then S.huntSays = why or "Join the game world first"; notify(S.huntSays) return false end
+	local had = asGame(Story.owned, species)
+	if not had then S.huntSays = "The game is still loading, try again in a moment"; notify(S.huntSays) return false end
+	local before = {}
+	for _, key in ipairs(BORROW) do if S[key] then before[#before + 1] = key end; S[key] = true end
+	CFG.huntBefore, CFG.huntHad = table.concat(before, ","), had
+	Story.gotIt, Story.stageAt, Story.stageNow, S.patch, S.huntSays = nil, 0, nil, nil, nil
+	S.autoHunt = true
+	keepAuto()
+	Log.info(string.format("hunt %s started, had %d: %s", species, CFG.huntHad, stage.text))
+	return true
+end
+function S.stopHunt(why)
+	if not S.autoHunt then return end
+	S.autoHunt = false
+	local before = "," .. CFG.huntBefore .. ","
+	for _, key in ipairs(BORROW) do S[key] = string.find(before, "," .. key .. ",", 1, true) ~= nil end
+	Story.need, Story.cache, Story.stageAt, Story.stageNow, Story.wantRun, S.patch, S.goal = nil, nil, 0, nil, nil, nil, nil
+	S.huntSays = why or "Stopped"
+	keepAuto()
+	Log.info("hunt over: " .. S.huntSays)
+	if why then notify(why) end
+end
 local main = Shell.page("Main")
 W.section(main, "Autoplay")
 W.toggle(main, { label = "Full autoplay", desc = "Follows quests and the story, fights, catches, heals, levels up and claims on its own", fullRow = true, stateText = true,
@@ -6271,6 +6423,44 @@ auto(main, "autoGrow", "Build up the team", "Keeps a strong team with mixed type
 keep(main, "buySupplies", "Buy supplies", "Lets the team builder buy potions and plates with earned credits, never Robux or gems")
 auto(main, "autoLead", "Auto lead", "Puts your best matchup for this grass in the first slot")
 W.button(main, "Build best team", "Ranks your owned Eleons and fills the party with the best six", bestTeam, true)
+
+local hunt = Shell.page("Hunt")
+W.section(hunt, "Which one?")
+W.picker(hunt, { placeholder = "Search Eleons...", height = 380, refresh = 3, empty = "Waiting for the game",
+	items = function()
+		local list = asGame(function()
+			local out = {}
+			-- Places change with day and night, so they are looked up again every minute.
+			if not S.huntFrom or os.clock() > S.huntFromAt then S.huntFrom, S.huntFromAt = {}, os.clock() + 60 end
+			for _, species in ipairs(playerData() and lib("Data").getEleonIds() or {}) do
+				if S.huntFrom[species] == nil then
+					local ok, text = pcall(Story.sourceText, species)
+					if not ok and not S.huntFault then S.huntFault = true Log.warn("hunt list: " .. tostring(text)) end
+					S.huntFrom[species] = ok and text or "Place not known"
+				end
+				out[#out + 1] = { id = species, label = Story.nameOf(species), desc = (Story.have(species) and "Owned  •  " or "") .. S.huntFrom[species] }
+			end
+			return out
+		end) or {}
+		table.sort(list, function(a, b) return a.label < b.label end)
+		return list
+	end,
+	get = function() return CFG.huntFor end,
+	set = function(species)
+		if species == CFG.huntFor then return end
+		if S.autoHunt then S.stopHunt() end
+		CFG.huntFor, S.huntSays = species, nil
+		saveConfig()
+	end })
+W.section(hunt, "Hunt")
+W.toggle(hunt, { label = "Hunt it", desc = "Travels to it, finds it, catches it and stops when you have a new one", fullRow = true, stateText = true,
+	get = function() return S.autoHunt end,
+	set = function(on) if on then return S.startHunt() end S.stopHunt() end })
+W.statusRow(hunt, function()
+	if S.autoHunt then return "Hunting " .. (S.huntStage or CFG.huntFor) end
+	return S.huntSays or CFG.huntFor ~= "" and "Ready: " .. tostring(asGame(Story.nameOf, CFG.huntFor)) or "Pick an Eleon, then switch this on."
+end)
+W.statusRow(hunt, function() return S.autoHunt and "Now: " .. S.status or "Battles, healing, plates and travel run on their own during a hunt." end)
 
 local catch = Shell.page("Catch")
 W.section(catch, "Catching")
@@ -6349,7 +6539,7 @@ W.button(settings, "Reload module", "Remounts this module from disk", function()
 end, true)
 W.note(settings, "Everything you switched on comes back after a reload or a new session on this account. K unloads the module.")
 
-for _, page in ipairs({ main, catch, world, esp, settings }) do page.CanvasSize = UDim2.fromOffset(0, Kit.height(page)) end
+for _, page in ipairs({ main, hunt, catch, world, esp, settings }) do page.CanvasSize = UDim2.fromOffset(0, Kit.height(page)) end
 Shell.ready()
 -- HUB_UI_END
 H.hideBind(function() panel.Visible = not panel.Visible end)

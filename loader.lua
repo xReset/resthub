@@ -1,10 +1,11 @@
--- R3ST Hub remote loader v2026-12-23.2
+-- R3ST Hub remote loader v2026-12-24.1
+-- 2026-12-24.1: a Hub that does not start says so on screen; a stuck download ends and never blocks the next run.
 -- 2026-12-23.1: start the error reporter before the Hub; loader failures reach the same log.
 -- Public bootstrap: immutable release fetch, SHA-256 verification, verified cache fallback.
 -- 2026-12-23.2: downloads only changed files, all at once; shows progress and failures; announces new releases.
 -- Rung 2: distribution/bootstrap only; no game state or Roblox remotes touched.
 
-local LOADER_VERSION = 8
+local LOADER_VERSION = 9
 local OWNER, REPO, CHANNEL = "xReset", "resthub", "main"
 local RAW_ROOT = ("https://raw.githubusercontent.com/%s/%s/"):format(OWNER, REPO)
 local MANIFEST_URL = RAW_ROOT .. CHANNEL .. "/manifest.json"
@@ -13,11 +14,14 @@ local LOCK_KEY = "__RESTHUB_LOADER"
 local MAX_MANIFEST_BYTES = 128 * 1024
 local MAX_SOURCE_BYTES = 2 * 1024 * 1024
 local DOWNLOAD_ATTEMPTS = 3
+local STAGE_SECONDS = 60 -- all files together
+local LOCK_SECONDS = 120 -- a start older than this is dead; running the script again must work
 local HttpService = game:GetService("HttpService")
 local G = getgenv()
 
 local previous = G[LOCK_KEY]
-if type(previous) == "table" and previous.running == true then
+if type(previous) == "table" and previous.running == true
+    and os.time() - (tonumber(previous.started) or 0) < LOCK_SECONDS then
     return
 end
 local run = { running = true, version = LOADER_VERSION, started = os.time() }
@@ -69,11 +73,17 @@ function card.open()
         local function make(class, props, owner)
             local object = Instance.new(class)
             for key, value in pairs(props) do object[key] = value end
-            object.Parent = owner
+            if owner then object.Parent = owner end
             return object
         end
         local gui = make("ScreenGui", { Name = "R3ST_Loader", ResetOnSpawn = false, IgnoreGuiInset = true,
-            DisplayOrder = 2147483647 }, parent)
+            DisplayOrder = 2147483647 })
+        -- Some executors keep scripts out of CoreGui; the card must show there too.
+        if not pcall(function() gui.Parent = parent end) then
+            if not (type(gethui) == "function" and pcall(function() gui.Parent = gethui() end)) then
+                gui.Parent = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui", 5)
+            end
+        end
         card.gui = gui
         local box = make("Frame", { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -32),
             Size = UDim2.fromOffset(360, 78), BackgroundColor3 = Color3.fromRGB(17, 17, 23), BorderSizePixel = 0 }, gui)
@@ -104,20 +114,27 @@ function card.show(text, part)
 end
 function card.failed(message)
     pcall(function()
-        if not card.gui then return end
-        local plain = "This version has a problem. Try again a little later."
+        local plain = "Send this to the developer: " .. tostring(message):gsub("%s+", " "):sub(1, 180)
         local text = string.lower(tostring(message))
         if text:find("download failed", 1, true) or text:find("http", 1, true) or text:find("no supported", 1, true) then
             plain = "Could not reach GitHub. Check your connection, then run the script again."
+        elseif text:find("hub did not start", 1, true) or text:find("hub runtime error", 1, true) then
+            plain = "The Hub could not start. Send this to the developer: " .. tostring(message):gsub("%s+", " "):sub(1, 180)
+        elseif text:find("crypt.hash", 1, true) then
+            plain = "Your executor cannot run the Hub. It needs Potassium. " .. tostring(message):sub(1, 90)
         elseif text:find("sha%-256 mismatch") then
             plain = "A new version is still being published. Wait a minute, then run the script again."
         end
-        card.box.Size = UDim2.fromOffset(360, 92)
+        if not card.gui then
+            game:GetService("StarterGui"):SetCore("SendNotification", { Title = "R3ST Hub", Text = plain, Duration = 30 })
+            return
+        end
+        card.box.Size = UDim2.fromOffset(420, 128)
         card.track.Visible = false
         card.text.TextColor3 = Color3.fromRGB(255, 120, 120)
         card.text.Text = plain .. " (Details: " .. LOG_FILE .. ")"
         local gui = card.gui
-        task.delay(12, function() pcall(function() gui:Destroy() end) end)
+        task.delay(30, function() pcall(function() gui:Destroy() end) end)
     end)
 end
 
@@ -135,6 +152,7 @@ local function isInteger(value)
 end
 
 local function fetchOnce(url)
+    local lastStatus
     if type(request) == "function" then
         local ok, response = pcall(request, {
             Url = url,
@@ -147,15 +165,15 @@ local function fetchOnce(url)
             if response.Success == true and status and status >= 200 and status < 300 and type(body) == "string" then
                 return body
             end
-            return nil, "HTTP " .. tostring(status or response.StatusMessage or "request failed")
+            lastStatus = "HTTP " .. tostring(status or response.StatusMessage or "request failed")
         end
     end
     if type(httpget) == "function" then
         local ok, body = pcall(httpget, url)
         if ok and type(body) == "string" then return body end
-        return nil, tostring(body)
+        return nil, lastStatus or tostring(body)
     end
-    return nil, "no supported HTTP function"
+    return nil, lastStatus or "no supported HTTP function"
 end
 
 local function fetch(url, maxBytes)
@@ -247,6 +265,7 @@ if selected then required[#required + 1] = selected.path end
 local optional = { "telemetry.lua" }
 if manifest.files["r3st_errors.lua"] then optional[#optional + 1] = "r3st_errors.lua" end
 if manifest.files["r3st_art.lua"] then optional[#optional + 1] = "r3st_art.lua" end
+if manifest.files["admin.lua"] then optional[#optional + 1] = "admin.lua" end
 local releaseRoot = RAW_ROOT .. manifest.revision .. "/"
 local staged = {}
 local specs = {}
@@ -304,7 +323,11 @@ do
             card.show(("Getting the latest version (%d of %d)"):format(done, #all), 0.1 + 0.8 * done / #all)
         end)
     end
-    while done < #all do task.wait() end
+    local started = os.clock()
+    while done < #all and os.clock() - started < STAGE_SECONDS do task.wait() end
+    for _, remotePath in ipairs(all) do
+        if not staged[remotePath] and not problems[remotePath] then problems[remotePath] = "download failed: timed out" end
+    end
     for _, remotePath in ipairs(required) do
         if problems[remotePath] then fail("unable to obtain verified " .. remotePath .. ": " .. problems[remotePath]) end
     end
@@ -344,8 +367,14 @@ end
 card.show("Starting...", 1)
 local hubChunk = compiled["hub.lua"]
 if type(hubChunk) ~= "function" then fail("verified hub chunk missing") end
-local okHub, hubError = xpcall(hubChunk, debug.traceback)
-if not okHub then fail("hub runtime error: " .. tostring(hubError)) end
+local okHub, hubResult = xpcall(hubChunk, debug.traceback)
+if not okHub then fail("hub runtime error: " .. tostring(hubResult)) end
+-- The Hub reports a refused start by returning nothing; its reason is in its own log.
+if type(hubResult) ~= "table" then
+    local readable, reason = pcall(readfile, "logs/r3st_reload.log")
+    reason = readable and type(reason) == "string" and reason:match("FAILED[^\r\n]*") or "no reason was logged"
+    fail("hub did not start: " .. reason:sub(1, 300))
+end
 
 card.close()
 

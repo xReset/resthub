@@ -12,7 +12,7 @@ This repo is public executable distribution. Stop if a diff contains credentials
 ## 1. Source ownership
 
 Potassium is canonical; resthub is a generated distribution. `tools/sync-from-potassium.ps1`
-copies `scripts/{hub,r3st_runtime,r3st_ui,r3st_errors,anims}.lua`, `lib/log.lua` and every module in the
+copies `scripts/{hub,r3st_runtime,r3st_ui,r3st_errors,r3st_art,anims,admin}.lua`, `lib/log.lua` and every module in the
 canonical Hub registry (via `tools/registry.py`) into `games/`, and prunes mirrored modules that
 left the registry. There is no hand-maintained file list.
 

@@ -28,7 +28,7 @@ local manifest = __MANIFEST__
 co_parked = {}
 local bodies, digests, cache, fetched = {}, {}, {}, {}
 local cacheWrites, compiled, hubRan = 0, 0, false
-local reported, hubThrows
+local reported, hubThrows, hubSilent
 local g = {}
 local fetches, active, peak, threads, updateWaits = 0, 0, 0, {}, 0
 -- Cooperative threads: a download yields once, so side-by-side work is observable.
@@ -100,6 +100,8 @@ local env = setmetatable({
                 if manifest.files["log.lua"] then assert(cache["log.lua"]) end
                 if manifest.files["r3st_runtime.lua"] then assert(cache["r3st_runtime.lua"]) end
                 hubRan=true
+                if hubSilent then return nil end
+                return {}
             end
         end
     end,
@@ -271,6 +273,24 @@ assert(coroutine.resume(watcher)); assert(offered[1]=="next")
 g.__R3ST_HUB={}
 assert(coroutine.resume(watcher)); assert(coroutine.status(watcher)=="dead" and #offered==1)
 """)
+
+    def test_admin_is_downloaded_and_a_broken_copy_never_blocks_the_hub(self):
+        admin = ('manifest.files["admin.lua"]={sha256=string.rep("b",64),localName="admin.lua"}\n'
+                 'bodies["admin.lua"]="-- admin"; digests["-- admin"]=string.rep("b",64)\n')
+        self.run_loader(admin, 'assert(ok,err); assert(hubRan and cache["admin.lua"])')
+        self.run_loader(admin + 'bodies["admin.lua"]="corrupt"', 'assert(ok,err); assert(hubRan and not cache["admin.lua"])')
+
+    def test_a_hub_that_refuses_to_start_is_reported(self):
+        self.run_loader('hubSilent=true; cache["logs/r3st_reload.log"]="FAILED takeover blocked\\n"', '''
+assert(not ok and tostring(err):find("takeover blocked",1,true),tostring(err)); assert(g.__RESTHUB_LOADER.running==false)
+''')
+
+    def test_a_refused_request_falls_back_to_the_other_download_function(self):
+        self.run_loader('env.request=function() return {Success=false,StatusCode=403} end', 'assert(ok,err); assert(hubRan)')
+
+    def test_an_executor_without_hashing_is_named(self):
+        self.run_loader('env.crypt=nil; setmetatable(env,{__index=function(_,k) if k=="crypt" then return nil end return getfenv()[k] end})',
+                        'assert(not ok and tostring(err):find("crypt.hash",1,true),tostring(err)); assert(not hubRan)')
 
     def test_older_release_without_shared_logger_still_boots(self):
         self.run_loader('''

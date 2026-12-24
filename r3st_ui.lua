@@ -1,5 +1,6 @@
--- R3ST UI kit v2026-12-23.3
--- Changelog: 2026-12-23.3 Artwork sprites, moon switches, carved edges and a night-blue palette.
+-- R3ST UI kit v2026-12-24.1
+-- Changelog: 2026-12-24.1 W.picker: a list you search and pick from. Tools can show their own header icon.
+-- 2026-12-23.3 Artwork sprites, moon switches, carved edges and a night-blue palette.
 -- 2026-12-23.2 Descriptions show in full (long ones fold), slider values fit, control search and setup codes.
 -- Changelog: 2026-12-23.1 Errors the kit catches in module callbacks reach the Hub error log.
 -- Changelog: 2026-11-02.1 Release readable controls and measured note reflow with Hub.
@@ -39,13 +40,14 @@
 --   W.button(page, text, desc, fn, wide)
 --   W.note(page, text) / W.statusRow(page, getText)
 --   W.height(page)                                   -- canvas height so far
---   W.header(parent, { title=, version=, subtitle=, gameId=, placeId=, onInfo= })
+--   W.header(parent, { title=, version=, subtitle=, gameId=, placeId=, icon=, onInfo= })
 --   W.tabstrip(parent, { names=, get=, set=, width= })
 --   W.footer(parent, { onUnload=, onSettings=, hint= })
 --   W.search(parent, { placeholder=, text=, changed=, size=, position= })
 --   W.chips(parent, { names=, counts=, get=, set=, position= })
 --   W.card(parent, { title=, desc=, active=, activated=, size=, position=, index= })
 --   W.empty(parent, { title=, desc=, size=, position= })
+--   W.picker(page, { items=, get=, set=, placeholder=, empty=, refresh=, height= }) -- search and pick one
 --   W.badge(parent, { text=, active=, size=, position= })
 --   W.switch(parent, { get=, set=, size=, position= })
 --   W.group(page)                                  -- titleless card
@@ -63,7 +65,7 @@
 -- template must never mean rewriting a proven page of controls.
 
 local Kit = {}
-Kit.VERSION = "2026-12-23.3"
+Kit.VERSION = "2026-12-24.1"
 -- pcall that also tells the Hub error log. The kit keeps panels alive when a
 -- module callback throws; without this nobody ever hears about it.
 local function try(what, fn, ...)
@@ -2453,6 +2455,71 @@ function Kit.bind(host)
 		return box, field
 	end
 
+	-- Search box over a list; one row is picked. `items()` returns { id, label, desc } rows and is asked
+	-- again every `refresh` seconds while the page is shown. Long lists show the first 60 matches.
+	function W.picker(page, o)
+		local box = rowBox(page, o.height or 268)
+		local query, signature, nextRead = "", nil, 0
+		local list = new("ScrollingFrame", { Name = "R3ST_Picker", Active = true, BackgroundColor3 = COL.bg, BorderSizePixel = 0,
+			Position = UDim2.fromOffset(0, 40), Size = UDim2.new(1, 0, 1, -40), CanvasSize = UDim2.new(),
+			ScrollBarThickness = 3, ScrollBarImageColor3 = COL.lineStrong, ScrollingDirection = Enum.ScrollingDirection.Y }, box)
+		corner(list, Kit.RADIUS.control)
+		local function draw(force)
+			local ok, items = try("ui.picker.items", o.items)
+			items = ok and type(items) == "table" and items or {}
+			local current, shown, more, marks = o.get(), {}, 0, { tostring(o.get()) }
+			for _, item in ipairs(items) do
+				if query == "" or string.find(string.lower(item.label .. " " .. (item.desc or "")), query, 1, true) then
+					if #shown < 120 then
+						shown[#shown + 1] = item
+						marks[#marks + 1] = item.id .. "|" .. (item.desc or "")
+					else more += 1 end
+				end
+			end
+			local mark = table.concat(marks, "\n") .. more
+			if mark == signature and not force then return end
+			signature = mark
+			for _, child in ipairs(list:GetChildren()) do if child:IsA("GuiObject") then child:Destroy() end end
+			for i, item in ipairs(shown) do
+				local on = item.id == current
+				local row = new("TextButton", { Name = "R3ST_Pick", Text = "", AutoButtonColor = false, BorderSizePixel = 0,
+					BackgroundColor3 = on and COL.accentSoft or COL.row, Position = UDim2.fromOffset(4, 4 + (i - 1) * 36),
+					Size = UDim2.new(1, -12, 0, 32) }, list)
+				row:SetAttribute("R3ST_PickId", item.id)
+				corner(row, Kit.RADIUS.control)
+				local edge = stroke(row, on and COL.accent or COL.lineSoft)
+				Kit.interactive(row, edge, row.BackgroundColor3, { edge = function() return on and COL.accent or COL.lineSoft end })
+				local name = label(row, item.label, Kit.ROLE.control.size, on and COL.accentText or COL.text, 12, 0, 0, 32)
+				name.Size = UDim2.new(0.55, -12, 1, 0)
+				name.TextTruncate = Enum.TextTruncate.AtEnd
+				local desc = label(row, item.desc or "", Kit.ROLE.caption.size, COL.dim, 0, 0, 0, 32, Enum.TextXAlignment.Right)
+				desc.Position, desc.Size = UDim2.fromScale(0.55, 0), UDim2.new(0.45, -12, 1, 0)
+				desc.TextTruncate = Enum.TextTruncate.AtEnd
+				row.Activated:Connect(function() guard("ui.picker", o.set, item.id) draw(true) end)
+			end
+			if #shown == 0 then
+				local none = label(list, query ~= "" and "No match" or o.empty or "Nothing here yet", Kit.ROLE.caption.size, COL.dim, 12, 8, 0, 24)
+				none.Size = UDim2.new(1, -24, 0, 24)
+			elseif more > 0 then
+				local rest = label(list, more .. " more, type to find them", Kit.ROLE.caption.size, COL.dim, 12, 0, 0, 28)
+				rest.Position, rest.Size = UDim2.fromOffset(12, #shown * 36 + 4), UDim2.new(1, -24, 0, 28)
+			end
+			list.CanvasSize = UDim2.fromOffset(0, #shown * 36 + 8 + (more > 0 and 28 or 0))
+		end
+		W.search(box, { placeholder = o.placeholder, size = UDim2.new(1, 0, 0, 32), changed = function(text)
+			query = string.lower(text or ""):match("^%s*(.-)%s*$")
+			list.CanvasPosition = Vector2.zero
+			draw()
+		end })
+		addLive(function()
+			if os.clock() < nextRead then return end
+			nextRead = os.clock() + (o.refresh or 2)
+			draw()
+		end, page) -- the first draw waits until the page is open: a list may be slow, or ask for what is still loading
+		stampControl(box, "picker", nil, type(o.set) == "function")
+		return list, draw
+	end
+
 	function W.badge(parent, o)
 		o = o or {}
 		local badge = new("TextLabel", {
@@ -2599,6 +2666,11 @@ function Kit.bind(host)
 		}, h)
 		corner(icon, Kit.RADIUS.card)
 		stroke(icon, COL.line)
+		if o.icon then
+			-- A tool of the Hub, not a game: its own picture.
+			icon.Image = ""
+			Kit.icon(icon, o.icon, { size = 44, color = COL.accentText, pos = UDim2.fromScale(0.5, 0.5), anchor = Vector2.new(0.5, 0.5) })
+		end
 		if o.gameId then
 			icon.Image = "rbxthumb://type=GameIcon&id=" .. tostring(o.gameId) .. "&w=150&h=150"
 		end
@@ -2958,6 +3030,7 @@ function Kit.moduleShell(o)
 			title = o.title or o.id,
 			version = o.version,
 			subtitle = o.subtitle,
+			icon = o.icon,
 			gameId = o.gameId,
 			placeId = o.placeId,
 			onInfo = o.onInfo,
