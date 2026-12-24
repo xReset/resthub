@@ -1,4 +1,5 @@
--- R3ST Hub remote loader v2026-12-24.2
+-- R3ST Hub remote loader v2026-12-24.3
+-- 2026-12-24.3: a failure that was already sent says so instead of asking the person to pass it on.
 -- 2026-12-24.2: startup steps and failures reach the developer (asks once); a failed start retries when a fix is out.
 -- 2026-12-24.1: a Hub that does not start says so on screen; a stuck download ends and never blocks the next run.
 -- 2026-12-23.1: start the error reporter before the Hub; loader failures reach the same log.
@@ -118,7 +119,7 @@ function card.show(text, part)
         if part then card.fill.Size = UDim2.fromScale(math.clamp(part, 0.05, 1), 1) end
     end)
 end
-function card.failed(message, ask)
+function card.failed(message, ask, told)
     pcall(function()
         local plain = "Send this to the developer: " .. tostring(message):gsub("%s+", " "):sub(1, 180)
         local text = string.lower(tostring(message))
@@ -130,6 +131,10 @@ function card.failed(message, ask)
             plain = "Your executor cannot run the Hub. It needs Potassium. " .. tostring(message):sub(1, 90)
         elseif text:find("sha%-256 mismatch") then
             plain = "A new version is still being published. Wait a minute, then run the script again."
+        end
+        if told and plain:find("Send this to the developer", 1, true) then
+            plain = "The Hub could not start. The developer has been told, so you need to do nothing. "
+                .. "It starts by itself when a fix is out: stay in the game, or run the script again later."
         end
         if not card.gui then
             game:GetService("StarterGui"):SetCore("SendNotification", { Title = "R3ST Hub", Text = plain, Duration = 30 })
@@ -190,7 +195,9 @@ local function fail(message)
     tell("ERR", message)
     local reporter = reporting and started and G.__R3ST_ERRORS or nil
     local ask = reporter and type(reporter.asked) == "function" and not reporter.asked() and reporter.setShare or nil
-    card.failed(message, ask)
+    -- Allowed before: the log carries this failure, so nobody has to copy an error text.
+    local told = reporter and not ask and type(reporter.shared) == "function" and reporter.shared() == true
+    card.failed(message, ask, told)
     retryLater()
     error("resthub: " .. tostring(message), 0)
 end

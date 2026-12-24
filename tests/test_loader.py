@@ -307,6 +307,16 @@ env.loadstring=function(body) assert(body=="new loader"); return function() agai
 assert(coroutine.resume(watcher)); assert(again,"the fixed release was not started")
 ''')
 
+    def test_a_failure_that_was_sent_does_not_ask_the_person_to_pass_it_on(self):
+        for shared, want in (("true", "has been told"), ("false", "Send this to the developer")):
+            self.run_loader("""
+hubSilent=true; manifest.files["r3st_errors.lua"]=nil
+env.Instance={new=function() error("no card") end}
+env.game.GetService=function(_,name) return {JSONDecode=function() return manifest end,
+    SetCore=function(_,_,data) shown=data.Text end} end
+g.__R3ST_ERRORS={log=function() end, asked=function() return true end, shared=function() return %s end, setShare=function() end}
+""" % shared, 'assert(not ok and shown and shown:find("%s",1,true),tostring(shown))' % want)
+
     def test_older_release_without_shared_logger_still_boots(self):
         self.run_loader('''
 manifest.minLoader=3
