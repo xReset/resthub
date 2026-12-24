@@ -1,4 +1,5 @@
--- R3ST Hub / Anims v2026-12-24.1
+-- R3ST Hub / Anims v2026-12-24.2
+-- 2026-12-24.2: Its log lines join the Hub activity log.
 -- 2026-12-24.1: Picking a pack turns it on. New animations are put on the character without restarting its
 --   Animate script or destroying its tracks (references/anims-m7.md S5), so walk, run and jump really change
 --   and movement no longer breaks after a few switches. Emotes and poses can be played from Slots.
@@ -34,7 +35,7 @@
 --      remove only the Anims panel; applied animations persist. A clear ON/OFF
 --      control owns apply/restore, defaults OFF, and persists explicitly.
 
-local BUILD_VERSION = "2026-12-24.1"
+local BUILD_VERSION = "2026-12-24.2"
 local GKEY = "__ANIMS_GUI"
 local CONFIG_FILE = "anims_config.json"
 local LOG_FILE = "logs/anims.log"
@@ -151,6 +152,10 @@ local function log(message)
 	pcall(function()
 		if appendfile and isfile and isfile(LOG_FILE) then appendfile(LOG_FILE, line) else
 			writefile(LOG_FILE, line) end
+	end)
+	pcall(function()
+		local errors = getgenv().__R3ST_ERRORS
+		if type(errors) == "table" then errors.log("anims", "INFO", message) end
 	end)
 end
 

@@ -1,11 +1,12 @@
--- R3ST Hub remote loader v2026-12-24.1
+-- R3ST Hub remote loader v2026-12-24.2
+-- 2026-12-24.2: startup steps and failures reach the developer (asks once); a failed start retries when a fix is out.
 -- 2026-12-24.1: a Hub that does not start says so on screen; a stuck download ends and never blocks the next run.
 -- 2026-12-23.1: start the error reporter before the Hub; loader failures reach the same log.
 -- Public bootstrap: immutable release fetch, SHA-256 verification, verified cache fallback.
 -- 2026-12-23.2: downloads only changed files, all at once; shows progress and failures; announces new releases.
 -- Rung 2: distribution/bootstrap only; no game state or Roblox remotes touched.
 
-local LOADER_VERSION = 9
+local LOADER_VERSION = 10
 local OWNER, REPO, CHANNEL = "xReset", "resthub", "main"
 local RAW_ROOT = ("https://raw.githubusercontent.com/%s/%s/"):format(OWNER, REPO)
 local MANIFEST_URL = RAW_ROOT .. CHANNEL .. "/manifest.json"
@@ -35,7 +36,9 @@ local function ensureLogFolder()
     end)
 end
 
+local tell
 local function log(level, message)
+    if level ~= "ERROR" then tell(level, message) end -- a failure is told by fail()
     ensureLogFolder()
     local clean = tostring(message):gsub("[\r\n]+", " | ")
     local line = ("[%s] [%s] loader=%d %s\n"):format(os.date("%Y-%m-%d %H:%M:%S"), level, LOADER_VERSION, clean)
@@ -48,15 +51,18 @@ local function log(level, message)
     end)
 end
 
--- A failed launch is logged like any other error. Before this release is staged only the
--- copy cached by an earlier launch exists. The reporter itself enforces the person's choice.
-local function reportFailure(message)
+-- Startup steps join the Hub's activity log as soon as the reporter runs. It enforces the person's choice.
+local steps = {}
+function tell(level, message)
+    local reporter = G.__R3ST_ERRORS
+    if type(reporter) ~= "table" then
+        if #steps < 40 then steps[#steps + 1] = { level, message } end
+        return
+    end
     pcall(function()
-        if not G.__R3ST_ERRORS then
-            assert(loadstring(readfile("r3st_errors.lua"), "=resthub/r3st_errors.lua"))()
-        end
-        G.__R3ST_ERRORS.log("loader", "ERR", message)
-        task.spawn(G.__R3ST_ERRORS.flush)
+        for _, step in ipairs(steps) do reporter.log("loader", step[1], step[2]) end
+        table.clear(steps)
+        if message then reporter.log("loader", level, message) end
     end)
 end
 
@@ -112,7 +118,7 @@ function card.show(text, part)
         if part then card.fill.Size = UDim2.fromScale(math.clamp(part, 0.05, 1), 1) end
     end)
 end
-function card.failed(message)
+function card.failed(message, ask)
     pcall(function()
         local plain = "Send this to the developer: " .. tostring(message):gsub("%s+", " "):sub(1, 180)
         local text = string.lower(tostring(message))
@@ -129,21 +135,63 @@ function card.failed(message)
             game:GetService("StarterGui"):SetCore("SendNotification", { Title = "R3ST Hub", Text = plain, Duration = 30 })
             return
         end
-        card.box.Size = UDim2.fromOffset(420, 128)
+        card.box.Size = UDim2.fromOffset(420, ask and 200 or 128)
         card.track.Visible = false
         card.text.TextColor3 = Color3.fromRGB(255, 120, 120)
         card.text.Text = plain .. " (Details: " .. LOG_FILE .. ")"
         local gui = card.gui
-        task.delay(30, function() pcall(function() gui:Destroy() end) end)
+        if ask then
+            card.text.Size = UDim2.new(1, -32, 0, 128)
+            card.text.Text = plain .. "\n\nSend this and later Hub logs to the developer, so it gets fixed? Names, IDs and folders are removed."
+            for index, answer in ipairs({ { "Allow", true }, { "No thanks", false } }) do
+                local press = Instance.new("TextButton")
+                press.Size, press.Position = UDim2.fromOffset(110, 28), UDim2.new(1, -126 - (index - 1) * 118, 1, -38)
+                press.BackgroundColor3 = answer[2] and Color3.fromRGB(102, 84, 218) or Color3.fromRGB(37, 37, 49)
+                press.BorderSizePixel, press.Font, press.TextSize = 0, Enum.Font.GothamMedium, 13
+                press.Text, press.TextColor3, press.Parent = answer[1], Color3.fromRGB(240, 240, 245), card.box
+                Instance.new("UICorner", press).CornerRadius = UDim.new(0, 8)
+                press.Activated:Connect(function() ask(answer[2]); pcall(function() gui:Destroy() end) end)
+            end
+        end
+        task.delay(ask and 180 or 30, function() pcall(function() gui:Destroy() end) end)
     end)
 end
 
+local fetch, decodeJson
+-- The reporter may not have been staged yet: use the copy of an earlier start, else the newest one.
+local function startReporter()
+    if type(G.__R3ST_ERRORS) == "table" then return true end
+    local readable, body = pcall(readfile, "r3st_errors.lua")
+    if not readable or type(body) ~= "string" or #body < 100 then body = fetch(RAW_ROOT .. CHANNEL .. "/r3st_errors.lua", MAX_SOURCE_BYTES) end
+    local chunk = type(body) == "string" and loadstring(body, "=resthub/r3st_errors.lua")
+    return chunk and pcall(chunk) and type(G.__R3ST_ERRORS) == "table"
+end
+-- After a failed start: run the newest loader by itself once a different release is out (or the network is back).
+local function retryLater()
+    task.spawn(function()
+        for _ = 1, 30 do
+            task.wait(120)
+            if G[LOCK_KEY] ~= run then return end
+            local raw = fetch(MANIFEST_URL, MAX_MANIFEST_BYTES)
+            local latest = raw and decodeJson(raw, "manifest")
+            if latest and type(latest.release) == "string" and latest.release ~= run.release then
+                local body = fetch(RAW_ROOT .. CHANNEL .. "/loader.lua", MAX_SOURCE_BYTES)
+                local chunk = body and loadstring(body, "=resthub")
+                if chunk and G[LOCK_KEY] == run then card.close(); pcall(chunk); return end
+            end
+        end
+    end)
+end
 local function fail(message)
     run.running = false
     run.error = tostring(message)
     log("ERROR", message)
-    reportFailure(message)
-    card.failed(message)
+    local reporting, started = pcall(startReporter)
+    tell("ERR", message)
+    local reporter = reporting and started and G.__R3ST_ERRORS or nil
+    local ask = reporter and type(reporter.asked) == "function" and not reporter.asked() and reporter.setShare or nil
+    card.failed(message, ask)
+    retryLater()
     error("resthub: " .. tostring(message), 0)
 end
 
@@ -176,7 +224,7 @@ local function fetchOnce(url)
     return nil, lastStatus or "no supported HTTP function"
 end
 
-local function fetch(url, maxBytes)
+function fetch(url, maxBytes)
     local lastError = "unknown download failure"
     for attempt = 1, DOWNLOAD_ATTEMPTS do
         local body, err = fetchOnce(url)
@@ -196,7 +244,7 @@ local function fetch(url, maxBytes)
     return nil, lastError
 end
 
-local function decodeJson(raw, label)
+function decodeJson(raw, label)
     local ok, value = pcall(HttpService.JSONDecode, HttpService, raw)
     if not ok or type(value) ~= "table" then return nil, label .. " is not valid JSON object" end
     return value
@@ -223,6 +271,16 @@ local function verify(body, expected)
 end
 
 card.open()
+do -- What this executor lacks explains most failed starts. Names of functions only.
+    local missing = {}
+    for _, name in ipairs({ "request", "httpget", "crypt", "readfile", "writefile", "appendfile", "isfile", "makefolder", "loadfile",
+        "getcustomasset", "gethui", "cloneref", "getconnections", "queueonteleport" }) do
+        local found, value = pcall(function() return getfenv()[name] end)
+        if not found or value == nil then missing[#missing + 1] = name end
+    end
+    log("INFO", ("start gameId=%s placeId=%s missing functions: %s"):format(tostring(game.GameId), tostring(game.PlaceId),
+        #missing > 0 and table.concat(missing, " ") or "none"))
+end
 local manifestRaw, manifestFetchError = fetch(MANIFEST_URL, MAX_MANIFEST_BYTES)
 if not manifestRaw then fail("manifest download failed: " .. tostring(manifestFetchError)) end
 local manifest, manifestDecodeError = decodeJson(manifestRaw, "manifest")
@@ -236,6 +294,7 @@ if type(manifest.release) ~= "string" or #manifest.release < 1 or #manifest.rele
 if type(manifest.revision) ~= "string" or not manifest.revision:match("^[0-9a-fA-F]+$") or #manifest.revision ~= 40 then
     fail("manifest revision must be a full 40-character git commit SHA")
 end
+run.release = manifest.release
 if type(manifest.files) ~= "table" or type(manifest.modules) ~= "table" then fail("manifest files/modules missing") end
 
 local selected
@@ -363,6 +422,7 @@ if type(compiled["r3st_errors.lua"]) == "function" then
     local okErrors, errorsError = pcall(compiled["r3st_errors.lua"])
     if not okErrors then log("WARN", "error reporter failed: " .. tostring(errorsError)) end
 end
+tell("INFO", ("files ready release=%s downloaded=%d"):format(manifest.release, run.downloaded or 0))
 
 card.show("Starting...", 1)
 local hubChunk = compiled["hub.lua"]

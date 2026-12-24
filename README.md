@@ -16,7 +16,9 @@ Offline tests and disk hashes do not prove gameplay or server acceptance. Publis
 
 Manual **Send report** keeps `logs/r3st_report_last.txt` locally and sends only bounded build metadata and public game/place IDs. It never sends raw logs, notes, player identity or executor fingerprints. Sending requires a private HTTPS destination supplied locally through `getgenv().__R3ST_REPORT_URL`; no endpoint is included in public source.
 
-Remote diagnostics are disabled by default. Telemetry v3 requires an explicitly opted-in local config, random installation UUID and per-install ingest key. It accepts only typed metadata/enums, never raw logs or free-form/nested event data. Old queues are left untouched and never replayed. The receiver still sees network IPs and random support IDs, so this is not anonymity.
+**Hub logs** are sent only after you press Allow (asked once; Settings > Privacy > Send logs turns it off). They hold errors, the lines the Hub's own scripts write to their logs, builds, the public game/place IDs, missing executor function names and a random ID per run. Player names and IDs, folders, URLs, emails and IP addresses are removed by pattern, which is not a guarantee. The server sees your IP address but does not store it, and deletes logs after 14 days and errors after 90.
+
+Other remote diagnostics are disabled by default. Telemetry v3 requires an explicitly opted-in local config, random installation UUID and per-install ingest key. It accepts only typed metadata/enums, never raw logs or free-form/nested event data. Old queues are left untouched and never replayed. The receiver still sees network IPs and random support IDs, so this is not anonymity.
 
 The private service must support schema 3 before uploads work; publication does not upgrade that service or authorize live uploads. MCP agents can inspect safe status and emit typed evidence through `getgenv().__RESTHUB_TELEMETRY`; see [`docs/TELEMETRY.md`](docs/TELEMETRY.md) for the contract and synthetic configuration example.
 

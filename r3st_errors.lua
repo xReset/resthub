@@ -1,15 +1,17 @@
--- R3ST errors v2026-12-23.1 (2026-12-23)
+-- R3ST errors v2026-12-24.1 (2026-12-24)
+-- 2026-12-24.1 Activity log: what our scripts write to their logs is cleaned and sent too, after its own yes.
 -- 2026-12-23.1 First build: Hub-wide error capture, cleaning, local log and consented upload.
 -- Listens only: no hooks, no game remotes, no prints. Nothing leaves this PC until the
 -- person allows it once (r3st_errors.json); "Send report" sends that one report.
 -- REINJECT: a newer build replaces the resident one; the Hub that owns it destroys it.
-local BUILD_VERSION = "2026-12-23.1"
+local BUILD_VERSION = "2026-12-24.1"
 local KEY = "__R3ST_ERRORS"
 -- Write-only public intake. Nothing can be read back from it.
 local ENDPOINT = "https://discord-bot.tail380340.ts.net/hub-errors"
 local SETTINGS_FILE, QUEUE_FILE, LOG_FILE = "r3st_errors.json", "r3st_errors_queue.json", "logs/r3st_errors.log"
 local MAX_ERRORS, MAX_WARNS, MAX_QUEUE, MAX_BATCH = 60, 25, 100, 8
 local TICK, REPEAT_EVERY, MAX_BACKOFF = 5, 60, 600
+local LOG_EVERY, MAX_LINES, MAX_LOG_BATCH, LINES_A_SECOND = 10, 600, 150, 30
 local G = getgenv()
 local prior = G[KEY]
 if type(prior) == "table" and prior.version == BUILD_VERSION and prior.alive() then return prior end
@@ -18,12 +20,16 @@ if type(prior) == "table" and type(prior.destroy) == "function" then pcall(prior
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local E = { version = BUILD_VERSION }
-local alive, share, busy, dirty = true, nil, false, false
+local alive, share, logs, owner, busy, dirty = true, nil, nil, nil, false, false
 local queue, seen, trail, conns, private = {}, {}, {}, {}, {}
 local errors, warns, dropped, trailAt = 0, 0, 0, 0
 local windowAt, windowCount, lastRow = 0, 0, nil
 local nextSend, backoff, lastRepeat, lastSent, lastFailure = 0, 0, os.clock(), nil, nil
-local session = HttpService:GenerateGUID(false)
+-- The activity log outlives a Hub reload, so one evening is one session. n counts every line: a gap is a dropped line.
+local feed = type(G.__R3ST_FEED) == "table" and G.__R3ST_FEED or { session = HttpService:GenerateGUID(false), n = 0, rows = {} }
+G.__R3ST_FEED = feed
+local session = feed.session
+local lineAt, lineCount, nextLog = 0, 0, 0
 local context = function() return {} end
 -- Only errors that name one of our own files are ours; the game's own errors are ignored.
 local owned = {}
@@ -144,6 +150,16 @@ local function capture(kind, severity, source, message, stack)
 	if share ~= false then push(event) end
 end
 
+local function feedLine(row)
+	local now = os.clock()
+	if now - lineAt >= 1 then lineAt, lineCount = now, 0 end
+	lineCount += 1
+	feed.n += 1
+	if lineCount > LINES_A_SECOND then return end
+	feed.rows[#feed.rows + 1] = { n = feed.n, text = clean(row, 200) }
+	if #feed.rows > MAX_LINES then table.remove(feed.rows, 1) end
+end
+
 -- Called by lib/log.lua for every module that uses the shared logger.
 function E.log(tag, level, message, err, stack)
 	if not alive then return end
@@ -154,6 +170,7 @@ function E.log(tag, level, message, err, stack)
 		lastRow = row
 		trailAt += 1
 		trail[(trailAt - 1) % 15 + 1] = os.date("%H:%M:%S ") .. row
+		if share ~= false then pcall(feedLine, trail[(trailAt - 1) % 15 + 1]) end
 	end
 	if level == "ERR" or level == "WARN" then
 		capture("log", level == "ERR" and "error" or "warn", tag, text, stack)
@@ -165,11 +182,13 @@ end
 function E.setContext(fn) context = fn end
 function E.alive() return alive end
 function E.shared() return share end
+-- False until the person has said yes to the question that names the activity log.
+function E.asked() return share == false or share == true and logs == true end
 
-local function post(events)
+local function post(events, activity)
 	local requestApi = request or http_request or (syn and syn.request)
 	if type(requestApi) ~= "function" then return false, "this executor has no HTTP request function" end
-	local encoded, body = pcall(HttpService.JSONEncode, HttpService, { schema = 1, client = BUILD_VERSION, events = events })
+	local encoded, body = pcall(HttpService.JSONEncode, HttpService, { schema = 1, client = BUILD_VERSION, events = events, log = activity })
 	if not encoded then return false, "could not encode", true end
 	local ok, response = pcall(requestApi, { Url = ENDPOINT, Method = "POST",
 		Headers = { ["Content-Type"] = "application/json" }, Body = body })
@@ -208,12 +227,37 @@ function E.flush()
 	nextSend = os.clock() + backoff
 	return ok, why
 end
+local function sendLog()
+	if share ~= true or logs ~= true or busy or #feed.rows == 0 then return false end
+	busy = true
+	local rows, last = {}, 0
+	for i = 1, math.min(#feed.rows, MAX_LOG_BATCH) do
+		rows[i] = { feed.rows[i].n, feed.rows[i].text }
+		last = feed.rows[i].n
+	end
+	local ok, where = pcall(context)
+	where = ok and type(where) == "table" and where or {}
+	local function short(value) return value ~= nil and clean(value, 80) or nil end
+	local boot = G.__RESTHUB_LOADER
+	local sent, why, refused = post({}, { session = session, hub = short(where.hub), module = short(where.module),
+		moduleBuild = short(where.moduleBuild), release = type(boot) == "table" and short(boot.release) or nil,
+		placeId = game.PlaceId, gameId = game.GameId, owner = owner and 1 or nil, rows = rows })
+	busy = false
+	if sent or refused then
+		while feed.rows[1] and feed.rows[1].n <= last do table.remove(feed.rows, 1) end
+	end
+	if sent then lastSent, lastFailure, backoff = os.time(), nil, 0
+	else lastFailure, backoff = why, math.min(MAX_BACKOFF, math.max(30, backoff * 2)) end
+	nextLog = os.clock() + (sent and #feed.rows == 0 and LOG_EVERY or backoff)
+	return sent, why
+end
+E.flushLog = sendLog
 -- Resolves true once the answer is saved. Turning it off also deletes what was waiting.
 function E.setShare(value)
-	share = value == true
-	if not share then table.clear(queue); persist(true) end
-	nextSend = 0
-	return pcall(writefile, SETTINGS_FILE, HttpService:JSONEncode({ share = share }))
+	share, logs = value == true, value == true
+	if not share then table.clear(queue); table.clear(feed.rows); persist(true) end
+	nextSend, nextLog = 0, 0
+	return pcall(writefile, SETTINGS_FILE, HttpService:JSONEncode({ share = share, logs = logs, owner = owner }))
 end
 -- The person pressed Send: that click is the consent for this one report.
 function E.report(note)
@@ -231,7 +275,7 @@ function E.report(note)
 	return false, tostring(why) .. "; saved in " .. LOG_FILE
 end
 function E.status()
-	return { alive = alive, version = BUILD_VERSION, share = share, queued = #queue, errors = errors, warnings = warns,
+	return { alive = alive, version = BUILD_VERSION, share = share, logs = logs, session = session, lines = #feed.rows, queued = #queue, errors = errors, warnings = warns,
 		dropped = dropped, lastSent = lastSent, lastFailure = lastFailure }
 end
 function E.destroy()
@@ -239,6 +283,7 @@ function E.destroy()
 	collectRepeats()
 	persist(true)
 	alive = false
+	task.spawn(sendLog) -- the last lines; what stays is sent by the next Hub in this session
 	for _, conn in ipairs(conns) do pcall(function() conn:Disconnect() end) end
 	if G[KEY] == E then G[KEY] = nil end
 end
@@ -251,6 +296,8 @@ local function readJson(path)
 end
 local settings = readJson(SETTINGS_FILE)
 if settings and type(settings.share) == "boolean" then share = settings.share end
+if settings and share == true then logs = settings.logs == true or nil end
+if settings then owner = settings.owner == true or nil end -- set by hand on the developer's own PC
 -- Errors from a session that crashed or was kicked before they could be sent.
 for _, event in ipairs(share ~= false and readJson(QUEUE_FILE) or {}) do
 	if type(event) == "table" and type(event.id) == "string" and #queue < MAX_QUEUE then queue[#queue + 1] = event end
@@ -279,6 +326,7 @@ task.spawn(function()
 		if dirty then persist(true) end
 		if os.clock() - lastRepeat >= REPEAT_EVERY then collectRepeats() end
 		if os.clock() >= nextSend then E.flush() end
+		if alive and os.clock() >= nextLog then sendLog() end
 	end
 end)
 return E

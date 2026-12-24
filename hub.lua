@@ -1,4 +1,5 @@
--- R3ST Hub v2026-12-24.1 (2026-12-24)
+-- R3ST Hub v2026-12-24.2 (2026-12-24)
+-- 2026-12-24.2: Logs of what the Hub does can be sent to the developer; asks once.
 -- 2026-12-24.1: Admin runs on its own Hub page for everyone; Anims works again; both survive a reload.
 -- 2026-12-23.4: Moonstone interface: Blender icons, moon switches, playing-now hero.
 -- 2026-12-23.3: Reload fetches the newest Hub; find a setting; setups and codes; own keys; roomier Home; plain descriptions.
@@ -22,7 +23,7 @@
 -- Client UI shell. Re-inject safe; RightShift show/hide; K unload.
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
-local BUILD_VERSION = "2026-12-24.1"
+local BUILD_VERSION = "2026-12-24.2"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -2224,9 +2225,9 @@ if UIKit then
 			ready = function() return handoff.status(state.teleportRecovery) end,
 		},
 		{
-			section = "Privacy", label = "Send error logs", key = "shareErrors",
-			desc = "Errors, recent Hub log lines, build and game go to the developer. Names, IDs and folders are removed.",
-			get = function() return shared.errors ~= nil and shared.errors.shared() == true end,
+			section = "Privacy", label = "Send logs", key = "shareErrors",
+			desc = "Errors and a log of what the Hub does go to the developer while you play. Names, IDs and folders are removed.",
+			get = function() return shared.errors ~= nil and shared.errors.shared() == true and shared.errors.asked() end,
 			apply = function(value)
 				if not shared.errors then return false, "r3st_errors.lua is missing" end
 				if shared.closeConsent then shared.closeConsent() end
@@ -2991,12 +2992,12 @@ do
 	connect(root:GetPropertyChangedSignal("Size"), function() layout(false) end)
 	layout(false)
 end
--- Asked once per PC. Nothing is uploaded before an answer; the setting changes it later.
-if shared.errors and shared.errors.shared() == nil then
+-- Asked once per PC, and once more if the yes was only for errors. Nothing new is uploaded before an answer.
+if shared.errors and not shared.errors.asked() then
 	local ask = card(root, UDim2.fromOffset(520, 124), UDim2.new(0.5, -260, 1, -148))
 	ask.Name, ask.ZIndex = "R3ST_ErrorConsent", 60
-	local title = label(ask, "Send error logs to the developer?", UDim2.new(1, -32, 0, 20), UDim2.fromOffset(16, 12), 15, C.text, true)
-	local body = label(ask, "If something breaks, the error, recent Hub log lines, build and game are sent so it can be fixed. "
+	local title = label(ask, "Send logs to the developer?", UDim2.new(1, -32, 0, 20), UDim2.fromOffset(16, 12), 15, C.text, true)
+	local body = label(ask, "Errors and a log of what the Hub does are sent while you play, so problems get fixed without asking you. "
 		.. "Names, IDs and folders are removed. You can change this in Settings.",
 		UDim2.new(1, -32, 0, 34), UDim2.fromOffset(16, 36), 12, C.dim)
 	body.TextWrapped = true

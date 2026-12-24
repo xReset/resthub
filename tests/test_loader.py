@@ -292,6 +292,20 @@ assert(not ok and tostring(err):find("takeover blocked",1,true),tostring(err)); 
         self.run_loader('env.crypt=nil; setmetatable(env,{__index=function(_,k) if k=="crypt" then return nil end return getfenv()[k] end})',
                         'assert(not ok and tostring(err):find("crypt.hash",1,true),tostring(err)); assert(not hubRan)')
 
+    def test_a_failed_start_asks_reports_and_retries_only_for_another_release(self):
+        self.run_loader('''
+hubSilent=true; manifest.files["r3st_errors.lua"]=nil
+g.__R3ST_ERRORS={log=function(tag,level,m) reported=(reported or "")..level.." "..m.."\\n" end, asked=function() return false end, setShare=function() end}
+''', '''
+assert(not ok and reported:find("missing functions",1,true) and reported:find("ERR hub did not start",1,true),reported)
+local watcher; for co in pairs(co_parked) do watcher=co end
+assert(watcher,"no retry"); assert(coroutine.resume(watcher)); assert(coroutine.status(watcher)=="suspended","same release: keeps waiting")
+manifest.release="fixed"; again=false
+env.httpget=function(url) if url:find("manifest.json",1,true) then return "manifest" end assert(url:find("/main/loader.lua",1,true),url) return "new loader" end
+env.loadstring=function(body) assert(body=="new loader"); return function() again=true end end
+assert(coroutine.resume(watcher)); assert(again,"the fixed release was not started")
+''')
+
     def test_older_release_without_shared_logger_still_boots(self):
         self.run_loader('''
 manifest.minLoader=3
