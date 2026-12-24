@@ -1,9 +1,10 @@
--- R3ST Hub remote loader v2026-12-23.1
+-- R3ST Hub remote loader v2026-12-23.2
 -- 2026-12-23.1: start the error reporter before the Hub; loader failures reach the same log.
 -- Public bootstrap: immutable release fetch, SHA-256 verification, verified cache fallback.
+-- 2026-12-23.2: downloads only changed files, all at once; shows progress and failures; announces new releases.
 -- Rung 2: distribution/bootstrap only; no game state or Roblox remotes touched.
 
-local LOADER_VERSION = 7
+local LOADER_VERSION = 8
 local OWNER, REPO, CHANNEL = "xReset", "resthub", "main"
 local RAW_ROOT = ("https://raw.githubusercontent.com/%s/%s/"):format(OWNER, REPO)
 local MANIFEST_URL = RAW_ROOT .. CHANNEL .. "/manifest.json"
@@ -55,11 +56,77 @@ local function reportFailure(message)
     end)
 end
 
+-- Small progress card. Purely cosmetic: every call is protected and nothing waits on it.
+local card = {}
+function card.close()
+    if card.gui then pcall(function() card.gui:Destroy() end) end
+    card.gui = nil
+end
+function card.open()
+    pcall(function()
+        local parent = game:GetService("CoreGui")
+        if type(cloneref) == "function" then parent = cloneref(parent) end
+        local function make(class, props, owner)
+            local object = Instance.new(class)
+            for key, value in pairs(props) do object[key] = value end
+            object.Parent = owner
+            return object
+        end
+        local gui = make("ScreenGui", { Name = "R3ST_Loader", ResetOnSpawn = false, IgnoreGuiInset = true,
+            DisplayOrder = 2147483647 }, parent)
+        card.gui = gui
+        local box = make("Frame", { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -32),
+            Size = UDim2.fromOffset(360, 78), BackgroundColor3 = Color3.fromRGB(17, 17, 23), BorderSizePixel = 0 }, gui)
+        make("UICorner", { CornerRadius = UDim.new(0, 12) }, box)
+        make("UIStroke", { Color = Color3.fromRGB(50, 50, 66) }, box)
+        make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(16, 12), Size = UDim2.new(1, -32, 0, 20),
+            Text = "R3ST Hub", TextColor3 = Color3.fromRGB(240, 240, 245), Font = Enum.Font.GothamBold, TextSize = 15,
+            TextXAlignment = Enum.TextXAlignment.Left }, box)
+        card.text = make("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(16, 33),
+            Size = UDim2.new(1, -32, 1, -52), Text = "Checking for updates...", TextColor3 = Color3.fromRGB(160, 160, 174),
+            Font = Enum.Font.GothamMedium, TextSize = 13, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top,
+            TextXAlignment = Enum.TextXAlignment.Left }, box)
+        card.track = make("Frame", { Position = UDim2.new(0, 16, 1, -14), Size = UDim2.new(1, -32, 0, 4),
+            BackgroundColor3 = Color3.fromRGB(37, 37, 49), BorderSizePixel = 0 }, box)
+        make("UICorner", { CornerRadius = UDim.new(1, 0) }, card.track)
+        card.fill = make("Frame", { Size = UDim2.fromScale(0.05, 1), BackgroundColor3 = Color3.fromRGB(102, 84, 218),
+            BorderSizePixel = 0 }, card.track)
+        make("UICorner", { CornerRadius = UDim.new(1, 0) }, card.fill)
+        card.box = box
+    end)
+end
+function card.show(text, part)
+    pcall(function()
+        if not card.gui then return end
+        card.text.Text = text
+        if part then card.fill.Size = UDim2.fromScale(math.clamp(part, 0.05, 1), 1) end
+    end)
+end
+function card.failed(message)
+    pcall(function()
+        if not card.gui then return end
+        local plain = "This version has a problem. Try again a little later."
+        local text = string.lower(tostring(message))
+        if text:find("download failed", 1, true) or text:find("http", 1, true) or text:find("no supported", 1, true) then
+            plain = "Could not reach GitHub. Check your connection, then run the script again."
+        elseif text:find("sha%-256 mismatch") then
+            plain = "A new version is still being published. Wait a minute, then run the script again."
+        end
+        card.box.Size = UDim2.fromOffset(360, 92)
+        card.track.Visible = false
+        card.text.TextColor3 = Color3.fromRGB(255, 120, 120)
+        card.text.Text = plain .. " (Details: " .. LOG_FILE .. ")"
+        local gui = card.gui
+        task.delay(12, function() pcall(function() gui:Destroy() end) end)
+    end)
+end
+
 local function fail(message)
     run.running = false
     run.error = tostring(message)
     log("ERROR", message)
     reportFailure(message)
+    card.failed(message)
     error("resthub: " .. tostring(message), 0)
 end
 
@@ -137,6 +204,7 @@ local function verify(body, expected)
     return true, actual
 end
 
+card.open()
 local manifestRaw, manifestFetchError = fetch(MANIFEST_URL, MAX_MANIFEST_BYTES)
 if not manifestRaw then fail("manifest download failed: " .. tostring(manifestFetchError)) end
 local manifest, manifestDecodeError = decodeJson(manifestRaw, "manifest")
@@ -199,35 +267,53 @@ local function validateSpec(remotePath)
     return spec
 end
 
-local function stageFile(remotePath, mandatory)
-    local spec = validateSpec(remotePath)
-    local body, downloadError = fetch(releaseRoot .. remotePath, MAX_SOURCE_BYTES)
+-- A cached file whose bytes already match this release needs no download.
+-- Returns an error instead of failing: files are staged side by side, and only the
+-- main thread may stop the boot.
+local function stageFile(remotePath)
+    local spec = specs[remotePath]
+    local cacheOk, cached = pcall(readfile, spec.localName)
+    if cacheOk and type(cached) == "string" and #cached <= MAX_SOURCE_BYTES and verify(cached, spec.sha256) then
+        staged[remotePath] = { body = cached, source = "verified-cache" }
+        return nil
+    end
+    local body, problem = fetch(releaseRoot .. remotePath, MAX_SOURCE_BYTES)
     if body then
         local valid, verifyError = verify(body, spec.sha256)
         if valid then
             staged[remotePath] = { body = body, source = "network" }
-            return true
+            return nil
         end
-        downloadError = verifyError
+        problem = verifyError
     end
-
-    local cacheOk, cached = pcall(readfile, spec.localName)
-    if cacheOk and type(cached) == "string" and #cached <= MAX_SOURCE_BYTES then
-        local cacheValid = verify(cached, spec.sha256)
-        if cacheValid then
-            staged[remotePath] = { body = cached, source = "verified-cache" }
-            log("WARN", "using verified cache for " .. remotePath .. ": " .. tostring(downloadError))
-            return true
-        end
-    end
-    if mandatory then fail("unable to obtain verified " .. remotePath .. ": " .. tostring(downloadError)) end
-    log("WARN", "optional file unavailable " .. remotePath .. ": " .. tostring(downloadError))
-    return false
+    return tostring(problem)
 end
 
 -- Validate and acquire every mandatory file before changing any cache file.
-for _, remotePath in ipairs(required) do stageFile(remotePath, true) end
-for _, remotePath in ipairs(optional) do stageFile(remotePath, false) end
+do
+    local all, problems, done = {}, {}, 0
+    for _, remotePath in ipairs(required) do validateSpec(remotePath); all[#all + 1] = remotePath end
+    for _, remotePath in ipairs(optional) do validateSpec(remotePath); all[#all + 1] = remotePath end
+    card.show("Getting the latest version...", 0.1)
+    for _, remotePath in ipairs(all) do
+        task.spawn(function()
+            local ran, problem = pcall(stageFile, remotePath)
+            problems[remotePath] = not ran and tostring(problem) or problem
+            done = done + 1
+            card.show(("Getting the latest version (%d of %d)"):format(done, #all), 0.1 + 0.8 * done / #all)
+        end)
+    end
+    while done < #all do task.wait() end
+    for _, remotePath in ipairs(required) do
+        if problems[remotePath] then fail("unable to obtain verified " .. remotePath .. ": " .. problems[remotePath]) end
+    end
+    for _, remotePath in ipairs(optional) do
+        if problems[remotePath] then log("WARN", "optional file unavailable " .. remotePath .. ": " .. problems[remotePath]) end
+    end
+    local fresh = 0
+    for _, item in pairs(staged) do if item.source == "network" then fresh = fresh + 1 end end
+    run.downloaded = fresh
+end
 
 -- Compile every executable before publishing the staged release to cache.
 local compiled = {}
@@ -254,10 +340,13 @@ if type(compiled["r3st_errors.lua"]) == "function" then
     if not okErrors then log("WARN", "error reporter failed: " .. tostring(errorsError)) end
 end
 
+card.show("Starting...", 1)
 local hubChunk = compiled["hub.lua"]
 if type(hubChunk) ~= "function" then fail("verified hub chunk missing") end
 local okHub, hubError = xpcall(hubChunk, debug.traceback)
 if not okHub then fail("hub runtime error: " .. tostring(hubError)) end
+
+card.close()
 
 -- Diagnostics never blocks Hub startup. It is itself inert without an explicit,
 -- ignored local opt-in config and private HTTPS endpoint.
@@ -272,5 +361,23 @@ run.running = false
 run.release = manifest.release
 run.revision = manifest.revision
 run.module = selected and selected.id or "none"
-log("INFO", ("boot release=%s revision=%s gameId=%s placeId=%s module=%s"):format(
-    manifest.release, manifest.revision:sub(1, 12), tostring(game.GameId), tostring(game.PlaceId), run.module))
+log("INFO", ("boot release=%s revision=%s gameId=%s placeId=%s module=%s downloaded=%d"):format(
+    manifest.release, manifest.revision:sub(1, 12), tostring(game.GameId), tostring(game.PlaceId), run.module, run.downloaded))
+
+-- While playing, look at the release pointer now and then and let the Hub offer an update.
+-- Reads the same public manifest as a normal start and sends nothing.
+local UPDATE_CHECK_SECONDS = 600
+local hub = G.__R3ST_HUB
+if type(hub) == "table" and type(hub.updateReady) == "function" then
+    task.spawn(function()
+        while true do
+            task.wait(UPDATE_CHECK_SECONDS)
+            if G[LOCK_KEY] ~= run or G.__R3ST_HUB ~= hub then return end
+            local raw = fetch(MANIFEST_URL, MAX_MANIFEST_BYTES)
+            local latest = raw and decodeJson(raw, "manifest")
+            if latest and type(latest.release) == "string" and #latest.release <= 80 and latest.release ~= run.release then
+                pcall(hub.updateReady, latest.release)
+            end
+        end
+    end)
+end

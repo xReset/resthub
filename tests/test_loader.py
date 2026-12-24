@@ -25,10 +25,24 @@ def literal(value):
 
 HARNESS = r'''
 local manifest = __MANIFEST__
+co_parked = {}
 local bodies, digests, cache, fetched = {}, {}, {}, {}
 local cacheWrites, compiled, hubRan = 0, 0, false
 local reported, hubThrows
 local g = {}
+local fetches, active, peak, threads, updateWaits = 0, 0, 0, {}, 0
+-- Cooperative threads: a download yields once, so side-by-side work is observable.
+local function spawn(fn, ...)
+    local co = coroutine.create(fn)
+    table.insert(threads, co)
+    local ok, err = coroutine.resume(co, ...)
+    assert(ok, err)
+end
+local function pump()
+    for _, co in ipairs(threads) do
+        if coroutine.status(co) == "suspended" and not co_parked[co] then assert(coroutine.resume(co)) end
+    end
+end
 for path,spec in pairs(manifest.files) do
     bodies[path] = "-- "..path
     digests[bodies[path]] = spec.sha256
@@ -37,7 +51,16 @@ local env = setmetatable({
     game = {GameId=969567031, PlaceId=120318126233314,
         GetService=function() return {JSONDecode=function() return manifest end} end},
     getgenv=function() return g end,
-    task={wait=function() end, spawn=function() end},
+    task={wait=function(n)
+        local co = coroutine.running()
+        for _, own in ipairs(threads) do
+            if own == co then
+                if n and n >= 60 then co_parked[co] = true; updateWaits += 1 end
+                coroutine.yield(); return
+            end
+        end
+        pump()
+    end, spawn=spawn, delay=function() end},
     crypt={hash=function(body, algorithm)
         assert(algorithm=="sha256")
         return digests[body] or string.rep("0",64)
@@ -48,6 +71,9 @@ local env = setmetatable({
         assert(url:sub(1,#prefix)==prefix,"executable not fetched from immutable revision")
         local path=url:sub(#prefix+1)
         fetched[path]=true
+        fetches+=1; active+=1; peak=math.max(peak,active)
+        coroutine.yield()
+        active-=1
         assert(bodies[path],"foreign or unknown file fetched: "..path)
         return bodies[path]
     end,
@@ -212,6 +238,33 @@ for _,m in ipairs(manifest.modules) do
     if m.path~="{module['path']}" then assert(not fetched[m.path]) end
 end
 ''')
+
+    def test_files_download_side_by_side(self):
+        self.run_loader("", 'assert(ok,err); assert(fetches>=7 and peak==fetches, fetches.."/"..peak)')
+
+    def test_unchanged_files_are_not_downloaded_again(self):
+        self.run_loader("""
+for path,spec in pairs(manifest.files) do cache[spec.localName]=bodies[path] end
+cache["hub.lua"]="an older hub"
+""", """
+assert(ok,err)
+assert(fetches==1 and fetched["hub.lua"] and hubRan, "only the changed file: "..fetches)
+assert(g.__RESTHUB_LOADER.downloaded==1 and cache["hub.lua"]==bodies["hub.lua"])
+""")
+
+    def test_new_release_is_offered_to_the_running_hub_only(self):
+        self.run_loader("""
+offered={}
+g.__R3ST_HUB={updateReady=function(release) table.insert(offered,release) end}
+""", """
+assert(ok,err); assert(updateWaits==1 and #offered==0)
+local watcher; for co in pairs(co_parked) do watcher=co end
+assert(coroutine.resume(watcher)); assert(#offered==0,"same release says nothing")
+manifest.release="next"
+assert(coroutine.resume(watcher)); assert(offered[1]=="next")
+g.__R3ST_HUB={}
+assert(coroutine.resume(watcher)); assert(coroutine.status(watcher)=="dead" and #offered==1)
+""")
 
     def test_older_release_without_shared_logger_still_boots(self):
         self.run_loader('''
