@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-26.4 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-26.6 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-26.4"
+local BUILD_VERSION = "2026-12-26.6"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -134,6 +134,10 @@ local CFG = {
 	mode = "all", goalLevel = 45, goalMoney = 0, craftItem = "", craftCount = 1, farmNpc = "", alsoQuests = true,
 	playStory = true, newTrainers = true, stopAt = "",
 	eggs = true, release = false, releaseFrom = 0, autoCraft = true,
+	-- off: the party, its order and its held items stay as the user set them
+	autoTeam = true,
+	-- lost fights against Victrious: user|party|with this party|in all|when
+	bossLog = "",
 }
 local LIMITS = {
 	battleSpeed = { 1, 20 }, thinkDelay = { 0.1, 3 }, engineMs = { 50, 1500 },
@@ -145,7 +149,7 @@ local LIMITS = {
 local KEPT = { autoOn = true, autoUser = true, draft = true, huntFor = true, huntHad = true, huntBefore = true, watch = true, catchUncaught = true,
 	catchRare = true, espRare = true, espAll = true, espPlaces = true, battleSpeed = true, antiAfk = true,
 	mode = true, goalLevel = true, goalMoney = true, craftItem = true, craftCount = true, farmNpc = true, alsoQuests = true, playStory = true, newTrainers = true,
-	stopAt = true, eggs = true, release = true, releaseFrom = true, autoCraft = true }
+	stopAt = true, eggs = true, release = true, releaseFrom = true, autoCraft = true, autoTeam = true, bossLog = true }
 pcall(function()
 	if not isfile(CONFIG_PATH) then return end
 	local saved = HttpService:JSONDecode(readfile(CONFIG_PATH))
@@ -249,6 +253,7 @@ local PATHS = {
 	RouteInfo = "Shared.Modules.RouteContents",
 	Tags = "Framework.PlayerDataManager.PlayerDataTags",
 	Fade = "Shared.Gui.Functions.Fade",
+	Cover = "Client.Systems.Battle.World.WildTransition.WildTransition",
 	Controls = "Client.UI.GameplayControls",
 	Sprint = "Shared.Modules.Movement.SprintSimulation",
 	Settings = "Shared.Modules.PlayerSettings",
@@ -782,6 +787,457 @@ do
 			return best
 		end
 
+		-- A small battle search for everyone without the engine: the same rules (games/eleons/tools/eleons-engine/src/sim.rs)
+		-- played out a few hundred times per decision instead of a few hundred thousand.
+		B.sim = {}
+		do
+			local Sim, floor, random = B.sim, math.floor, math.random
+			local STAT = { ATK = 1, DEF = 2, MATK = 3, MDEF = 4, Speed = 5, Accuracy = 6, Evasion = 7 }
+			local ACC = { 0.25, 0.33, 0.4, 0.5, 0.6, 0.75, 1, 1.33, 1.66, 2, 2.5, 3, 4 }
+			local CRIT = { 1 / 24, 0.125, 0.5, 1 }
+			local HARD = { burn = true, poison = true, envenom = true, paralyze = true, freeze = true, sleep = true }
+			local LASTING = { swarm = { 1 / 8, 3, true }, snare = { 1 / 16, 3, true }, drain_seed = { 1 / 16, 255, false, true }, mend = { -1 / 16, 5 }, vortexed = { 0, 2, true } }
+			local MULT = {}
+			for n = -6, 6 do MULT[n] = n >= 0 and (2 + n) / 2 or 2 / (2 - n) end
+			local function dotOf(name, left)
+				local row = LASTING[name]
+				return row and { frac = row[1], left = left and left > 0 and left or row[2], trap = row[3] == true, drain = row[4] == true, seed = name == "drain_seed" }
+			end
+			local function trim(text) return string.match(text, "^%s*(.-)%s*$") end
+			-- "ceil(Damage * 0.5)" -> 0.5, "MaxHp / 4" -> 0.25
+			local function factor(text)
+				local times, over = string.match(text, "%*%s*([%d%.]+)"), string.match(text, "/%s*([%d%.]+)")
+				return tonumber(times) or over and 1 / math.max(1, tonumber(over) or 1) or 1
+			end
+			local FAILS = { ["not IsFirstTurn"] = { "first", true }, ["ConsecutiveUses > 0"] = { "noRepeat", true }, ["FullHp"] = { "notFull", true },
+				["FullHp and not HasMark:major_status"] = { "notFull", true }, ["Hp <= floor(MaxHp / 2)"] = { "minHp", 0.5 }, ["Hp <= floor(MaxHp / 4)"] = { "minHp", 0.25 }, ["not HasMark:Sleep"] = { "asleep", true } }
+			local function skill(name, row)
+				local aim = row.target or ""
+				local lo = math.clamp(tonumber(row.min) or 1, 1, 10)
+				local k = { name = name, type = row.type, magical = row.cat == "Magical", power = tonumber(row.power) or 0, acc = (tonumber(row.acc) or 0) / 100, prio = tonumber(row.prio) or 0,
+					lo = lo, hi = math.max(lo, math.clamp(tonumber(row.max) or lo, 1, 10)), crit = 1, minHp = 0, effs = {}, traits = row.traits or {},
+					foe = not (aim == "Self" or string.find(aim, "Ally") or string.find(aim, "Allied")) }
+				k.hits = (k.lo + k.hi) / 2
+				for _, r in ipairs(row.effects or {}) do
+					local when, act, what, amount, cond, aff = r.When or "", r.Do or "", r.What or "", tostring(r.Amount or ""), r.Conditions or "", r.Affects or ""
+					local me, run = aff == "Self", when == "OnHitDealt" or when == "AfterMove"
+					local chance = r.Chance == nil and 1 or (tonumber(r.Chance) or 100) / 100
+					local function add(kind, a, b, c) k.effs[#k.effs + 1] = { chance, kind, me, a, b, c } end
+					if (me or aff == "Target" or aff == "") and not string.find(cond, "IsAlly") and not string.find(cond, "not Target.IsFoe") and not string.find(cond, "Field.", 1, true) then
+						if act == "ChangeStages" and run and not string.find(what, "|", 1, true) then
+							for part in string.gmatch(what, "[^,]+") do
+								local stat, by = string.match(part, "^(.-):(.+)$")
+								by = tonumber((string.gsub(trim(by or amount), "^%+", ""))) or 0
+								stat = trim(stat or part)
+								if by ~= 0 and stat == "All" then for i = 1, 5 do add("stage", i, by) end elseif by ~= 0 and STAT[stat] then add("stage", STAT[stat], by) end
+							end
+						elseif act == "AddMark" and run then
+							if what == "stun" then add("stun") elseif what == "recovering" then add("recover")
+							elseif what == "protect" then k.guard = true
+							elseif LASTING[what] then add("dot", what)
+							else
+								local marks = {}
+								for mark in string.gmatch(what, "[^|]+") do mark = trim(mark); if HARD[mark] or mark == "sleepy" or mark == "panic" then marks[#marks + 1] = mark end end
+								if #marks > 0 then add("mark", marks, tonumber(string.match(tostring(r.Lasts or ""), "^Acts:(%d+)")) or 0) end
+							end
+						elseif act == "Heal" and run and me then add("heal", string.find(amount, "Damage") ~= nil, factor(amount))
+						elseif (act == "Damage" or act == "PayHp") and run and me then add("heal", string.find(amount, "Damage") ~= nil, -factor(amount))
+						elseif act == "Faint" and run and me then add("faint")
+						elseif act == "SwitchOut" and when == "AfterMove" and me then add("leave")
+						elseif act == "Add" and when == "ModifyCritChance" then k.crit = math.min(4, k.crit + 1)
+						elseif act == "Charge" then k.charge, k.beam = true, what == "nature_beam_charge"
+						elseif act == "Fail" and when == "TryMove" and FAILS[cond] then k[FAILS[cond][1]] = FAILS[cond][2]
+						elseif when == "ModifyPower" and act == "Set" and string.find(amount, "MaxHp - Hp", 1, true) then k.missing = true
+						elseif when == "ModifyPower" and act == "Multiply" then
+							if string.find(amount, "ConsecutiveUses") then k.ramps = true elseif cond == "HasMark:major_status" then k.hurt = true
+							elseif string.find(cond, "Target.HasMark:Poison", 1, true) then k.venom = true end
+						end
+					end
+				end
+				return k
+			end
+			-- Passive and held item rows that depend on something not played here are left out.
+			local function holds(cond, k, full, super, low)
+				for part in string.gmatch(cond ~= "" and cond .. " and " or "", "(.-) and ") do
+					local key, value = string.match(part, "^(%w+):(.+)$")
+					local yes = false
+					for one in string.gmatch(value or "", "[^|]+") do
+						yes = yes or key == "MoveType" and one == k.type or key == "Category" and one == (k.magical and "Magical" or "Physical")
+							or key == "MoveTrait" and table.find(k.traits, one) ~= nil or key == "Effectiveness" and one == "Super" and super
+					end
+					if not (yes or part == "FullHp" and full or part == "HpFraction <= 0.25" and low) then return false end
+				end
+				return true
+			end
+			local function rule(d, r)
+				local when, act, what, cond, by = r.When, r.Do, r.What or "", r.Conditions or "", tonumber(r.Amount)
+				if when == "OnHpCheck" and act == "ChangeStages" and r.Affects == "Self" and cond == "Hp <= MaxHp / 2" then
+					for part in string.gmatch(what, "[^,]+") do
+						local stat, n = string.match(part, "^(.-):(.+)$")
+						local i = STAT[trim(stat or part)]
+						n = tonumber((string.gsub(trim(n or tostring(r.Amount)), "^%+", "")))
+						if i and i < 6 and n then d.half = d.half or {}; d.half[i] = n end
+					end
+				elseif not by then return
+				elseif when == "ModifyStab" and act == "Set" and cond == "IsStab" then d.stab = by
+				elseif when == "ModifyStat" and act == "Multiply" then
+					local i = STAT[what]
+					if i and i < 6 and cond == "" then d.st[i] = d.st[i] * by
+					elseif (i == 1 or i == 2) and string.find(cond, "^HasMark:major_status") then d.ache[i] = by end
+				elseif when == "OnSwitchIn" and act == "ChangeStages" and r.Affects == "Foes" and cond == "" and (what == "ATK" or what == "MATK") then d.entry[STAT[what]] = by
+				elseif act == "Multiply" and (when == "ModifyOutgoingDamage" or when == "ModifyPower") then d.out[#d.out + 1] = { cond, by }
+				elseif act == "Multiply" and when == "ModifyIncomingDamage" then d.inc[#d.inc + 1] = { cond, by } end
+			end
+			function Sim.mon(book, v)
+				local d = { id = v.id, lvl = v.lvl, st = table.clone(v.st), types = v.types, immune = v.immune or {}, stab = 1.5, ache = { 1, 1 }, entry = {}, out = {}, inc = {}, pair = {}, pool = {} }
+				for _, r in ipairs(v.mods or {}) do rule(d, r) end
+				for _, name in ipairs(v.skills) do if book[name] then d.pool[#d.pool + 1] = book[name] end end
+				if #d.pool == 0 then return nil end
+				d.known = math.min(v.known or #d.pool, #d.pool)
+				local m = { 0, 0, 0, 0, 0, 0, 0, d = d, hp = math.max(0, v.hp), max = math.max(1, v.max), status = v.status or false, cnt = v.cnt or 0, left = v.left or 0, sk = d.pool, rep = 0, last = false, surged = false, pp = false }
+				for i = 1, 7 do m[i] = math.clamp(v.stage and v.stage[i] or 0, -6, 6) end
+				if m.status == "sleep" and m.left == 0 then m.left = 2 elseif (m.status == "sleepy" or m.status == "panic") and m.left == 0 then m.left = 1 end
+				if v.pp then m.pp = {} for i, name in ipairs(v.skills) do if book[name] then m.pp[book[name]] = v.pp[i] or 99 end end end
+				m.surged = m.hp <= m.max / 2
+				return m
+			end
+			local function pairOf(a, d, k)
+				local row = a.d.pair[d.d]
+				if not row then row = {}; a.d.pair[d.d] = row end
+				local p = row[k]
+				if p then return p end
+				local e = table.find(d.d.immune, k.type) and 0 or 1
+				for _, kind in ipairs(d.d.types) do e = e * ((Sim.chart[k.type] or {})[kind] or 1) end
+				local function mods(list, low, full) local x = 1 for _, r in ipairs(list) do if holds(r[1], k, full, e > 1, low) then x = x * r[2] end end return x end
+				p = { e = e, c = (a.d.lvl * 2 / 5 + 2) / 50, s = (table.find(a.d.types, k.type) and a.d.stab or 1) * e, out = mods(a.d.out, false, false), low = mods(a.d.out, true, false),
+					inc = mods(d.d.inc, false, false), full = mods(d.d.inc, false, true) }
+				row[k] = p
+				return p
+			end
+			local function damage(a, d, k, roll)
+				local p = pairOf(a, d, k)
+				if p.e == 0 or k.power <= 0 then return 0 end
+				local ai = k.magical and 3 or 1
+				local atk, def = a.d.st[ai] * MULT[a[ai]], d.d.st[ai + 1] * MULT[d[ai + 1]]
+				local sick, power = HARD[a.status], k.power
+				if ai == 1 then
+					if sick then atk = atk * a.d.ache[1] end
+					if HARD[d.status] then def = def * d.d.ache[2] end
+					if a.status == "burn" then power = power * 0.5 end
+				elseif a.status == "freeze" then power = power * 0.5 end
+				if k.missing then power = 20 + 100 * (a.max - a.hp) / a.max end
+				if k.ramps and a.last == k then power = power * 2 ^ math.min(a.rep, 4) end
+				if k.hurt and sick then power = power * 2 end
+				if k.venom and (d.status == "poison" or d.status == "envenom") then power = power * 2 end
+				power = power * (a.hp <= a.max * 0.25 and p.low or p.out) * (d.hp >= d.max and p.full or p.inc)
+				return floor((p.c * power * floor(atk) / math.max(1, floor(def)) + 2) * p.s * roll)
+			end
+			local function reachable(a, d, k) return k.acc <= 0 and 1 or math.min(1, k.acc * ACC[math.clamp(a[6] - d[7], -6, 6) + 7]) end
+			local function expected(a, d, k)
+				if k.power <= 0 then return 0 end
+				local x = math.min(damage(a, d, k, 0.925) * k.hits, d.hp) * reachable(a, d, k)
+				return k.beam and x / 3 or k.charge and x / 2 or x
+			end
+			local function speed(m) local s = floor(m.d.st[5] * MULT[m[5]]) return m.status == "paralyze" and s / 2 or s end
+			local function spent(m, k) return m.pp and (m.pp[k] or 99) <= 0 end
+			local function bestSkill(s, side)
+				local t, best, value = s[side], nil, -1
+				local a, d = t.m[t.act], s[3 - side].m[s[3 - side].act]
+				for _, k in ipairs(a.sk) do
+					if not (k.first and t.field > 0 or k.asleep and a.status ~= "sleep") and not spent(a, k) then
+						local v = expected(a, d, k) + random() * 0.01
+						if v >= d.hp then v = v + d.max * 0.1 * math.max(0, k.prio) end
+						if v > value then best, value = k, v end
+					end
+				end
+				return best or a.sk[1]
+			end
+			Sim.best = bestSkill
+			local function reach(a, d)
+				local best = 0
+				for _, k in ipairs(a.sk) do best = math.max(best, expected(a, d, k)) end
+				return math.min(1, best / math.max(1, d.hp))
+			end
+			local function bestSwap(s, side)
+				local t, d, best, value = s[side], s[3 - side].m[s[3 - side].act], nil, -math.huge
+				for i, m in ipairs(t.m) do
+					if i ~= t.act and m.hp > 0 then
+						local v = reach(m, d) - reach(d, m) + 0.2 * m.hp / m.max
+						if v > value then best, value = i, v end
+					end
+				end
+				return best
+			end
+			local function enter(s, side, i)
+				local t = s[side]
+				local old = t.m[t.act]
+				for n = 1, 7 do old[n] = 0 end
+				if old.status == "sleepy" then old.status = false end
+				if old.status == "envenom" or old.status == "paralyze" then old.cnt = 0 end
+				old.last, old.rep = false, 0
+				t.act, t.dot, t.stun, t.recover, t.protect, t.streak, t.charged, t.wait, t.field = i, nil, false, false, false, 0, nil, 0, 0
+				local foe = s[3 - side].m[s[3 - side].act]
+				for stat, by in t.m[i].d.entry do foe[stat] = math.clamp(foe[stat] + by, -6, 6) end
+			end
+			local function effect(s, side, e, dealt)
+				local kind, mine = e[2], e[3]
+				local t = s[mine and side or 3 - side]
+				local m, self = t.m[t.act], s[side].m[s[side].act]
+				if kind == "stage" then m[e[4]] = math.clamp(m[e[4]] + e[5], -6, 6)
+				elseif kind == "mark" then
+					if m.hp <= 0 or m.status and not mine then return end
+					m.status, m.cnt = e[4][random(#e[4])], 0
+					m.left = m.status == "sleep" and (e[5] > 0 and e[5] or random(2, 4)) or m.status == "sleepy" and 2 or m.status == "panic" and random(3, 5) or 0
+				elseif kind == "stun" then t.stun = true
+				elseif kind == "recover" then s[side].recover = true
+				elseif kind == "heal" then
+					local x = (e[4] and math.ceil(dealt * math.abs(e[5])) or self.max * math.abs(e[5])) * (e[5] < 0 and -1 or self.status == "panic" and 0.5 or 1)
+					self.hp = math.clamp(self.hp + x, 0, self.max)
+				elseif kind == "faint" then self.hp = 0
+				elseif kind == "leave" then
+					local n = self.hp > 0 and bestSwap(s, side)
+					if n then enter(s, side, n) end
+				elseif kind == "dot" and m.hp > 0 and not t.dot and not (e[4] == "drain_seed" and table.find(m.d.types, "Flora")) then t.dot = dotOf(e[4]) end
+			end
+			local function act(s, side, k)
+				local t, o = s[side], s[3 - side]
+				local m = t.m[t.act]
+				if m.hp <= 0 then return end
+				if t.stun then t.stun, t.streak = false, 0 return end
+				if t.recover then t.recover = false return end
+				if m.status == "sleep" then
+					if m.left > 0 then m.left = m.left - 1; if m.left == 0 then m.status = false end end
+					if not k.asleep then return end
+				elseif m.status == "paralyze" and (m.cnt + 1) % 4 == 0 then return end
+				if t.charged and t.charged.beam then k = t.charged end
+				if k.beam then
+					if not t.charged then t.charged, t.wait = k, 1 return end
+					if t.wait > 0 then t.wait = t.wait - 1 return end
+				elseif k.charge and t.charged ~= k then t.charged = k return end
+				t.charged = nil
+				if m.pp and m.pp[k] then m.pp[k] = m.pp[k] - 1 end
+				local again = m.last == k
+				if k.first and t.field > 0 or k.noRepeat and again or k.notFull and m.hp >= m.max or m.hp <= m.max * k.minHp then m.last = false return end
+				if k.guard then
+					local n = t.streak
+					t.streak = n + 1
+					if n > 0 and random() < math.min(1, 0.5 * 2 ^ (n - 1)) then t.streak = 0 return end
+					t.protect = true
+					return
+				end
+				t.streak = 0
+				local dealt, d = 0, o.m[o.act]
+				if k.foe then
+					if d.hp <= 0 or o.protect or random() > reachable(m, d, k) then return end
+					if k.power > 0 then
+						if pairOf(m, d, k).e == 0 then return end
+						for _ = 1, random(k.lo, k.hi) do
+							local x = math.min(d.hp, damage(m, d, k, (0.85 + 0.15 * random()) * (random() < CRIT[k.crit] and 1.5 or 1)))
+							d.hp, dealt = d.hp - x, dealt + x
+							if d.hp <= 0 then break end
+						end
+						if o.charged and o.charged.beam and dealt > 0 and d.hp > 0 and pairOf(m, d, k).e > 1 then
+							-- A broken beam stuns its user and hardens everyone on that side.
+							o.charged, o.wait, o.stun = nil, 0, true
+							for i, mon in ipairs(o.m) do if i == o.act or o.beside[i] then mon[4] = math.min(6, mon[4] + 2) end end
+						end
+					elseif table.find(d.d.immune, k.type) then return end
+				end
+				m.rep, m.last = again and m.rep + 1 or 1, k
+				for _, e in ipairs(k.effs) do
+					if e[1] >= 1 or m.status ~= "panic" and random() < e[1] then effect(s, side, e, dealt) end
+				end
+			end
+			-- The others on the foe's side hit too: a boss with two allies is three attacks a turn.
+			local function aid(s, early)
+				local t, mine = s[2], s[1]
+				for i in t.beside do
+					local a, d = t.m[i], mine.m[mine.act]
+					if i ~= t.act and a.hp > 0 and a.status ~= "sleep" and d.hp > 0 and not mine.protect and (speed(a) > speed(d)) == early then
+						local best, value = nil, 0
+						for _, k in ipairs(a.sk) do local v = expected(a, d, k) if v > value then best, value = k, v end end
+						if best and random() <= reachable(a, d, best) then
+							local x = damage(a, d, best, (0.85 + 0.15 * random()) * (random() < CRIT[best.crit] and 1.5 or 1)) * best.hits
+							d.hp = math.max(0, d.hp - (best.beam and x / 3 or best.charge and x / 2 or x))
+						end
+					end
+				end
+			end
+			local function surge(s)
+				for side = 1, 2 do
+					local t = s[side]
+					for i, m in ipairs(t.m) do
+						if not m.surged and m.hp > 0 and m.hp <= m.max / 2 and (i == t.act or t.beside[i]) then
+							m.surged = true
+							for stat, by in m.d.half or {} do m[stat] = math.clamp(m[stat] + by, -6, 6) end
+						end
+					end
+				end
+			end
+			local function standing(t) local n = 0 for _, m in ipairs(t.m) do if m.hp > 0 then n = n + 1 end end return n end
+			-- `mine` is a skill or the place of the one to send in; the foe always plays a skill.
+			function Sim.step(s, mine, foe)
+				s[1].protect, s[2].protect = false, false
+				local swap = type(mine) == "number"
+				if swap then if s[1].m[mine].hp > 0 then enter(s, 1, mine) end end
+				local a, b = s[1].m[s[1].act], s[2].m[s[2].act]
+				local first
+				if swap or foe.prio ~= mine.prio then first = (swap or foe.prio > mine.prio) and 2 or 1
+				else local x, y = speed(a), speed(b) first = x == y and random(2) or x > y and 1 or 2 end
+				aid(s, true)
+				for n = 1, 2 do
+					local side = n == 1 and first or 3 - first
+					if side == 2 then act(s, 2, foe) elseif not swap then act(s, 1, mine) end
+					surge(s)
+				end
+				aid(s, false)
+				for side = 1, 2 do
+					local t = s[side]
+					local m, dot = t.m[t.act], t.dot
+					if dot and m.hp > 0 then
+						dot.left = dot.left - 1
+						if dot.left <= 0 then t.dot = nil end
+						local x = floor(m.max * math.abs(dot.frac)) * (dot.frac < 0 and -1 or 1)
+						m.hp = math.clamp(m.hp - x, 0, m.max)
+						local other = s[3 - side].m[s[3 - side].act]
+						if dot.drain and other.hp > 0 then other.hp = math.min(other.max, other.hp + x) end
+					end
+					t.field = t.field + 1
+					if m.hp > 0 then
+						m.cnt = m.cnt + 1
+						local st = m.status
+						local chip = (st == "burn" or st == "freeze") and m.max / 16 or st == "poison" and m.max / 8 or st == "envenom" and m.max / 16 * m.cnt or 0
+						if chip > 0 then m.hp = math.max(0, m.hp - math.max(1, floor(chip))) end
+						if st == "sleepy" or st == "panic" then
+							m.left = m.left - 1
+							if m.left <= 0 then
+								if st == "sleepy" then m.status, m.left = "sleep", random(2, 4) else m.status = false end
+							end
+						end
+					end
+				end
+				for side = 1, 2 do
+					if s[side].m[s[side].act].hp <= 0 then local n = bestSwap(s, side) if n then enter(s, side, n) end end
+				end
+			end
+			-- A fresh copy; moves the foe has not shown yet are drawn anew each time.
+			function Sim.copy(root)
+				local out = {}
+				for side = 1, 2 do
+					local t = table.clone(root[side])
+					t.m = table.create(#t.m)
+					for i, m in ipairs(root[side].m) do
+						local mon = table.clone(m)
+						if m.pp then mon.pp = table.clone(m.pp) end
+						local d = m.d
+						if side == 2 and #d.pool > math.max(4, d.known) then
+							local all, sk = table.clone(d.pool), {}
+							for j = 1, math.max(4, d.known) do
+								local at = j > d.known and random(j, #all) or j
+								all[j], all[at] = all[at], all[j]
+								sk[j] = all[j]
+							end
+							mon.sk = sk
+						end
+						t.m[i] = mon
+					end
+					if t.dot then t.dot = table.clone(t.dot) end
+					out[side] = t
+				end
+				return out
+			end
+			-- Winning first, then everyone standing, then health; a lost fight still counts what it took down.
+			function Sim.rollout(s, turns)
+				while turns < 60 and standing(s[1]) > 0 and standing(s[2]) > 0 do
+					local t = s[1]
+					local sk = t.m[t.act].sk
+					local mine = #sk > 1 and random() < 0.12 and sk[random(#sk)] or bestSkill(s, 1)
+					Sim.step(s, mine, bestSkill(s, 2))
+					turns = turns + 1
+				end
+				local function health(t) local sum = 0 for _, m in ipairs(t.m) do sum = sum + m.hp / m.max end return sum / #t.m end
+				local a, b, me, foe = standing(s[1]), standing(s[2]), health(s[1]), health(s[2])
+				if a == 0 then return 0.12 * (1 - foe) + 0.12 * (1 - b / #s[2].m), false, 0 end
+				if b == 0 then return 0.68 + 0.22 * a / #s[1].m + 0.1 * me - 0.002 * math.min(turns, 40), true, a end
+				return 0.45 + 0.25 * (me - foe), false, a
+			end
+			function Sim.state(req)
+				local book = {}
+				for name, row in req.skills do book[name] = skill(name, row) end
+				Sim.chart = req.chart
+				local s, field = {}, {}
+				for side, from in ipairs({ req.me, req.foe }) do
+					local t = { m = {}, act = 1, stun = from.stun == true, recover = from.recover == true, protect = false, streak = 0, wait = 0, field = 0, beside = {} }
+					for i, v in ipairs(from.mons) do
+						local mon = Sim.mon(book, v)
+						if not mon then return nil end
+						t.m[i] = mon
+					end
+					for _, mark in ipairs(from.marks or {}) do t.dot = t.dot or dotOf(mark.name, mark.left) end
+					s[side] = t
+				end
+				if #s[1].m == 0 or #s[2].m == 0 then return nil end
+				s[1].act = (req.me.active or 0) + 1
+				for _, at in ipairs(req.foe.active) do field[#field + 1] = at + 1; s[2].beside[at + 1] = true end
+				-- An unseen reserve counts as strong as the one on the field.
+				for _ = 1, math.min(req.foe.hidden or 0, 6 - #s[2].m) do
+					local m = table.clone(s[2].m[field[1]])
+					for n = 1, 7 do m[n] = 0 end
+					m.hp, m.status, m.surged = m.max, false, false
+					s[2].m[#s[2].m + 1] = m
+				end
+				return s, field, book
+			end
+			-- Tries every option with the same small number of fights, then spends the rest on the promising ones.
+			function Sim.search(root, field, options, most, pause)
+				local arms, total, now = {}, 0, os.clock()
+				for i, option in ipairs(options) do arms[i] = { n = 0, v = 0, wins = 0, left = 0, option = option } end
+				for n = 1, most do
+					local arm = arms[(n - 1) % #arms + 1]
+					if n > #arms * 6 then
+						local best = -1
+						for _, one in ipairs(arms) do
+							local u = one.v / one.n + 0.35 * math.sqrt(math.log(total) / one.n)
+							if u > best then arm, best = one, u end
+						end
+					end
+					local s, option, turns = Sim.copy(root), arm.option, 0
+					if #field > 0 then s[2].act = option.target or field[random(#field)] end
+					local foe = s[2].m[s[2].act]
+					if foe.beam then for _, k in ipairs(foe.sk) do if k.beam then s[2].charged, s[2].wait = k, math.clamp(foe.beam - 1, 0, 1) end end end
+					if option.send then s[1].act = option.send
+					else Sim.step(s, option.swap or option.skill, bestSkill(s, 2)); turns = 1 end
+					local v, won, left = Sim.rollout(s, turns)
+					arm.n, arm.v, arm.wins, arm.left, total = arm.n + 1, arm.v + v, arm.wins + (won and 1 or 0), arm.left + left, total + 1
+					if pause and os.clock() - now > 0.004 then
+						if pause() == false then break end
+						now = os.clock()
+					end
+				end
+				local best
+				for _, arm in ipairs(arms) do
+					if arm.n > 0 and (not best or arm.n >= total / #arms / 2 and arm.v / arm.n > best.v / best.n) then best = arm end
+				end
+				return best, arms
+			end
+			-- Answers the engine's "turn" and "replace" requests in the same words.
+			function B.solve(req, most, pause)
+				local s, field, book = Sim.state(req)
+				if not s then return nil, "nothing to play out" end
+				for i, v in ipairs(req.foe.mons) do s[2].m[i].beam = v.beam end
+				local options = {}
+				for _, o in ipairs(req.options) do
+					local row = { key = o.key, target = o.target and o.target + 1 }
+					if req.kind == "replace" then row.send = o.swap + 1 elseif o.swap then row.swap = o.swap + 1 else row.skill = book[o.skill] end
+					if row.send or row.swap or row.skill then options[#options + 1] = row end
+				end
+				if #options == 0 then return nil, "no options" end
+				local best = Sim.search(s, field, options, most, pause)
+				if not best then return nil, "stopped" end
+				return { ok = true, best = best.option.key, win = best.wins / best.n, left = best.left / best.n, value = best.v / best.n, iters = most }
+			end
+		end
+
 		-- Why this foe is worth keeping, or nil. `rules` holds the catch toggles.
 		function B.wanted(view, rules, caughtBefore)
 			local species = view.Species or view.Seen and view.Seen.Species
@@ -1008,13 +1464,28 @@ end
 -- so "not running" is said once instead of warning every minute.
 function Engine.miss(what, why, key)
 	if why == "engine not running" then
-		if not Engine.told then Engine.told = true Log.info("no battle engine on this PC: using the built-in picker") end
+		if not Engine.told then Engine.told = true Log.info("no battle engine on this PC: using the built-in search") end
 	elseif not key or due(key, 60) then
 		Log.warn(what .. ": " .. tostring(why))
 	end
 end
+-- The same question answered in here: fewer fights played out, in slices short enough not to cost a frame.
+function Engine.think(req)
+	local limit = os.clock() + 4
+	local ok, answer, why = pcall(B.solve, req, req.kind == "turn" and 320 or 240, function()
+		task.wait()
+		identity(2)
+		return S.alive and os.clock() < limit
+	end)
+	if ok then return answer, why end
+	return nil, answer
+end
 function Engine.ask(req, budget)
-	if not Engine.alive() then return nil, "engine not running" end
+	if not Engine.alive() then
+		Engine.miss("", "engine not running")
+		if req.kind ~= "team" then return Engine.think(req) end
+		return nil, "engine not running"
+	end
 	local waited = os.clock()
 	while Engine.busy do
 		if os.clock() - waited > 6 then return nil, "engine busy" end
@@ -1242,7 +1713,7 @@ local function chooseFor(session, battle, options)
 		Engine.miss("engine skipped", why, "engine-miss")
 		local key = B.fallback(req)
 		if key then
-			S.battleStatus = "Built-in picker: " .. tostring(byKey[key].Skill or "swap")
+			S.battleStatus = "Strongest move: " .. tostring(byKey[key].Skill or "swap")
 			return byKey[key]
 		end
 	elseif due("req-miss", 30) then Log.warn("no search request: " .. tostring(byKey)) end
@@ -1308,11 +1779,58 @@ local function answerChoices(session, choices)
 	return nil
 end
 
+-- 0386 JoinIntro holds the playback until everything is loaded, takes the encounter cover (1157, above every other
+-- screen) and only then lifts it. A battle that is over before that leaves the cover up for good: each new encounter played
+-- on top of it (a friend's log 2026-12-26, battles of 0 and 1 s). So nothing is answered or skipped until it is gone.
+local COVERS = { WildTransition = true, SceneBattleTransition = true }
+local covers = setmetatable({}, { __mode = "k" })
+function Story.covered(gui)
+	for _, screen in ipairs(gui and gui:GetChildren() or {}) do if COVERS[screen.Name] then return screen end end
+	return nil
+end
+function Story.opening(session)
+	if not session or os.clock() - (current.at or 0) > 10 then return false end
+	if Story.covered(LP:FindFirstChildOfClass("PlayerGui")) then return true end
+	local ok, state = pcall(function() return session:Cursor().State end)
+	return ok and state == "Paused"
+end
+-- Takes down a cover that no battle will lift any more.
+function Story.uncover(gui)
+	local now, all = os.clock(), {}
+	for _, screen in ipairs(gui:GetChildren()) do
+		if COVERS[screen.Name] then
+			local row = covers[screen]
+			if not row then
+				row = { at = now }
+				covers[screen] = row
+				-- The cover in use is the only upvalue of isMounted; the game has no other way back to it once it is taken.
+				pcall(function()
+					for _, value in { debug.getupvalue(lib("Cover").isMounted, 1) } do if type(value) == "table" and value._coverClock then row.handle = value end end
+				end)
+			end
+			all[#all + 1] = { screen = screen, row = row }
+		end
+	end
+	if current.session then S.coverFree = nil else S.coverFree = S.coverFree or now end
+	for _, one in ipairs(all) do
+		local row, age = one.row, now - one.row.at
+		local left = age > 25 or age > 8 and S.coverFree and now - S.coverFree > 8
+		for _, other in ipairs(all) do left = left or age > 3 and other.row.at > row.at end
+		if left and not row.cancelled then
+			row.cancelled = now
+			local ok, why = pcall(asGame, function() row.handle:Cancel() end)
+			Log.warn(string.format("encounter screen left behind for %d s: taken down ok=%s %s", age, tostring(ok), ok and "" or tostring(why)))
+		elseif left and now - row.cancelled > 2 then
+			one.screen:Destroy()
+			if lib("Fade") then pcall(asGame, lib("Fade").fromBlackAsync, 0) end
+		end
+	end
+end
 local function battleTick()
 	local Session = lib("Session")
 	local session = Session and Session.current()
 	if session ~= current.session then
-		current = { session = session, tries = {} }
+		current = { session = session, tries = {}, at = os.clock() }
 		if session then
 			S.battles = S.battles + 1
 			local startedAt, skippedBefore, battleRef = os.clock(), S.skipped, current
@@ -1321,7 +1839,7 @@ local function battleTick()
 			-- Fired before the entry's first cue starts, which is when its time limit is fixed.
 			if session.EntryStarted then
 				current.entryConn = session.EntryStarted:Connect(function(entry)
-					if S.alive and S.autoBattle and CFG.fastBattles and session.Role ~= "Spectator" and entry and entry.Stop == "ended" then
+					if S.alive and S.autoBattle and CFG.fastBattles and session.Role ~= "Spectator" and entry and entry.Stop == "ended" and not Story.opening(session) then
 						battleRef.ending = true
 						pcall(function() session:SetSpeed(ENDING_SPEED) end)
 					end
@@ -1367,6 +1885,10 @@ local function battleTick()
 		pcall(function() session:SetSpeed(1) end)
 	end
 	if not S.autoBattle or current.busy or session.Role == "Spectator" then return end
+	if not current.open then
+		if Story.opening(session) then return end
+		current.open = true
+	end
 	if CFG.fastBattles and not current.ending then
 		-- Nothing is left to decide once the last entry is in: play it out at full speed.
 		pcall(function()
@@ -1468,6 +1990,7 @@ end
 local function skipTick()
 	local gui = LP:FindFirstChildOfClass("PlayerGui")
 	if not gui then return end
+	Story.uncover(gui)
 	if CFG.skipDialogue then
 		local open = 0
 		for _, screen in ipairs(gui:GetChildren()) do if TALKS[screen.Name] then open = open + 1 end end
@@ -2507,7 +3030,7 @@ function Trip.save()
 	pcall(function()
 		writefile(Trip.file, HttpService:JSONEncode({ on = on, job = game.JobId, user = tostring(LP.UserId), expires = os.time() + 300,
 			goal = Trip.goal, hops = Trip.hops, trainTo = Story.trainTo, trainLeft = math.max(0, (Story.trainUntil or 0) - os.clock()),
-			bad = Story.setAside(), teamKey = S.teamKey, teamLeft = math.max(0, (S.teamAt or 0) - os.clock()), pace = Story.pace }))
+			bad = Story.setAside(), teamKey = not Story.bossSet and S.teamKey or nil, teamLeft = math.max(0, (S.teamAt or 0) - os.clock()), pace = Story.pace }))
 	end)
 end
 -- Reads the note once. Returns the toggles to turn back on, or nil.
@@ -2891,7 +3414,7 @@ end
 -- Without a cure at hand, at least do not lead with the one about to faint.
 function Story.healthyLead()
 	local _, lead = Story.worst()
-	if lead > 35 or not due("healthy-lead", 10) then return end
+	if not CFG.autoTeam or lead > 35 or not due("healthy-lead", 10) then return end
 	local best, bestLevel = nil, 0
 	for slot, record in party() do
 		if slot ~= 1 and healthOf(record) > 50 and record.Level > bestLevel then best, bestLevel = slot, record.Level end
@@ -3263,7 +3786,7 @@ local function rank(records, pool, size)
 end
 -- Puts the strongest healthy member first; the lead fights every wild Eleon.
 local function leadTick(patch)
-	if S.leading or S.teaming or Story.hold() or not due("lead-check", 5) then return end
+	if not CFG.autoTeam or S.leading or S.teaming or Story.hold() or not due("lead-check", 5) then return end
 	local alive, count, sum = {}, 0, 0
 	for slot, record in party() do
 		if not record.Fainted and record.Health > maxHealth(record) * 0.35 then alive[slot] = record; count = count + 1; sum = sum + record.Level * slot end
@@ -3368,6 +3891,25 @@ function Story.audit()
 	local text = string.format("audit team=%s types=%s clash=%d weak=%s", table.concat(names, ","), table.concat(list, ","), n, #weak > 0 and table.concat(weak, ",") or "none")
 	if text ~= Story.audited then Story.audited = text; Log.info(text) end
 end
+-- Puts these in the party, in this order. The ranking takes a while and a fight often starts meanwhile: wait for its end.
+function Story.setTeam(order)
+	local inv = inventory()
+	for slot, id in ipairs(order) do
+		local limit = os.clock() + 90
+		while S.alive and not worldReady() and os.clock() < limit do task.wait(1) identity(2) end
+		if not S.alive or not worldReady() or Story.running() or not CFG.autoTeam then return false, "not in the open world" end
+		if inv:GetPartySlotEleonId(slot) ~= id then
+			local from
+			for i = 1, 6 do if inv:GetPartySlotEleonId(i) == id then from = i end end
+			local done, why
+			if from then done, why = request("PC_SWAP_PARTY_SLOTS", slot, from) else done, why = request("PC_MOVE_TO_PARTY", id, slot) end
+			if not done then Log.warn("team slot " .. slot .. " refused: " .. tostring(why)) return false, why end
+			task.wait(0.8)
+			identity(2)
+		end
+	end
+	return true
+end
 local function bestTeam()
 	if S.teaming then return end
 	S.teaming = true
@@ -3444,17 +3986,8 @@ local function bestTeam()
 				end
 				if first then Log.info(string.format("team for %s: win %.2f -> %.2f, %d others tried", rival, first, now, #spare)) end
 			end
-			for slot, id in ipairs(order) do
-				if not S.alive or not worldReady() then setStatus("Best team stopped: not in the open world") return end
-				if inv:GetPartySlotEleonId(slot) ~= id then
-					local from
-					for i = 1, 6 do if inv:GetPartySlotEleonId(i) == id then from = i end end
-					local done, why
-					if from then done, why = request("PC_SWAP_PARTY_SLOTS", slot, from) else done, why = request("PC_MOVE_TO_PARTY", id, slot) end
-					if not done then setStatus("Best team stopped: " .. tostring(why)); Log.warn("team slot " .. slot .. " refused: " .. tostring(why)) return end
-					task.wait(0.8)
-				end
-			end
+			local done, why = Story.setTeam(order)
+			if not done then S.teamKey, S.teamAt = nil, os.clock() + 60; setStatus("Best team stopped: " .. tostring(why)) return end
 			setStatus((answer.sims or 0) > 0 and string.format("Best team set (%d simulated fights)", answer.sims) or "Best team set")
 			Log.info("best team " .. table.concat(order, ","))
 			dueAt.gear, dueAt.audit = nil, nil
@@ -3605,7 +4138,7 @@ end
 -- Tries every useful held item on every member in simulated fights and moves the one that helps most.
 function Story.gear()
 	local inv, have = inventory(), bag()
-	if Story.scouting or not inv then return end
+	if Story.scouting or not inv or not CFG.autoTeam then return end
 	local _, _, held = owned()
 	local mates, inParty, spare, items = {}, {}, {}, {}
 	for slot, record in party() do
@@ -3767,7 +4300,7 @@ function Story.upgrade()
 	end
 	if S.autoLearn and not Story.running() and due("moves", 15) and Story.moves() then return end
 	-- With the engine running, Story.gear measures the items instead.
-	if Engine.alive() then return end
+	if Engine.alive() or not CFG.autoTeam then return end
 	for i = #members, 1, -1 do
 		local member = members[i]
 		local wearing = member.record.HeldItem
@@ -3794,6 +4327,10 @@ function Story.grow()
 	if due("audit", 120) then Story.audit() end
 	-- The six being levelled stay the six.
 	if Job.is("team") then if Engine.alive() and not Story.scouting and due("gear", 600) then Story.gear() end return end
+	if not CFG.autoTeam then S.teamKey, Story.keepers, Story.recruit = nil, nil, nil return end
+	if Story.bossing() then return end
+	-- The six picked for Victrious are not the six for everything else.
+	if Story.bossSet then Story.bossSet, S.teamKey, S.teamAt = nil, nil, 0; dueAt["team-check"] = nil end
 	if S.autoCatch and not Story.scouting and not Job.on() and due("scout", 600) then Story.scout() end
 	if S.autoCatch and Engine.alive() and not Story.scouting and due("fit", 600) then Story.fit() end
 	if Engine.alive() and not Story.scouting and due("gear", 600) then Story.gear() end
@@ -3935,7 +4472,7 @@ end
 -- Plays the fight out before it is taken: my team, healed, against the trainer's real one.
 -- Nil until the engine has answered; asked again when the team changes.
 function Story.odds(id)
-	if not Engine.alive() or not B.party(id) then return nil end
+	if not B.party(id) then return nil end
 	local records, marks = {}, {}
 	local inv = inventory()
 	for slot, record in party() do
@@ -3953,7 +4490,7 @@ function Story.odds(id)
 	if Story.asking then return nil end
 	Story.asking = true
 	spawnGame(function()
-		local entry = { key = key }
+		local entry = { key = key, rough = not Engine.alive() }
 		local ok, err = pcall(function()
 			local req, ids = B.fight(records, id)
 			local answer, why = nil, "no request"
@@ -3970,7 +4507,7 @@ end
 -- The lead the simulated fight did best with goes first.
 function Story.fightLead(id)
 	local odds, inv = Story.book2[id], inventory()
-	if not odds or not odds.lead or Story.hold() or not due("fight-lead", 15) or inv:GetPartySlotEleonId(1) == odds.lead then return end
+	if not CFG.autoTeam or not odds or not odds.lead or Story.hold() or not due("fight-lead", 15) or inv:GetPartySlotEleonId(1) == odds.lead then return end
 	for slot = 2, 6 do
 		if inv:GetPartySlotEleonId(slot) == odds.lead then
 			local done, why = request("PC_SWAP_PARTY_SLOTS", 1, slot)
@@ -3981,7 +4518,8 @@ function Story.fightLead(id)
 end
 function Story.outmatched(id)
 	local odds = Story.odds(id)
-	if odds then return odds.win < 0.6 end
+	-- The built-in search plays its fights out less well than it plays the real one: 54 wins said, 65 won (bench_brain.py).
+	if odds then return odds.win < (odds.rough and 0.45 or 0.6) end
 	local ok, theirs = pcall(function()
 		local Party, sum = lib("NpcParty"), 0
 		for _, member in ipairs(Party.findParty(Party.getPartyIdForNpc(id)) or {}) do sum = sum + (tonumber(member.Row.Level) or 0) ^ 2 end
@@ -3997,7 +4535,7 @@ function Story.topLevel() return leadLevel() end
 function Story.loses(id)
 	if not Story.mayFight(id) then return true end
 	local odds = Story.odds(id) or Story.book2[id]
-	if odds and odds.win then return odds.win < 0.8 end
+	if odds and odds.win then return odds.win < (odds.rough and 0.65 or 0.8) end
 	return Story.outmatched(id) or (Story.npcLevel(id) or 0) >= leadLevel() - 3
 end
 -- ---------------------------------------------------------------- scout
@@ -4102,7 +4640,7 @@ end
 -- True while the newcomer picked for one hard fight still needs levels; that fight waits, an hour at most.
 function Story.drilling()
 	local inv = inventory()
-	if not inv or not Story.draftFor or not S.autoGrow or os.clock() - (Story.draftAt or 0) > 3600 then return false end
+	if not inv or not Story.draftFor or not S.autoGrow or not CFG.autoTeam or os.clock() - (Story.draftAt or 0) > 3600 then return false end
 	if Story.trainee(inv) == nil then return false end
 	-- Asked again with every level: once the fight is good enough the rest of the training can wait.
 	local odds = Story.odds(Story.draftFor)
@@ -4325,7 +4863,7 @@ function Story.recruiting()
 		Story.recruit, S.patch = nil, nil
 		return false
 	end
-	return S.autoGrow and S.autoCatch and Story.plates() > 0
+	return S.autoGrow and CFG.autoTeam and S.autoCatch and Story.plates() > 0
 end
 function Story.toRecruit()
 	local recruit, now = Story.recruit, os.clock()
@@ -4339,12 +4877,16 @@ function Story.toRecruit()
 	return true
 end
 function Story.ended(won, battle)
-	if won then Story.lost = 0 return end
+	if won then
+		Story.lost = 0
+		if battle.trainer and Story.key == "npc:Victrious:" and CFG.bossLog ~= "" then CFG.bossLog = ""; saveConfig() end
+		return
+	end
 	Story.lostAt = battle.credits
 	if Story.sinking() then return end
 	if not battle.trainer or not S.autoStory then return end
 	-- Losing to Victrious is part of the plan: no training for it.
-	if (Story.hunting() or Job.on()) and Story.key == "npc:Victrious:" then Story.bossRuns = (Story.bossRuns or 0) + 1 return end
+	if (Story.hunting() or Job.on()) and Story.key == "npc:Victrious:" then Story.bossLost() return end
 	Story.lost = (Story.lost or 0) + 1
 	Story.train(leadLevel() + math.min(3, 1 + Story.lost), "lost a trainer battle", Story.beatenBy)
 	-- A trainer nobody asked for can wait: a loss also throws us out to the Lobby (live 2026-12-24 06:06 and 06:09).
@@ -4548,6 +5090,7 @@ end
 -- stayed out, and an awake Legendary took 17 plates at under 2% each. Asleep every plate counts 2.5 times.
 function Story.tutor()
 	local id, level = Story.sleeper()
+	if not CFG.autoTeam then return nil end
 	if not id or level >= leadLevel() - 10 or os.clock() < (Story.bad["job:album:sleeper"] or 0) then return nil end
 	local record, route = inventory().EleonsData[id], Story.school(level)
 	if not route then return nil end
@@ -4562,7 +5105,7 @@ function Story.evolve(only, levels)
 		if type(id) == "string" and type(record) == "table" and record.Name and lib("Available").canUse(record) then
 			for _, option in lib("Evolution").optionsOf(record.Name) or {} do
 				local gap = math.max(0, (tonumber(option.Level) or 0) - record.Level)
-				if option.Target and (not only or option.Target == only) and (not levels or gap > 0) and not option.Absorbs and (option.Gender == nil or option.Gender == record.Gender) and os.clock() > (Story.bad["job:album:" .. option.Target] or 0)
+				if option.Target and (not only or option.Target == only) and (not levels or gap > 0) and (gap == 0 or CFG.autoTeam) and not option.Absorbs and (option.Gender == nil or option.Gender == record.Gender) and os.clock() > (Story.bad["job:album:" .. option.Target] or 0)
 					and (not best or gap < best.gap or gap == best.gap and option.Target < best.target) and (only or not Story.have(option.Target))
 					and (not option.Item or (bag()[option.Item] or 0) > 0 or Story.recipes().item[option.Item] or next(Story.droppers(option.Item))) then
 					best = { id = id, record = record, item = option.Item, gap = gap, target = option.Target }
@@ -4901,6 +5444,160 @@ function Story.farms()
 	end
 	return out
 end
+-- Against Victrious the user's own teams count too: the party as it stands, every team saved in the game (3672: Contents
+-- maps a slot to an id) and the best six on paper are played out against his real line-up, and the winner is improved one
+-- member at a time. A friend's log 2026-12-26 04:37 to 05:02: six losses with the all-round team, three after every rejoin.
+function Story.bossing() return os.clock() - (Story.bossAt or -math.huge) < 30 end
+function Story.partyIds()
+	local inv, out = inventory(), {}
+	for slot = 1, 6 do local id = inv and inv:GetPartySlotEleonId(slot) if type(id) == "string" then out[#out + 1] = id end end
+	return out
+end
+function Story.partyMark()
+	local inv, out = inventory(), {}
+	for i, id in ipairs(Story.partyIds()) do out[i] = id .. ":" .. math.floor((inv.EleonsData[id] and inv.EleonsData[id].Level or 0) / 3) end
+	table.sort(out)
+	return (string.gsub(table.concat(out, ","), "|", ""))
+end
+-- Losses are remembered across teleports and restarts: a new session used to mean three more of them.
+function Story.bossPast()
+	local user, mark, same, all, at = string.match(CFG.bossLog, "^(%d+)|([^|]*)|(%d+)|(%d+)|(%d+)$")
+	if user ~= tostring(LP.UserId) or os.time() - tonumber(at) > 21600 then return "", 0, 0 end
+	return mark, tonumber(same), tonumber(all)
+end
+function Story.bossLost()
+	local mark, same, all = Story.bossPast()
+	local now = Story.partyMark()
+	same = mark == now and same + 1 or 1
+	CFG.bossLog = table.concat({ tostring(LP.UserId), now, same, all + 1, os.time() }, "|")
+	saveConfig()
+	Log.info(string.format("lost to Victrious: %d with this party, %d in all", same, all + 1))
+end
+-- True while he is left alone: this party has lost often enough. Another party, or six hours, and he is tried again.
+function Story.bossRest()
+	local mark, same, all = Story.bossPast()
+	local most = Engine.alive() and 4 or 2
+	local rest = same >= most and mark == Story.partyMark() or CFG.autoTeam and all >= most * 2
+	if rest and due("boss-rest", 1800) then Log.info(string.format("Victrious set aside: %d losses, making money elsewhere", all)) end
+	return rest
+end
+-- true: go. false: not worth a try now. nil: still working on it.
+function Story.bossReady(id)
+	-- A team the user chose is tried, whatever the numbers say.
+	if not CFG.autoTeam then return true end
+	local count, sum = owned()
+	local key, plan = count .. ":" .. math.floor(sum / 8) .. (B.lineups()[id] and "+seen" or ""), Story.bossPlan
+	if S.teaming or S.leading then return nil end
+	if not plan or plan.key ~= key then
+		Story.bossSearch(id, key)
+		return nil
+	end
+	if not plan.order then return false end
+	Story.bossSet = true
+	local here = {}
+	for _, one in ipairs(Story.partyIds()) do here[one] = true end
+	for _, one in ipairs(plan.order) do
+		if not here[one] then
+			if (plan.sets or 0) >= 4 then return false end
+			plan.sets = (plan.sets or 0) + 1
+			S.teaming = true
+			spawnGame(function()
+				local ok, err = pcall(Story.setTeam, plan.order)
+				S.teaming = false
+				if not ok then Log.err("boss team", err) end
+			end)
+			return nil
+		end
+	end
+	-- The lead for the fight comes from here.
+	Story.odds(id)
+	return true
+end
+function Story.bossSearch(id, key)
+	S.teaming = true
+	spawnGame(function()
+		local plan = { key = key }
+		local ok, err = pcall(function()
+			local inv, all, records, foes = inventory(), {}, {}, B.party(id)
+			if not foes then return end
+			for one, record in inv.EleonsData do
+				if type(one) == "string" and type(record) == "table" and record.Name and lib("Available").canUse(record) then all[#all + 1] = { id = one, record = record } end
+			end
+			table.sort(all, function(a, b) return a.record.Level > b.record.Level end)
+			for i, row in ipairs(all) do if i <= 80 then records[row.id] = row.record end end
+			local teams, seen = {}, {}
+			local function add(name, ids)
+				local six = {}
+				for _, one in ipairs(ids) do
+					local record = inv.EleonsData[one]
+					if #six < 6 and type(record) == "table" and lib("Available").canUse(record) and not table.find(six, one) then six[#six + 1], records[one] = one, record end
+				end
+				local mark = table.clone(six)
+				table.sort(mark)
+				mark = table.concat(mark, ",")
+				if #six > 0 and not seen[mark] then seen[mark] = true; teams[#teams + 1] = { name = name, ids = six } end
+			end
+			add("the party", Story.partyIds())
+			pcall(function()
+				for _, team in playerData().eleonTeams do
+					local ids = {}
+					for slot = 1, 6 do local one = team.Contents[tostring(slot)] if type(one) == "string" and one ~= "" then ids[#ids + 1] = one end end
+					add("saved team " .. tostring(team.Name), ids)
+				end
+			end)
+			local pool = {}
+			for i, mon in ipairs(foes) do local copy = table.clone(mon); copy.weight = mon.max / foes[1].max; pool[i] = copy end
+			local ranked = rank(records, pool, 14) or {}
+			add("the best on paper", table.move(ranked, 1, 6, 1, {}))
+			-- Winning counts; how close it was only decides between equals.
+			local function worth(ids)
+				local six = {}
+				for _, one in ipairs(ids) do six[one] = records[one] end
+				local req, order = B.fight(six, id)
+				local answer = req and Engine.ask(req, 200)
+				if not answer then return -1, 0 end
+				return (answer.win or 0) + 0.2 * (answer.value or 0), answer.win or 0, order[answer.best]
+			end
+			local best
+			for _, team in ipairs(teams) do
+				team.score, team.win, team.lead = worth(team.ids)
+				if not best or team.score > best.score + (best == teams[1] and 0.03 or 0) then best = team end
+			end
+			if not best then return end
+			local text = {}
+			for _, team in ipairs(teams) do text[#text + 1] = string.format("%s %.2f", team.name, team.win) end
+			local limit = os.clock() + 25
+			for _, one in ipairs(ranked) do
+				if best.win >= 0.9 or os.clock() > limit then break end
+				if not table.find(best.ids, one) then
+					local better
+					for slot = 1, math.min(6, #best.ids + 1) do
+						local try = table.clone(best.ids)
+						try[slot] = one
+						local score, win, lead = worth(try)
+						if score > (better or best).score + 0.04 then better = { name = "changed " .. best.name, ids = try, score = score, win = win, lead = lead } end
+					end
+					best = better or best
+				end
+			end
+			-- The luckiest of many tries looks better than it is: the finalist meets the party once more.
+			if best ~= teams[1] and teams[1].name == "the party" then
+				local again, win, lead = worth(best.ids)
+				local mine = worth(teams[1].ids)
+				if again > mine + 0.02 then best.win, best.lead = win, lead else best = teams[1] end
+			end
+			Log.info(string.format("team for %s: %s | taken: %s %.2f", id, table.concat(text, ", "), best.name, best.win))
+			-- The built-in search says 2 wins where it then gets 5 (90 random sixes), and two losses end it anyway.
+			if best.win < (Engine.alive() and 0.2 or 0.02) then return end
+			local at = best.lead and table.find(best.ids, best.lead)
+			if at then best.ids[1], best.ids[at] = best.ids[at], best.ids[1] end
+			plan.order = best.ids
+		end)
+		S.teaming = false
+		Story.bossPlan = plan
+		if not ok then Log.err("boss team", err) end
+	end)
+end
 -- Victrious pays 7000 credits for its first round of the day (3021, 3026), as much as 470 basic chests. Later rounds have
 -- 1.5 times the health and are out of reach. A loss costs a minute and heals the team, so a one in three chance is taken.
 function Story.boss(root)
@@ -4909,12 +5606,16 @@ function Story.boss(root)
 	if not ok or type(reset) ~= "number" or not Story.bossTry and workspace:GetServerTimeNow() < reset + 60 then return false end
 	local key = "npc:Victrious:"
 	if (bag().Credits or 0) > 8000 and not Job.is("money", "npc") or os.clock() < (Story.bad[key] or 0) or lib("Rematch").getState("Victrious") ~= "rematch" then return false end
-	local odds = Story.odds("Victrious") or Story.book2.Victrious
-	-- Without the engine nothing can be worked out beforehand: three tries against a party that is not clearly stronger.
-	local blind = not odds and not Engine.alive()
-	if blind and Story.outmatched("Victrious") or not blind and (not odds or not odds.win or odds.win < 0.2) then return false end
-	if (Story.bossRuns or 0) >= (blind and 3 or 8) then Story.bossRuns, Story.bad[key] = 0, os.clock() + 7200 return false end
-	if not Story.open("G1_3_Cave_Boss") then return false end
+	if Story.bossRest() or not Story.open("G1_3_Cave_Boss") then return false end
+	local ready = Story.bossReady("Victrious")
+	if ready == false then return false end
+	Story.bossAt = os.clock()
+	if ready == nil then
+		stopWalk()
+		S.goal = "Victrious for 7000 credits"
+		setStatus("Working out the best team against Victrious")
+		return true
+	end
 	if Story.map() ~= "G1_3_Cave_Boss" then return Story.travel("G1_3_Cave_Boss", "Victrious pays 7000 credits") end
 	local talks = workspace:FindFirstChild("NpcTalkPrompts")
 	local ally = talks and talks:FindFirstChild("Talk_Victrious_Ally_Cascub")
@@ -6183,6 +6884,7 @@ function Story.pupil()
 	return foe and foe <= record.Level + 1 and id or nil
 end
 function Story.hold()
+	if not CFG.autoTeam or Story.bossing() then return nil end
 	local id = Story.need and Story.need.lead or Story.pupil()
 	local record = id and inventory() and inventory().EleonsData[id]
 	return record and not (record.Fainted or (record.Health or 0) <= maxHealth(record) * 0.35) and id or nil
@@ -7459,6 +8161,7 @@ W.section(play, "Autoplay")
 W.toggle(play, { label = "Autoplay", desc = "Plays the whole game from where you are, or the one thing picked under Task", fullRow = true, stateText = true,
 	get = function() return Trip.full() or S.autoHunt end,
 	set = function(value) S.fullAutoplay(value) end })
+keep(play, "autoTeam", "Pick my team for me", "Off: your party, its order and held items stay as you set them")
 W.section(play, "Right now")
 W.statusRow(play, function() return "Doing: " .. S.status end)
 W.statusRow(play, function() return "Goal: " .. (S.goal or "none") end)
