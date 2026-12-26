@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-25.2 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-26.1 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-25.2"
+local BUILD_VERSION = "2026-12-26.1"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -255,6 +255,7 @@ local PATHS = {
 	Rewards = "Shared.Modules.Battle.BattleRewards",
 	Eggs = "Shared.Modules.Incubator.IncubatorEggs",
 	Incubator = "Shared.Modules.Incubator.IncubatorRules",
+	ApexRespawn = "Shared.Modules.Eleons.Overworld.ApexEleonRespawn",
 }
 -- Framework.SheetData (3004/SheetDataLoader) requires each sheet on first index.
 -- An elevated thread may not run that require ("Cannot require a non-RobloxScript
@@ -2569,6 +2570,30 @@ function Story.yield(info, seek)
 	end
 	return sum
 end
+-- Grass that could not be reached, by its sheet id: the models stream in and out, and the task has to know it too.
+-- Learning Cut opens it again.
+Story.shutGrass = {}
+function Story.grassShut(id)
+	local shut = id and Story.shutGrass[id]
+	return shut ~= nil and os.clock() < shut.till and shut.cut == Story.canCut()
+end
+-- The maps lie on top of each other: from the start of Route 1 the Graveyard's grass, 120 studs below, was the best one
+-- around, and nothing leads there (a friend's log, 23:01:39 to 23:04:27). Unknown rows count as here.
+function Story.grassHere(id)
+	local here, row = Story.map(), id and (lib("Sheets").GrassSpawns or {})[id]
+	local routes = row and row.RouteName
+	return type(routes) ~= "table" or #routes == 0 or not Story.route(here) or table.find(routes, here) ~= nil
+end
+-- The closest grass is another map's: the character stands there, whatever the map id says.
+function Story.elsewhere(pos)
+	local near, id = 600, nil
+	for _, model in ipairs(CollectionService:GetTagged("WildEncounter")) do
+		local at = model:IsDescendantOf(workspace) and positionOf(model)
+		local d = at and (at - pos).Magnitude
+		if d and d < near then near, id = d, model:GetAttribute("GrassSpawnId") end
+	end
+	return id ~= nil and not Story.grassHere(id)
+end
 local function findPatch(root)
 	local best, bestScore, level = nil, -math.huge, leadLevel()
 	-- A run counts only on its own route. Live 22:27 a quest drew it to Lv 29-31 grass of the next map, 16 failed walks in 92 s.
@@ -2581,7 +2606,8 @@ local function findPatch(root)
 		local pos = model:IsDescendantOf(workspace) and positionOf(model)
 		if pos and not (S.badPatch and S.badPatch[model] and os.clock() < S.badPatch[model]) then
 			local distance = (pos - root.Position).Magnitude
-			if distance < ((seek or album) and 1500 or 600) then
+			local id = model:GetAttribute("GrassSpawnId")
+			if distance < ((seek or album) and 1500 or 600) and Story.grassHere(id) and not Story.grassShut(id) then
 				local score = -distance / 60
 				local info = (CFG.bestPatch or seek or top) and patchInfo(model)
 				if info and top and info.MinLevel > top + 4 then continue end
@@ -2664,7 +2690,7 @@ end
 
 -- A run ends at the gate: live 21:25:47 the way to a healer 633 studs off led out of the route and took 14 s of the run.
 function Story.healReach() return (Story.inPuzzle() or Story.running()) and 250 or 1200 end
-local badHealer = setmetatable({}, { __mode = "k" })
+local badHealer, healerFails = setmetatable({}, { __mode = "k" }), setmetatable({}, { __mode = "k" })
 -- Nearest healer that works now; without one, the route healer that is ready soonest.
 local function healGoal(root)
 	local best, bestDistance, prompt, source = nil, Story.healReach(), nil, nil
@@ -2900,7 +2926,9 @@ local function healTick(root)
 	setStatus(string.format("Party at %d%%, walking to a healer", health))
 	local there = walkTo(goal, prompt and math.max(3, prompt.MaxActivationDistance - 3) or 2)
 	if there == false then
-		badHealer[source] = os.clock() + 60
+		-- The same one was tried after every fight, 15 to 45 s each time (a friend's log, 22:54 to 23:01).
+		healerFails[source] = (healerFails[source] or 0) + 1
+		badHealer[source] = os.clock() + math.min(1200, 60 * 5 ^ (healerFails[source] - 1))
 		Log.warn("healer unreachable, trying another")
 	elseif there and prompt and due("heal", 4) then pcall(fireproximityprompt, prompt) end
 	return true
@@ -2956,6 +2984,10 @@ local function vineNear(pos, reach)
 		if at and (at - pos).Magnitude < reach then return vine end
 	end
 	return nil
+end
+-- Whether a walk that failed most likely ended at vines that cannot be cut yet.
+function Story.behindVines(here, goal)
+	return not Story.canCut() and (vineNear(here, 40) or vineNear(goal, 60)) ~= nil
 end
 function Story.canCut()
 	local ok, has = pcall(function() return lib("Tags").GetTag(playerData(), "HasLearnedCut") or lib("Tags").GetEphemeralTag(playerData(), "HasLearnedCut") end)
@@ -3066,7 +3098,23 @@ local function chestTick(root, tour)
 	return true
 end
 
-local apexTried = {}
+local apexTried, apexFails = {}, {}
+-- Timburnal lives in the cave of Route 1, behind its vines (dump: Vines_Route1_Cave at 186,57,-207; walks to it ended at 175,66,-216).
+Story.APEXCUT = { Route01_Timburnal = true }
+-- 3700 getPersonalAvailability: trainer level, story quest and own cooldown. The model says none of this for the ones that wake
+-- at night: "Challenge locked" and "Rematch in" both leave IsAsleep false.
+function Story.apexOpen(spawn, row)
+	if Story.APEXCUT[spawn] and not Story.canCut() then return false end
+	if not row then return true end
+	if row.RequiredPlayerLevel and (Story.level() or 999) < row.RequiredPlayerLevel then return false end
+	local Respawn = lib("ApexRespawn")
+	if not Respawn then return true end
+	local own = table.clone(row)
+	own.ApexSpawnId = spawn
+	local ok, open = pcall(Respawn.getPersonalAvailability, playerData(), own, workspace:GetServerTimeNow(), true, nil)
+	if not ok and due("apex-error", 300) then Log.err("apex", open) end
+	return not ok or open == true
+end
 -- The battle takes a few seconds to open. Leaving in that gap threw the fight away (live 02:02:41).
 function Story.challenge(model, id)
 	stopWalk()
@@ -3078,22 +3126,31 @@ end
 local function apexTick(root)
 	local folder, sheets = workspace:FindFirstChild("WorldEleons"), lib("Sheets")
 	if not folder or partyHealth() < 70 then return false end
-	local best, bestDistance, bestId
+	local best, bestDistance, bestId, bestKey
 	for _, model in ipairs(folder:GetChildren()) do
 		local id = model:GetAttribute("EntityId")
-		if model:IsA("Model") and model:GetAttribute("IsApex") and not model:GetAttribute("IsAsleep") and type(id) == "string" and os.clock() > (apexTried[id] or 0) then
-			local row = sheets and sheets.ApexSpawns and sheets.ApexSpawns[model:GetAttribute("ApexSpawnId") or ""]
+		-- The entity changes with every respawn, the place does not. With Cut an old failure means nothing.
+		local spawn = model:GetAttribute("ApexSpawnId")
+		local key = tostring(spawn or id) .. tostring(Story.canCut())
+		if model:IsA("Model") and model:GetAttribute("IsApex") and not model:GetAttribute("IsAsleep") and type(id) == "string" and os.clock() > (apexTried[key] or 0) then
+			local row = sheets and sheets.ApexSpawns and sheets.ApexSpawns[spawn or ""]
 			local d = (model:GetPivot().Position - root.Position).Magnitude
 			-- The sheet level is the fight's level; skip one the team would lose to.
-			if d < (bestDistance or 400) and not (row and row.Level and row.Level > leadLevel() + (S.autoStory and 0 or 4)) then best, bestDistance, bestId = model, d, id end
+			if d < (bestDistance or 400) and not (row and row.Level and row.Level > leadLevel() + (S.autoStory and 0 or 4)) and Story.apexOpen(spawn, row) then best, bestDistance, bestId, bestKey = model, d, id, key end
 		end
 	end
 	if not best then return false end
 	setStatus("Walking to apex " .. best.Name)
 	local there = walkTo(best:GetPivot().Position, 12, 8)
-	if there == false then apexTried[bestId] = os.clock() + 300
+	if there == false then
+		-- Each failed try waits twice as long; behind vines there is no point before Cut.
+		local vines = Story.behindVines(root.Position, best:GetPivot().Position)
+		apexFails[bestKey] = (apexFails[bestKey] or 0) + 1
+		local wait = vines and 7200 or math.min(7200, 600 * 2 ^ (apexFails[bestKey] - 1))
+		apexTried[bestKey] = os.clock() + wait
+		Log.info(string.format("apex %s set aside for %ds: %s", best.Name, wait, vines and "vines need Cut from Gym 1" or "no way there"))
 	elseif there then
-		apexTried[bestId] = os.clock() + (S.autoStory and 1800 or 45)
+		apexTried[bestKey] = os.clock() + (S.autoStory and 1800 or 45)
 		Story.challenge(best, bestId)
 	end
 	return true
@@ -3732,7 +3789,8 @@ local function grindTick(root, questPatch)
 	if shaking and Sweep.at(root, goal) then return true end
 	local there = walkTo(goal, 1.5, 60)
 	if there then S.roam = nil; Sweep.lost = 0 end
-	if there == false and (Sweep.lost or 0) < 3 then
+	local vines = there == false and Story.behindVines(root.Position, goal)
+	if there == false and not vines and (Sweep.lost or 0) < 3 then
 		-- One spot out of reach says nothing about the rest: a whole Lv 24-26 patch was dropped for a Lv 14-16 one (live 16:58:40).
 		Sweep.lost, S.roam = (Sweep.lost or 0) + 1, nil
 		if shaking then Sweep.bad[Sweep.key(goal)] = now + 60 end
@@ -3743,6 +3801,11 @@ local function grindTick(root, questPatch)
 		Sweep.dry, Sweep.lost = nil, 0
 		S.badPatch = S.badPatch or setmetatable({}, { __mode = "k" })
 		S.badPatch[S.patch] = now + (there == false and 600 or 180)
+		local id = there == false and S.patch:GetAttribute("GrassSpawnId")
+		if type(id) == "string" then
+			Story.shutGrass[id] = { till = now + (vines and 7200 or 600), cut = Story.canCut() }
+			Log.info(string.format("grass %s set aside for %ds: %s", id, vines and 7200 or 600, vines and "vines need Cut from Gym 1" or "no way there"))
+		end
 		S.patch, S.roam = nil, nil
 	end
 	return true
@@ -5039,6 +5102,8 @@ function Story.travel(name, why)
 	if why ~= "trapped" and os.clock() < (Story.bad["travel:" .. name] or 0) then return false end
 	stopWalk()
 	setStatus("Travelling to " .. Story.placeName(name))
+	local _, body = character()
+	local from = body and name ~= Story.map() and body.Position or nil
 	local done, reason = request("TRAVEL_TO_MAP", name)
 	Log.info(string.format("travel %s (%s) ok=%s %s", name, why, tostring(done), tostring(reason)))
 	-- Refused because a fight had just begun (live 22:59:55) says nothing about the route.
@@ -5048,7 +5113,7 @@ function Story.travel(name, why)
 	if not done then Story.bad["travel:" .. name] = os.clock() + (busy and 5 or never and 1800 or 300) end
 	Story.cache, S.patch, S.roam = nil, nil, nil
 	-- What was not loaded yet must not count as "no ground there" for the next eight seconds.
-	if done then Story.landing, Nav.steps, Nav.stepCount, Nav.lost = { map = name, at = os.clock() }, {}, 0, nil end
+	if done then Story.landing, Nav.steps, Nav.stepCount, Nav.lost = { map = name, at = os.clock(), from = from }, {}, 0, nil end
 	return done or busy
 end
 -- Leaves for a map on another server. Returns true while the teleport is on its way.
@@ -5257,9 +5322,9 @@ end
 -- The open route whose grass is worth most per fight. `value(species, level)` is asked for every row of its table.
 function Job.grass(value)
 	local night, best, open, now = Lighting.ClockTime < 6 or Lighting.ClockTime >= 18, nil, {}, os.clock()
-	for _, grass in lib("Sheets").GrassSpawns or {} do
+	for id, grass in lib("Sheets").GrassSpawns or {} do
 		local level = math.floor(((tonumber(grass.MinLevel) or 1) + (tonumber(grass.MaxLevel) or 1)) / 2)
-		if level <= leadLevel() + 3 then
+		if level <= leadLevel() + 3 and not Story.grassShut(id) then
 			local sum = 0
 			for species, chance in night and grass.EleonChancesNight and next(grass.EleonChancesNight) and grass.EleonChancesNight or grass.EleonChances or {} do
 				sum = sum + (tonumber(chance) or 0) / 100 * value(species, level)
@@ -5362,7 +5427,13 @@ end
 -- ------------------------------ the tasks
 Job.modes = {}
 function Job.level(root, who, why)
-	return Job.act(root, Job.choose("level:" .. who, function(row) return Job.trainerXp(row.id, who) end, function(species, level) return Job.xp(species, level, false, who) end), why or "Levelling")
+	local pick = Job.choose("level:" .. who, function(row) return Job.trainerXp(row.id, who) end, function(species, level) return Job.xp(species, level, false, who) end)
+	-- No trainer is worth going to now: an Apex close by comes before the grass.
+	if not (pick and pick.id) and S.autoApex and (CFG.mode == "trainer" or CFG.mode == "team" or CFG.mode == "quests") and apexTick(root) then
+		S.goal = (why or "Levelling") .. ": Apex"
+		return true
+	end
+	return Job.act(root, pick, why or "Levelling")
 end
 -- The lowest of the six, and its id.
 function Job.lowest()
@@ -5601,10 +5672,14 @@ function Job.modes.npc(root)
 	return Job.fight(root, row.id, string.format("Farming %s (Lv %d)", row.name, row.level))
 end
 
--- Apexes and chests beside the way, only where they serve the task.
+-- Chests beside the way, only where they serve the task. Apexes wait for the trainers: Job.level takes them instead of grass.
 function Job.side(what)
-	if not Job.on() then return true end
-	if what == "apex" then return CFG.mode == "trainer" or CFG.mode == "team" or CFG.mode == "quests" end
+	if not Job.on() then
+		-- A trainer who is ready goes before an Apex.
+		local next = what == "apex" and Story.cache
+		return not (next and string.sub(next.Key, 1, 8) == "trainer:" and os.clock() > (Story.bad[next.Key] or 0))
+	end
+	if what == "apex" then return false end
 	return CFG.mode ~= "trainer" and CFG.mode ~= "team"
 end
 -- Returns true while it owns movement.
@@ -6878,7 +6953,21 @@ local function worldTick()
 	local landing = Story.landing
 	if landing and os.clock() - landing.at <= 0.5 then return end
 	if landing then
-		if Story.map() == landing.map then Story.landed[landing.map], Story.landing = root.Position, nil
+		local there = Story.map() == landing.map
+		if there and landing.from and (root.Position - landing.from).Magnitude < 80 and Story.elsewhere(root.Position) then
+			-- Right after a fight the map can change while the character stays: 100 s on Route 2 that counted as Route 1
+			-- (a friend's log, 22:59:56 to 23:01:34). Ask again, twice at most.
+			if os.clock() - landing.at > 3 then
+				Story.landing, Story.unmoved = nil, (Story.unmoved or 0) + 1
+				if Story.unmoved <= 2 then
+					Log.warn("the map changed but the character did not move: travelling again")
+					if Story.travel(landing.map, "not moved yet") then
+						if Story.landing then Story.landing.from = landing.from end
+						return
+					end
+				end
+			end
+		elseif there then Story.unmoved = 0; Story.landed[landing.map], Story.landing = root.Position, nil
 		elseif os.clock() - landing.at > 10 then Story.landing = nil end
 	end
 	if S.autoStory and Story.escape(root) then return end
