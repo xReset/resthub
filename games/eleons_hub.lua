@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-25.1 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-25.2 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-25.1"
+local BUILD_VERSION = "2026-12-25.2"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -133,7 +133,7 @@ local CFG = {
 	-- the Task page: what Autoplay works on, where it stops and how far it may go
 	mode = "all", goalLevel = 45, goalMoney = 0, craftItem = "", craftCount = 1, farmNpc = "", alsoQuests = true,
 	playStory = true, newTrainers = true, stopAt = "",
-	eggs = true, release = false, releaseFrom = 0,
+	eggs = true, release = false, releaseFrom = 0, autoCraft = true,
 }
 local LIMITS = {
 	battleSpeed = { 1, 20 }, thinkDelay = { 0.1, 3 }, engineMs = { 50, 1500 },
@@ -145,7 +145,7 @@ local LIMITS = {
 local KEPT = { autoOn = true, autoUser = true, draft = true, huntFor = true, huntHad = true, huntBefore = true, watch = true, catchUncaught = true,
 	catchRare = true, espRare = true, espAll = true, espPlaces = true, battleSpeed = true, antiAfk = true,
 	mode = true, goalLevel = true, goalMoney = true, craftItem = true, craftCount = true, farmNpc = true, alsoQuests = true, playStory = true, newTrainers = true,
-	stopAt = true, eggs = true, release = true, releaseFrom = true }
+	stopAt = true, eggs = true, release = true, releaseFrom = true, autoCraft = true }
 pcall(function()
 	if not isfile(CONFIG_PATH) then return end
 	local saved = HttpService:JSONDecode(readfile(CONFIG_PATH))
@@ -5515,10 +5515,10 @@ function Job.modes.quests(root)
 end
 
 -- ------------------------------ crafting
-function Job.planFor(item, n)
-	if Job.plan and Job.plan.item == item and Job.plan.n == n and os.clock() - Job.plan.at < 4 then return Job.plan.plan end
-	local plan = Story.planCraft({ { item = item, n = n } })
-	Job.plan = { item = item, n = n, at = os.clock(), plan = plan }
+function Job.planFor(item, n, asked)
+	if Job.plan and Job.plan.item == item and Job.plan.n == n and Job.plan.asked == asked and os.clock() - Job.plan.at < 4 then return Job.plan.plan end
+	local plan = Story.planCraft({ { item = item, n = n } }, asked)
+	Job.plan = { item = item, n = n, asked = asked, at = os.clock(), plan = plan }
 	return plan
 end
 function Job.make(plan)
@@ -5559,8 +5559,8 @@ function Job.gather(root, plan)
 end
 function Job.modes.craft(root)
 	local item = CFG.craftItem
-	if item == "" or not Story.recipes().item[item] then S.jobNote = "Pick something to craft on the Task page" return false end
-	local plan = Job.planFor(item, CFG.craftCount)
+	if item == "" or not Story.recipes(true).item[item] then S.jobNote = "Pick something to craft on the Task page" return false end
+	local plan = Job.planFor(item, CFG.craftCount, true)
 	local label = string.format("%d %s", CFG.craftCount, Job.itemName(item))
 	if plan.blocked then Job.finish("The recipe for " .. Job.itemName(item) .. " is not unlocked yet") return true end
 	if next(plan.missing) then
@@ -5794,7 +5794,9 @@ function Story.partsOf(def)
 	return Story.unmet(def.completionCondition, State.makeContext(data, def, State.findInstance(data, def.questId)), {})
 end
 -- Every recipe and workbench level in the game's offer sheet (3102).
-function Story.recipes()
+-- With "Auto craft" off there are none, except for the item the user picked on the Task page (`asked`).
+function Story.recipes(asked)
+	if not CFG.autoCraft and not asked then return { item = {}, tag = {} } end
 	if Story.book then return Story.book end
 	local book = { item = {}, tag = {} }
 	for id, row in lib("Sheets").Offers or {} do
@@ -5815,8 +5817,8 @@ function Story.recipes()
 	return book
 end
 -- Works a list of crafts down to raw materials. `steps` is the order to make them in.
-function Story.planCraft(crafts)
-	local book, have, data = Story.recipes(), bag(), playerData()
+function Story.planCraft(crafts, asked)
+	local book, have, data = Story.recipes(asked), bag(), playerData()
 	local plan = { steps = {}, missing = {}, credits = 0 }
 	local seen, make = {}, nil
 	local function take(item, n, depth)
@@ -5836,7 +5838,7 @@ function Story.planCraft(crafts)
 			end
 		end
 		for _, part in ipairs(recipe.price) do take(part.item, part.n * n, depth + 1) end
-		plan.steps[#plan.steps + 1] = { vendor = recipe.vendor, offer = recipe.offer, item = recipe.item, n = n }
+		plan.steps[#plan.steps + 1] = { vendor = recipe.vendor, offer = recipe.offer, item = recipe.item, n = n, asked = asked }
 	end
 	for _, craft in ipairs(crafts) do
 		if book.item[craft.item] then
@@ -5847,11 +5849,14 @@ function Story.planCraft(crafts)
 	local names = {}
 	for item, n in plan.missing do names[#names + 1] = n .. " " .. item end
 	table.sort(names)
-	if plan.blocked then plan.short = "Recipe is locked" elseif #names > 0 then plan.short = "Gathering " .. table.concat(names, ", ") end
+	if not CFG.autoCraft and not asked then plan.short = "Needs crafting, but Auto craft is off"
+	elseif plan.blocked then plan.short = "Recipe is locked" elseif #names > 0 then plan.short = "Gathering " .. table.concat(names, ", ") end
 	return plan
 end
 -- Accepts one planned craft. The offer must still be open and cost only what the plan read.
 function Story.make(step)
+	-- A plan may be older than the switch.
+	if not CFG.autoCraft and not step.asked then return false, "Auto craft is off" end
 	local Exchange = lib("Exchange")
 	local ok, offers = Exchange.getVendorOffersAsync(step.vendor)
 	identity(2)
@@ -6198,6 +6203,7 @@ function Story.marked(level)
 		-- The game points at the workbench at once. Go only when everything for it is in the bag.
 		if need.plan.short then S.goal = need.plan.short return nil end
 	end
+	if marker.kind == "vendorItem" and not CFG.autoCraft then S.goal = "Needs crafting, but Auto craft is off" return nil end
 	if marker.kind == "spawn" then
 		local row = (lib("Sheets").ApexSpawns or {})[marker.name]
 		if row then
@@ -6316,6 +6322,7 @@ function Story.trainer(root, level)
 	return near(list, root)
 end
 function Story.craft(item)
+	if not CFG.autoCraft then return false, "Auto craft is off" end
 	local Exchange = lib("Exchange")
 	local ok, offers = Exchange.getVendorOffersAsync("Crafting")
 	identity(2)
@@ -7344,13 +7351,22 @@ W.picker(taskPage, { placeholder = "Search places...", height = 220, refresh = 1
 	end,
 	get = function() return CFG.stopAt end,
 	set = function(name) CFG.stopAt = name; Job.pick = nil; saveConfig() end })
-W.section(taskPage, "Item to craft")
+W.section(taskPage, "Crafting")
+W.toggle(taskPage, { label = "Auto craft", desc = "Off: nothing is crafted except the item you pick below", key = "autoCraft", fullRow = true, stateText = true,
+	get = function() return CFG.autoCraft end,
+	set = function(value)
+		CFG.autoCraft = value
+		-- Plans and refusals made under the other setting no longer count.
+		Job.plan, Story.need, Story.cache, Story.stageAt, Story.bad.brew, dueAt.study = nil, nil, nil, 0, nil, nil
+		saveConfig()
+		Log.info("auto craft -> " .. tostring(value))
+	end })
 W.number(taskPage, { label = "How many", key = "craftCount", min = 1, max = 99, get = function() return CFG.craftCount end, set = function(value) CFG.craftCount = math.floor(value); Job.plan = nil; saveConfig() end })
 W.picker(taskPage, { placeholder = "Search items...", height = 260, refresh = 10, empty = "Waiting for the game",
 	items = function()
 		local list = asGame(function()
 			local out = {}
-			for item, entry in playerData() and Story.recipes().item or {} do
+			for item, entry in playerData() and Story.recipes(true).item or {} do
 				local price = {}
 				for _, part in ipairs(entry.price) do price[#price + 1] = part.n .. " " .. Job.itemName(part.item) end
 				out[#out + 1] = { id = item, label = Job.itemName(item), desc = table.concat(price, ", ") }
