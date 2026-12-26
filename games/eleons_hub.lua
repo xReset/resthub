@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-26.2 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-26.3 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-26.2"
+local BUILD_VERSION = "2026-12-26.3"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -1434,6 +1434,25 @@ local function endEvolution(gui)
 		Log.warn("evolution scene stayed open: cancelled ok=" .. tostring(ok) .. " " .. tostring(why))
 	end
 end
+-- 1127 GymVersus: Marin and Victrious open a "you vs them" screen with a Ready button and wait 40 s for it. It is no
+-- battle yet, so the world looked open and autoplay travelled away from it (live 2026-12-26 05:02:22-05:02:54).
+function Story.versus(gui)
+	local screen = gui and (gui:FindFirstChild("GymVersus") or gui:FindFirstChild("FriendlyVersus"))
+	if not screen then Story.duel = nil return nil end
+	if not Story.duel or Story.duel.screen ~= screen then Story.duel = { screen = screen, at = os.clock(), n = 0 } end
+	-- The game takes it down itself; one that stays far past its countdown must not hold autoplay for good.
+	return os.clock() - Story.duel.at < 90 and screen or nil
+end
+function Story.ready(gui)
+	local screen = Story.versus(gui)
+	if not screen or screen.Name ~= "GymVersus" then return end
+	-- 1137: Interactable only once the intro is over, and never while a request is out.
+	local button, duel = screen:FindFirstChild("Ready", true), Story.duel
+	if button and button:IsA("GuiButton") and button.Interactable and due("versus-ready", 1.5) and press(button) then
+		duel.n = duel.n + 1
+		if duel.n == 1 then Log.info(string.format("versus screen: pressed Ready after %.1f s", os.clock() - duel.at)) end
+	end
+end
 local function skipTick()
 	local gui = LP:FindFirstChildOfClass("PlayerGui")
 	if not gui then return end
@@ -1498,6 +1517,7 @@ local function skipTick()
 		end)
 	end
 	if S.autoStory and due("panels", 0.7) then Story.panels(gui) end
+	if S.autoStory then Story.ready(gui) end
 	if (S.autoStory or S.autoGrind) and due("popups", S.blockedAt and 0.5 or 2) then Story.popups(gui) end
 	Story.finish(gui)
 end
@@ -1515,6 +1535,7 @@ local function worldReady()
 	if Hooks.isInBattle() then return false, "In battle" end
 	local gui = LP:FindFirstChildOfClass("PlayerGui")
 	if gui and gui:FindFirstChild("DialogueGui") then return false, "Waiting for a dialogue to finish" end
+	if Story.versus(gui) then return false, "Waiting for the fight to start" end
 	if not Hooks.canResumeWorldGameplay() then return false, "Waiting for the world to open" end
 	return true
 end
@@ -6867,7 +6888,7 @@ function Story.finish(gui)
 	end
 	if not Story.coverAt then
 		-- A black screen nobody lifts: a reload between the cover and the reveal did that (live 16:40:35).
-		if S.blockedAt and now - S.blockedAt > 12 and due("lift-cover", 5) and lib("Fade") and not lib("Hooks").isInBattle() and lib("Fade").findCoverStrength() ~= 0 and not lib("Fade").isFadingFromBlack() then
+		if S.blockedAt and now - S.blockedAt > 12 and not Story.versus(gui) and due("lift-cover", 5) and lib("Fade") and not lib("Hooks").isInBattle() and lib("Fade").findCoverStrength() ~= 0 and not lib("Fade").isFadingFromBlack() then
 			Log.warn("black screen left over: lifting it")
 			pcall(asGame, lib("Fade").fromBlackAsync, 0)
 		end

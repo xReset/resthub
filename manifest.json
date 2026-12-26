@@ -1,11 +1,11 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-26.0227",
-    "revision":  "3e8b7ef7fbf15490f27860675d030c504f0734ba",
+    "release":  "2026-12-26.0506",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
-                                  "sha256":  "c3252c4e6ffdbec6717c563192b9d6001634e68b9609c3f19edd43c6bdcd53b5",
+                                  "sha256":  "75087aa6b55e7feb8220d5e9f989a2935fc82eeaa898c1e0145be1ca49562948",
                                   "localName":  "hub.lua"
                               },
                   "r3st_runtime.lua":  {
@@ -221,9 +221,13 @@
                                                    "localName":  "link_start_hub.lua"
                                                },
                   "games/eleons_hub.lua":  {
-                                               "sha256":  "e0d0d72ceb45b556e1e81624097cdbd4d1245c21c37f61a0e55d2892475e034c",
+                                               "sha256":  "1990ff61b3dbb891d1e30b2d8224f6732c8a8c25b58970860a2a8dad3999e5df",
                                                "localName":  "eleons_hub.lua"
                                            },
+                  "games/rt2_hub.lua":  {
+                                            "sha256":  "2c56a522a17ac9b3fa19d156f56001202d4feb8f185a9ec7798b0022a8117246",
+                                            "localName":  "rt2_hub.lua"
+                                        },
                   "games/clover_hub.lua":  {
                                                "sha256":  "49631c34dca187a5f553220c9976723581f7febcb32048f7d8af2f8808a3f96a",
                                                "localName":  "clover_hub.lua"
@@ -515,6 +519,12 @@
                         "gameId":  10066492989,
                         "placeId":  135338626509366,
                         "path":  "games/eleons_hub.lua"
+                    },
+                    {
+                        "id":  "retail-tycoon-2",
+                        "gameId":  2092410051,
+                        "placeId":  5865858426,
+                        "path":  "games/rt2_hub.lua"
                     },
                     {
                         "id":  "clover-rpg",

@@ -1,4 +1,5 @@
--- R3ST Hub v2026-12-24.6 (2026-12-24)
+-- R3ST Hub v2026-12-26.1 (2026-12-26)
+-- 2026-12-26.1: register Retail Tycoon 2 auto play and auto build.
 -- 2026-12-24.4: New look: graphite and moonlight, a game cover grid, one quiet sidebar, roomier game pages.
 -- 2026-12-24.3: The Hub starts after you press Allow on a full-screen question.
 -- 2026-12-24.2: Logs of what the Hub does can be sent to the developer; asks once.
@@ -25,7 +26,7 @@
 -- Client UI shell. Re-inject safe; RightShift show/hide; K unload.
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
-local BUILD_VERSION = "2026-12-24.6"
+local BUILD_VERSION = "2026-12-26.1"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -522,6 +523,11 @@ local REGISTRY = {
 		placeId = 135338626509366, gameId = 10066492989,
 		file = "eleons_hub.lua", embed = true, gkey = "__ELEONS_HUB",
 		desc = "Plays the whole game: story, battles, healing, catching and rare hunting. Rare alerts and ESP.",
+	},
+	{ id = "retail-tycoon-2", moduleKey = "RetailTycoon2", name = "Retail Tycoon 2", cat = "Tycoon",
+		placeId = 5865858426, gameId = 2092410051,
+		file = "rt2_hub.lua", embed = true, gkey = "__RT2_HUB",
+		desc = "Runs and grows your store by itself: best paying goods, stock, workers, ads, shelves and floor.",
 	},
 	{ id = "clover-rpg", moduleKey = "CloverRPG", name = "Clover RPG", cat = "RPG",
 		placeId = 8248288152, placeIds = {8248288152, 8248164019}, gameId = 3164482049,
