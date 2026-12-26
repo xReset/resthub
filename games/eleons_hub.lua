@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-24.5 -- Quest autoplay, auto battle, autogrind, autoskip, ESP
+-- Eleons Hub v2026-12-25.1 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -24,6 +24,9 @@
 --                    PC_MOVE_TO_PARTY(id, slot)
 --   claims           2030 QuestRemote.claim, 2707:281 ITEM_MAIL_COLLECT_ALL,
 --                    1681:284 INCUBATOR_COLLECT(slots), 1231 CHEST_CLAIM(id)
+--   eggs             1681:43 INCUBATOR_START(slot, egg, charm, nature), Lobby only (3762)
+--   release          PC_RELEASE_ELEONS(ids), only when the user switched it on
+--   what pays        3585 battle experience, 3837 trainerRewards, 3026 award lists
 --   astral world     3562 protocol node names, 0080 requestRunActionAsync
 --   autoskip         1402 DialogueHost:_skipLine (its Next button), 1398
 --                    CutsceneSkip skip button, 2488:384 results ContinueButton,
@@ -53,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-24.5"
+local BUILD_VERSION = "2026-12-25.1"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -127,15 +130,22 @@ local CFG = {
 	-- the Hunt page: which one, how many we had at the start, and what was switched on before
 	huntFor = "", huntHad = 0, huntBefore = "",
 	bestPlate = false, runCommons = false, bestPatch = true, lootFirst = true, extractAt = 25,
+	-- the Task page: what Autoplay works on, where it stops and how far it may go
+	mode = "all", goalLevel = 45, goalMoney = 0, craftItem = "", craftCount = 1, farmNpc = "", alsoQuests = true,
+	playStory = true, newTrainers = true, stopAt = "",
+	eggs = true, release = false, releaseFrom = 0,
 }
 local LIMITS = {
 	battleSpeed = { 1, 20 }, thinkDelay = { 0.1, 3 }, engineMs = { 50, 1500 },
 	healAt = { 5, 95 }, catchAt = { 5, 100 }, extractAt = { 0, 90 },
+	goalLevel = { 2, 60 }, goalMoney = { 0, 10000000 }, craftCount = { 1, 99 },
 }
 -- What the pages still show, plus what the module remembers by itself. Everything else in CFG is fixed: a value saved by
 -- an older build must not go on working after its switch is gone.
 local KEPT = { autoOn = true, autoUser = true, draft = true, huntFor = true, huntHad = true, huntBefore = true, watch = true, catchUncaught = true,
-	catchRare = true, espRare = true, espAll = true, espPlaces = true, battleSpeed = true, antiAfk = true }
+	catchRare = true, espRare = true, espAll = true, espPlaces = true, battleSpeed = true, antiAfk = true,
+	mode = true, goalLevel = true, goalMoney = true, craftItem = true, craftCount = true, farmNpc = true, alsoQuests = true, playStory = true, newTrainers = true,
+	stopAt = true, eggs = true, release = true, releaseFrom = true }
 pcall(function()
 	if not isfile(CONFIG_PATH) then return end
 	local saved = HttpService:JSONDecode(readfile(CONFIG_PATH))
@@ -147,6 +157,7 @@ pcall(function()
 			CFG[key] = lim and math.clamp(value, lim[1], lim[2]) or value
 		end
 	end
+	if not table.find({ "all", "trainer", "team", "money", "quests", "craft", "npc" }, CFG.mode) then CFG.mode = "all" end
 end)
 
 -- CONFIG_WRITER_BEGIN
@@ -241,6 +252,9 @@ local PATHS = {
 	Controls = "Client.UI.GameplayControls",
 	Sprint = "Shared.Modules.Movement.SprintSimulation",
 	Settings = "Shared.Modules.PlayerSettings",
+	Rewards = "Shared.Modules.Battle.BattleRewards",
+	Eggs = "Shared.Modules.Incubator.IncubatorEggs",
+	Incubator = "Shared.Modules.Incubator.IncubatorRules",
 }
 -- Framework.SheetData (3004/SheetDataLoader) requires each sheet on first index.
 -- An elevated thread may not run that require ("Cannot require a non-RobloxScript
@@ -1087,6 +1101,7 @@ local function rules()
 end
 
 local current = {}
+local Job = {}
 local Story = { bad = {}, used = {}, trainTo = 0, losses = {}, book2 = {}, cuts = setmetatable({}, { __mode = "k" }) }
 -- `behind` is for the top wild level of a route; what was caught there may be some levels lower (`box`).
 local SCOUT = { behind = 12, box = 18, gain = 0.08, enough = 0.9, tries = 7, hunt = 2400, rest = 10800, fit = 0.05, seek = 0.12, spare = 3 }
@@ -1324,6 +1339,7 @@ local function battleTick()
 					end
 				end
 				S.battleStatus, S.endedAt = "Battle over", os.clock()
+				if won then Job.timed(battleRef.trainer and "trainer" or "wild", os.clock() - startedAt) end
 				if battleRef.met and not battleRef.trainer then S.bumps = (S.bumps or 0) + 1 end
 				Log.info(string.format("battle ended outcome=%s won=%s turns=%s seconds=%d skipped=%d met=%s", tostring(outcome), tostring(won), tostring(view and view.Turn), os.clock() - startedAt, S.skipped - skippedBefore, battleRef.met and "on the way" or "wanted"))
 			end)
@@ -2374,6 +2390,9 @@ local function walkTo(goal, arrive, seek)
 	if not hum then return nil end
 	arrive = arrive or 3
 	local now, here = os.clock(), root.Position
+	-- Hours of logs show the same dead end searched again and again, thousands of spots each time.
+	local lost = Nav.lost
+	if lost and now < lost.till and (lost.goal - goal).Magnitude < 3 and (lost.from - here).Magnitude < 30 and arrive <= lost.arrive and lost.cut == Story.canCut() then stopWalk() return false end
 	if not Walk.goal or (Walk.goal - goal).Magnitude > 6 then
 		Walk = { goal = goal, arrive = arrive, since = now, at = here, movedAt = now, jams = 0, misses = 0 }
 	end
@@ -2387,7 +2406,7 @@ local function walkTo(goal, arrive, seek)
 	if flat <= arrive and (math.abs(floor + 3 - here.Y) < 9 or Walk.misses > 0) then return true end
 	if Walk.peril then
 		Log.warn(string.format("gave up walking: %s would win and is in the way, left=%d", tostring(Walk.peril), flat))
-		if S.autoStory and Story.main and Story.train then
+		if S.autoStory and Story.main and Story.train and Story.mayFight(Walk.peril) then
 			Story.train(Story.topLevel() + 2, Walk.peril .. " stands in the way", Walk.peril)
 			-- He is the one to build the team against now, before any other trainer on the route.
 			if Story.beatenBy ~= Walk.peril then Story.beatenBy, dueAt.scout = Walk.peril, nil end
@@ -2403,6 +2422,7 @@ local function walkTo(goal, arrive, seek)
 			if not trap or ((trap.at - here) * FLAT).Magnitude > 120 then trap = { at = here, n = 0, stage = 0 }; Nav.trap = trap end
 			trap.n = trap.n + 1
 		end
+		if Walk.misses >= 3 then Nav.lost = { goal = goal, from = here, arrive = arrive, till = now + 300, cut = Story.canCut() } end
 		stopWalk()
 		return false
 	end
@@ -3101,6 +3121,25 @@ local function encounterPool(patch)
 	end
 	return pool
 end
+-- Without the battle engine (friends have none): how much of a foe one hit takes, minus what its best hit takes back.
+function Story.guess(req)
+	local scores, order = {}, {}
+	for i, mon in ipairs(req.mons) do
+		local sum, weight = 0, 0
+		for _, foe in ipairs(req.pool) do
+			local deal, take, part = 0, 0, foe.weight or 1
+			for _, name in ipairs(mon.skills) do deal = math.max(deal, B.damage(req, mon, foe, name, 0.925)) end
+			for _, name in ipairs(foe.skills) do take = math.max(take, B.damage(req, foe, mon, name, 0.925)) end
+			sum, weight = sum + part * (math.min(1, deal / math.max(1, foe.hp)) - math.min(1, take / math.max(1, mon.hp))), weight + part
+		end
+		scores[i], order[i] = weight > 0 and sum / weight or 0, i
+		if i % 4 == 0 then task.wait() identity(2) end
+	end
+	table.sort(order, function(a, b) return scores[a] > scores[b] or scores[a] == scores[b] and a < b end)
+	local out = { order = {}, scores = {}, sims = 0 }
+	for i = 1, math.min(#order, req.size) do out.order[i], out.scores[i] = order[i] - 1, scores[order[i]] end
+	return out
+end
 local function rank(records, pool, size)
 	local req = { kind = "team", size = size, mons = {}, pool = pool, skills = {}, chart = lib("Data").getEleonTypesData() }
 	local ids = {}
@@ -3116,6 +3155,7 @@ local function rank(records, pool, size)
 		for _, mon in ipairs(list) do for _, name in ipairs(mon.skills) do req.skills[name] = req.skills[name] or B.skillRow(name) end end
 	end
 	local answer, why = Engine.ask(req, 1000)
+	if not answer and not Engine.alive() then answer = Story.guess(req) end
 	if not answer then return nil, why end
 	local order = {}
 	for _, index in ipairs(answer.order) do order[#order + 1] = ids[index + 1] end
@@ -3315,7 +3355,7 @@ local function bestTeam()
 					task.wait(0.8)
 				end
 			end
-			setStatus(string.format("Best team set (%d simulated fights)", answer.sims or 0))
+			setStatus((answer.sims or 0) > 0 and string.format("Best team set (%d simulated fights)", answer.sims) or "Best team set")
 			Log.info("best team " .. table.concat(order, ","))
 			dueAt.gear, dueAt.audit = nil, nil
 		end)
@@ -3385,7 +3425,8 @@ function Story.shop()
 	local read, why = lib("CraftAdapter").LIVE_READERS, {}
 	for _, want in ipairs(STOCK) do
 		for _, offer in offers.Offers do
-			if (have[want[1]] or 0) < want[2] and read.award(offer.Award, offer.OfferId).itemId == want[1] then
+			-- What is sold out for today is no news.
+			if (have[want[1]] or 0) < want[2] and not (offer.StockAmount and (offer.Claimed or 0) >= offer.StockAmount) and read.award(offer.Award, offer.OfferId).itemId == want[1] then
 				local cost = offer.Price and offer.Price[1]
 				why[#why + 1] = string.format("%s(open=%s price=%s %s stock=%s claimed=%s)", want[1], tostring(offer.Qualified), tostring(cost and cost.Amount), tostring(cost and cost.ItemId), tostring(offer.StockAmount), tostring(offer.Claimed))
 			end
@@ -3411,7 +3452,7 @@ end
 function Story.reserve() return Story.hunting() and 50 or 300 end
 -- The shop has no revives; the workbench makes them from a Heal Potion, 2 Pieces and credits (3102).
 function Story.brew(credits)
-	if os.clock() < (Story.bad.brew or 0) then return end
+	if Story.running() or os.clock() < (Story.bad.brew or 0) then return end
 	local have = bag()
 	-- Plates first: the shop sells five and then none. Live 18:46 to 20:05 nothing could be caught with 99 Plate Scrap in the bag.
 	for _, want in ipairs(Story.hunting() and Story.huntBrew(credits) or { { "Hexaplate", 8, 4 }, { "Revival Potion I", 5 }, { "Heal Potion", 8 } }) do
@@ -3624,7 +3665,7 @@ function Story.upgrade()
 			end
 		end
 	end
-	if S.autoLearn and due("moves", 15) and Story.moves() then return end
+	if S.autoLearn and not Story.running() and due("moves", 15) and Story.moves() then return end
 	-- With the engine running, Story.gear measures the items instead.
 	if Engine.alive() then return end
 	for i = #members, 1, -1 do
@@ -3647,10 +3688,13 @@ function Story.grow()
 	if not S.autoGrow then if CFG.buySupplies and not Story.running() and due("shop", 240) then Story.shop() end return end
 	-- 3842: nothing can be crafted during a Survival run, and its team stays as it is.
 	if Story.running() then if due("upgrade", 4) then Story.upgrade() end return end
-	if CFG.buySupplies and due("shop", 240) then Story.shop() return end
+	-- Saving up, or the materials are meant for something else.
+	if CFG.buySupplies and not Job.is("money", "craft") and due("shop", 240) then Story.shop() return end
 	if due("upgrade", 4) then Story.upgrade() end
 	if due("audit", 120) then Story.audit() end
-	if S.autoCatch and not Story.scouting and due("scout", 600) then Story.scout() end
+	-- The six being levelled stay the six.
+	if Job.is("team") then if Engine.alive() and not Story.scouting and due("gear", 600) then Story.gear() end return end
+	if S.autoCatch and not Story.scouting and not Job.on() and due("scout", 600) then Story.scout() end
 	if S.autoCatch and Engine.alive() and not Story.scouting and due("fit", 600) then Story.fit() end
 	if Engine.alive() and not Story.scouting and due("gear", 600) then Story.gear() end
 	if due("team-check", 60) then
@@ -3845,6 +3889,7 @@ function Story.topLevel() return leadLevel() end
 -- For walking past: every level gained asks for new odds, and until they came a Lv 28 team counted as beatable
 -- (live 2026-12-23 13:21:46 and 13:24:11). Keep the last answer, and with none expect to lose a close fight.
 function Story.loses(id)
+	if not Story.mayFight(id) then return true end
 	local odds = Story.odds(id) or Story.book2[id]
 	if odds and odds.win then return odds.win < 0.8 end
 	return Story.outmatched(id) or (Story.npcLevel(id) or 0) >= leadLevel() - 3
@@ -3903,7 +3948,7 @@ function Story.finds(level, least)
 			for _, route in grass.RouteName or {} do
 				if open[route] == nil then
 					local ok, allowed = pcall(lib("MapAccess").canFastTravel, playerData(), route)
-					open[route] = route == Story.map() or ok and allowed and Story.sameServer(route) or false
+					open[route] = route == Story.map() or ok and allowed and Story.open(route) and Story.sameServer(route) or false
 				end
 				for species, chance in open[route] and (night and grass.EleonChancesNight and next(grass.EleonChancesNight) and grass.EleonChancesNight or grass.EleonChances) or {} do
 					chance = tonumber(chance) or 0
@@ -4193,7 +4238,7 @@ function Story.ended(won, battle)
 	if Story.sinking() then return end
 	if not battle.trainer or not S.autoStory then return end
 	-- Losing to Victrious is part of the plan: no training for it.
-	if Story.hunting() and Story.key == "npc:Victrious:" then Story.bossRuns = (Story.bossRuns or 0) + 1 return end
+	if (Story.hunting() or Job.on()) and Story.key == "npc:Victrious:" then Story.bossRuns = (Story.bossRuns or 0) + 1 return end
 	Story.lost = (Story.lost or 0) + 1
 	Story.train(leadLevel() + math.min(3, 1 + Story.lost), "lost a trainer battle", Story.beatenBy)
 	-- A trainer nobody asked for can wait: a loss also throws us out to the Lobby (live 2026-12-24 06:06 and 06:09).
@@ -4241,7 +4286,7 @@ function Story.survive()
 	local data, State = playerData(), lib("QuestState")
 	if not data or not State then return end
 	local mine = State.findInstance(data, "A1_Survival")
-	Story.survival = mine ~= nil and not mine.completed and not mine.failed
+	Story.survival = mine ~= nil and not mine.completed and not mine.failed and CFG.playStory and not Job.on()
 	-- The run goes on after the quest, and an open card vote holds the battle results (2379): keep picking.
 	if not Story.surviving() and not Story.wantRun and not due("survival-idle", Story.run and 3 or 10) then return end
 	local handle = node("ROUTE_RANK_STATE_REQUEST")
@@ -4302,6 +4347,7 @@ Story.HUNTCARDS = { Mythical = 9.5, Legendary = 9, Shiny = 8.5, Rare = 6 }
 Story.tally = { runs = 0, battles = 0, met = 0, caught = 0, rank = 0 }
 function Story.hunting()
 	if S.autoHunt then return true end
+	if Job.on() then return false end
 	if not (CFG.rareHunt and S.autoStory and S.autoCatch) then return false end
 	if due("hunt-open", 5) then
 		local data = playerData()
@@ -4339,6 +4385,7 @@ function Story.rares()
 end
 function Story.reach(route)
 	if route == Story.map() then return true end
+	if not Story.open(route) then return false end
 	local ok, allowed = pcall(lib("MapAccess").canFastTravel, playerData(), route)
 	return ok and allowed == true
 end
@@ -4740,7 +4787,7 @@ function Story.farms()
 		easy = easy or row.lvl <= 30 and os.clock() > (Story.bad["trainer:" .. id] or 0) and lib("Rematch").getState(id) == "rematch" and Story.sameServer(row.map)
 	end
 	for id, row in book do
-		if (row.lvl <= 30 or not easy) and os.clock() > (Story.bad["trainer:" .. id] or 0) and lib("Rematch").getState(id) == "rematch" and Story.sameServer(row.map) and not Story.outmatched(id) then
+		if (row.lvl <= 30 or not easy) and Story.open(row.map) and os.clock() > (Story.bad["trainer:" .. id] or 0) and lib("Rematch").getState(id) == "rematch" and Story.sameServer(row.map) and not Story.outmatched(id) then
 			local map = out[row.map] or { scrap = 0, ids = {} }
 			map.scrap, map.ids[id] = map.scrap + row.scrap, true
 			out[row.map] = map
@@ -4755,10 +4802,13 @@ function Story.boss(root)
 	local ok, reset = pcall(function() return data.attributes.BossResetAt_Victrious end)
 	if not ok or type(reset) ~= "number" or not Story.bossTry and workspace:GetServerTimeNow() < reset + 60 then return false end
 	local key = "npc:Victrious:"
-	if (bag().Credits or 0) > 8000 or os.clock() < (Story.bad[key] or 0) or lib("Rematch").getState("Victrious") ~= "rematch" then return false end
+	if (bag().Credits or 0) > 8000 and not Job.is("money", "npc") or os.clock() < (Story.bad[key] or 0) or lib("Rematch").getState("Victrious") ~= "rematch" then return false end
 	local odds = Story.odds("Victrious") or Story.book2.Victrious
-	if not odds or not odds.win or odds.win < 0.2 then return false end
-	if (Story.bossRuns or 0) >= 8 then Story.bossRuns, Story.bad[key] = 0, os.clock() + 7200 return false end
+	-- Without the engine nothing can be worked out beforehand: three tries against a party that is not clearly stronger.
+	local blind = not odds and not Engine.alive()
+	if blind and Story.outmatched("Victrious") or not blind and (not odds or not odds.win or odds.win < 0.2) then return false end
+	if (Story.bossRuns or 0) >= (blind and 3 or 8) then Story.bossRuns, Story.bad[key] = 0, os.clock() + 7200 return false end
+	if not Story.open("G1_3_Cave_Boss") then return false end
 	if Story.map() ~= "G1_3_Cave_Boss" then return Story.travel("G1_3_Cave_Boss", "Victrious pays 7000 credits") end
 	local talks = workspace:FindFirstChild("NpcTalkPrompts")
 	local ally = talks and talks:FindFirstChild("Talk_Victrious_Ally_Cascub")
@@ -4776,6 +4826,7 @@ function Story.keeperFight(root)
 	local ok, reset = pcall(function() return data.attributes["BossResetAt_" .. id] end)
 	if not ok or type(reset) ~= "number" or workspace:GetServerTimeNow() < reset + 60 or os.clock() < (Story.bad[key] or 0) then return false end
 	if lib("Rematch").getState(id) ~= "rematch" or Story.outmatched(id) then return false end
+	if Story.map() ~= "G1_Town_Gym" and not Story.open("G1_Town_Gym") then return false end
 	if Story.map() ~= "G1_Town_Gym" then
 		Story.keeperTrips = (Story.keeperTrips or 0) + 1
 		if Story.keeperTrips > 3 then Story.keeperTrips, Story.bad[key] = 0, os.clock() + 7200 return false end
@@ -4796,6 +4847,10 @@ function Story.earn(root)
 	if Story.keeperFight(root) then return true end
 	-- 500 credits for 4 or 5 trainers a day, 1500 for 10 or 15 a week (3122, CA_DailyQuest): each worth forty basic chests and more.
 	if Story.duels() and Story.farm(root, true) then return true end
+	return Story.tour(root)
+end
+-- Every chest that pays credits, map by map.
+function Story.tour(root)
 	if not (S.autoChests or S.autoHunt) then return false end
 	if chestTick(root, true) then return true end
 	if os.clock() < (Story.tourAt or 0) then return false end
@@ -4803,7 +4858,7 @@ function Story.earn(root)
 	for _, chest in ipairs(CollectionService:GetTagged("Chest")) do
 		local id = chest:GetAttribute("ChestId")
 		local map = type(id) == "string" and Story.CHESTMAPS[string.sub(id, 1, 5)]
-		if map and map ~= Story.map() and os.clock() > math.max(chestTried[id] or 0, Story.bad["chest:" .. id] or 0, Story.bad["travel:" .. map] or 0) and chestReady(id) then
+		if map and map ~= Story.map() and Story.open(map) and os.clock() > math.max(chestTried[id] or 0, Story.bad["chest:" .. id] or 0, Story.bad["travel:" .. map] or 0) and chestReady(id) then
 			pay[map] = (pay[map] or 0) + Story.chestPay(id)
 			if not best or pay[map] > pay[best] then best = map end
 		end
@@ -4896,7 +4951,7 @@ Story.POSTS = {
 	Area1_Route3_Trainer7 = Vector3.new(-2677, 162, -341), Area1_Route3_Trainer8 = Vector3.new(-2110, 241, 5),
 	Area1_Route2_Trainer6 = Vector3.new(-501, 25, 1041), Area1_Route2_Trainer7 = Vector3.new(-452, 26, 1084), Area1_Route2_Trainer8 = Vector3.new(-495, 26, 987),
 }
--- 60 places in two boxes (3669) besides the party. Nothing is ever released: a full storage ends the hunt.
+-- 60 places in two boxes (3669) besides the party. A full storage ends the hunt; Job.release makes room only when switched on.
 function Story.storageLeft()
 	local data = playerData()
 	local ok, room = pcall(function() return 6 + 30 * math.clamp(2 + math.floor(tonumber(data.attributes[lib("PlayerStats").ADDITIONAL_STORAGE_BOXES]) or 0), 2, 30) end)
@@ -4976,33 +5031,34 @@ function Story.huntTick(root)
 end
 function Story.travel(name, why)
 	if why ~= "trapped" and Story.inPuzzle() or Story.surviving() and why ~= "out of plates" and why ~= "next hunt" then return false end
+	if name ~= Story.map() and not Story.open(name) then return false end
 	local data = playerData()
 	local ok, allowed = pcall(lib("MapAccess").canFastTravel, data, name)
 	if not ok or not allowed or not Story.sameServer(name) then return false end
 	-- Live 21:06 to 21:10 the Graveyard was refused every 20 s while nothing else got done.
 	if why ~= "trapped" and os.clock() < (Story.bad["travel:" .. name] or 0) then return false end
 	stopWalk()
-	setStatus("Travelling to " .. tostring(Story.route(name).DisplayName))
+	setStatus("Travelling to " .. Story.placeName(name))
 	local done, reason = request("TRAVEL_TO_MAP", name)
 	Log.info(string.format("travel %s (%s) ok=%s %s", name, why, tostring(done), tostring(reason)))
 	-- Refused because a fight had just begun (live 22:59:55) says nothing about the route.
-	local busy = not done and string.find(tostring(reason), "in a battle", 1, true) ~= nil
+	local busy = not done and (string.find(tostring(reason), "in a battle", 1, true) or string.find(tostring(reason), "returning from a battle", 1, true)) ~= nil
 	-- "Unable to travel" came back every time for the Graveyard (8 of 8 on 2026-12-23).
 	local never = not done and string.find(tostring(reason), "Unable to travel", 1, true) ~= nil
 	if not done then Story.bad["travel:" .. name] = os.clock() + (busy and 5 or never and 1800 or 300) end
 	Story.cache, S.patch, S.roam = nil, nil, nil
 	-- What was not loaded yet must not count as "no ground there" for the next eight seconds.
-	if done then Story.landing, Nav.steps, Nav.stepCount = { map = name, at = os.clock() }, {}, 0 end
+	if done then Story.landing, Nav.steps, Nav.stepCount, Nav.lost = { map = name, at = os.clock() }, {}, 0, nil end
 	return done or busy
 end
 -- Leaves for a map on another server. Returns true while the teleport is on its way.
 function Story.cross(name, goal)
-	if Story.inPuzzle() or Story.surviving() or not Trip.can(goal) or os.clock() < (Story.bad["cross:" .. name] or 0) then return false end
+	if Story.inPuzzle() or Story.surviving() or not Story.open(name) or not Trip.can(goal) or os.clock() < (Story.bad["cross:" .. name] or 0) then return false end
 	local ok, allowed = pcall(lib("MapAccess").canFastTravel, playerData(), name)
 	if not ok or not allowed then return false end
 	stopWalk()
 	Trip.aim(goal)
-	setStatus("Changing server: " .. tostring(Story.route(name).DisplayName))
+	setStatus("Changing server: " .. Story.placeName(name))
 	local done, why = request("TRAVEL_TO_MAP", name)
 	Log.info(string.format("change server to %s (%s) ok=%s %s", name, goal, tostring(done), tostring(why)))
 	if done then S.leaving = os.clock() + 60 else Story.bad["cross:" .. name] = os.clock() + 300 end
@@ -5045,7 +5101,7 @@ function Story.betterRoute(level)
 	local prefix = row and not wild and "home:" or "grind:"
 	for _, name in lib("Data").getRouteNames() do
 		local range = Story.wildLevels(name)
-		if name ~= here and range and range[1] <= level + 2 and range[1] > bestMin and (Story.sameServer(name) or Trip.can(prefix .. name)) then
+		if name ~= here and Story.open(name) and range and range[1] <= level + 2 and range[1] > bestMin and (Story.sameServer(name) or Trip.can(prefix .. name)) then
 			local ok, allowed = pcall(lib("MapAccess").canFastTravel, playerData(), name)
 			if ok and allowed then best, bestMin = name, range[1] end
 		end
@@ -5060,6 +5116,641 @@ end
 function Story.leave(level)
 	local here = Story.map()
 	return Story.route(here) ~= nil and not Story.wildLevels(here) and Story.betterRoute(level)
+end
+-- The user set a limit while we were already past it.
+function Story.goBack(level)
+	if not Story.route(Story.map()) or Story.open(Story.map()) or not due("go-back", 20) then return false end
+	local best, top, first = nil, -1, 999
+	for _, name in lib("Data").getRouteNames() do
+		local range = Story.open(name) and Story.reach(name) and Story.wildLevels(name)
+		-- The hardest one the team can take, else the easiest there is.
+		local score = range and (range[1] <= level + 2 and range[1] or -range[1])
+		if score and (score > top or top < 0 and -score < first) then best, top, first = name, math.max(top, score), range[1] end
+	end
+	if not best then return false end
+	if Story.sameServer(best) then return Story.travel(best, "back inside the limit") end
+	return Story.cross(best, "home:" .. best)
+end
+
+-- ---------------------------------------------------------------- jobs
+-- What Autoplay works on when the user picked something on the Task page. "all" is the story and the rare hunt.
+-- Every choice below is worth divided by time: what a fight pays over what it costs here, measured while playing.
+-- Start values: 887 battles in a friend's logs took 6.4 s (won) and 19 s (lost); 3736 adds 7 free seconds after each.
+Job.pace = { wild = 6.4, trainer = 30 }
+Job.GAP = 9
+Job.MARIN = "VinetwistTown_Trainer3_AreaKeeper"
+Job.loot, Job.xpMemo, Job.misses = {}, {}, {}
+function Job.on() return CFG.mode ~= "all" and S.autoStory and not S.autoHunt and Trip.full() end
+function Job.is(...) return Job.on() and table.find({ ... }, CFG.mode) ~= nil end
+function Job.timed(kind, seconds)
+	if seconds >= 1 and seconds <= 300 then Job.pace[kind] = Job.pace[kind] * 0.9 + seconds * 0.1 end
+end
+function Job.reset()
+	Job.pick, Job.need, Job.plan, Job.meterFrom, S.jobNote, S.jobRate = nil, nil, nil, nil, nil, nil
+	Story.need, Story.cache, Story.catch, Story.wantRun, S.patch, S.goal = nil, nil, nil, nil, nil, nil
+end
+function Job.finish(text)
+	Log.info("task done: " .. text)
+	S.fullAutoplay(false)
+	Job.reset()
+	S.jobNote = text
+	stopWalk()
+	setStatus(text)
+	notify(text)
+end
+-- What this really earns, for the Play page and the log.
+function Job.meter(value, unit)
+	local from, now = Job.meterFrom, os.clock()
+	if not from or from.unit ~= unit or value < from.value then Job.meterFrom = { value = value, at = now, unit = unit } return end
+	if now - from.at < 60 then return end
+	S.jobRate = string.format("%d %s per hour", (value - from.value) / (now - from.at) * 3600, unit)
+	if due("job-rate", 600) then Log.info("measured: " .. S.jobRate) end
+end
+
+-- ------------------------------ limits
+-- Order of the main story (3122 markers, 3935): the gym teaches Cut, and only then the Hollow opens.
+Job.ORDER = { Lobby = 0, G1_1_Forest_1 = 1, G1_2_Forest = 2, G1_Town = 3, G1_Town_Graveyard = 3, G1_Town_Gym = 4, G1_3_Cave_Boss = 5 }
+function Story.open(name) return CFG.stopAt == "" or (Job.ORDER[name] or 9) <= (Job.ORDER[CFG.stopAt] or 9) end
+function Story.mayFight(id) return CFG.newTrainers or CFG.mode == "npc" and CFG.farmNpc == id or not Story.unbeaten(id) end
+function Story.placeName(name)
+	local row = Story.route(name)
+	return tostring(row and row.DisplayName or name == "G1_Town_Gym" and "Vinetune Gym" or name)
+end
+
+-- ------------------------------ what a fight is worth
+-- 3585 has the game's own formulas. Who sits on the bench gets half.
+function Job.xp(species, foe, trainer, who)
+	local key = species .. foe .. tostring(trainer) .. who
+	if Job.xpMemo[key] then return Job.xpMemo[key] end
+	local Rewards, info, sum = lib("Rewards"), lib("Data").findEleon(species), 0
+	local base = info and tonumber(info.experience) or 50
+	if who == "trainer" then
+		local ok, value = pcall(function() return Rewards.computePlayerXp(foe, base, not trainer) end)
+		sum = ok and tonumber(value) or foe * base * (trainer and 1.5 or 1) / 50
+	else
+		local top = who == "team" and math.min(CFG.goalLevel, Story.cap) or Story.cap
+		for slot, record in party() do
+			if (record.Level or 1) < top then
+				local ok, value = pcall(function() return Rewards.computeFaintXp(species, foe, record.Level, { IsWild = not trainer, Participated = slot == 1, WasCaptured = false }) end)
+				sum = sum + (ok and tonumber(value) or foe * base * (trainer and 1.5 or 1) * (slot == 1 and 1 or 0.5) / 50)
+			end
+		end
+	end
+	Job.xpMemo[key] = sum
+	return sum
+end
+function Job.trainerXp(id, who)
+	local sum = 0
+	pcall(function()
+		local Party = lib("NpcParty")
+		for _, member in ipairs(Party.findParty(Party.getPartyIdForNpc(id)) or {}) do sum = sum + Job.xp(tostring(member.Row.EleonID), tonumber(member.Row.Level) or 1, true, who) end
+	end)
+	return sum
+end
+-- Every trainer of this version who stands on a map and pays something (3097).
+function Job.book()
+	if Job.rows then return Job.rows end
+	local rows = {}
+	for id, row in lib("Sheets").NPCs or {} do
+		if row.Enabled and type(row.MapId) == "string" and type(row.RewardPoolId) == "string" and not string.find(id, "^Victrious_Ally") then
+			local level = Story.npcLevel(id)
+			if level then
+				rows[id] = { id = id, map = row.MapId, name = tostring(row.DisplayName or id), level = level, pool = row.RewardPoolId,
+					boss = id == "Victrious" or string.find(id, "AreaKeeper") ~= nil }
+			end
+		end
+	end
+	if next(rows) then Job.rows = rows end
+	return rows
+end
+-- Average number of each thing one win pays (3837 trainerRewards; the plain list of 3026 when that is not there).
+function Job.awards(id)
+	if Job.loot[id] then return Job.loot[id] end
+	local out, row = {}, Job.book()[id]
+	local ok, list = pcall(function() return lib("RouteInfo").trainerRewards(id) end)
+	for _, item in ok and type(list) == "table" and list or {} do
+		out[item.ItemId] = (out[item.ItemId] or 0) + (tonumber(item.Chance) or 0) * ((tonumber(item.MinAmount) or 1) + (tonumber(item.Amount) or 1)) / 2
+	end
+	local award = row and (lib("Sheets").CompoundAwards or {})[row.pool]
+	for part in string.gmatch(award and tostring(award.ComponentAwards) or "", "[^,]+") do
+		part = string.match(part, "^%s*(.-)%s*$")
+		local name, count = string.match(part, "^(.-)%*(%d+)$")
+		name = name or part
+		if name ~= "" and not string.find(name, "^W?P_") and not out[name] then out[name] = tonumber(count) or 1 end
+	end
+	Job.loot[id] = out
+	return out
+end
+-- Where a trainer stands: seen before, or his talk spot, which the game places for the whole map.
+function Job.post(id)
+	local talks = workspace:FindFirstChild("NpcTalkPrompts")
+	local spot = talks and talks:FindFirstChild("Talk_" .. id)
+	local pos = spot and positionOf(spot)
+	return (Story.posts or {})[id] or Nav.posts[id] or pos and pos.Magnitude > 5 and pos or Story.POSTS[id]
+end
+function Job.ready(row)
+	local now, here = os.clock(), row.map == Story.map()
+	return now > (Story.bad["trainer:" .. row.id] or 0) and lib("Rematch").getState(row.id) ~= "cooldown" and Story.mayFight(row.id)
+		and (here or Story.sameServer(row.map) and Story.reach(row.map) and now > (Story.bad["travel:" .. row.map] or 0))
+		and row.level <= leadLevel() + 4 and not Story.outmatched(row.id)
+end
+-- The open route whose grass is worth most per fight. `value(species, level)` is asked for every row of its table.
+function Job.grass(value)
+	local night, best, open, now = Lighting.ClockTime < 6 or Lighting.ClockTime >= 18, nil, {}, os.clock()
+	for _, grass in lib("Sheets").GrassSpawns or {} do
+		local level = math.floor(((tonumber(grass.MinLevel) or 1) + (tonumber(grass.MaxLevel) or 1)) / 2)
+		if level <= leadLevel() + 3 then
+			local sum = 0
+			for species, chance in night and grass.EleonChancesNight and next(grass.EleonChancesNight) and grass.EleonChancesNight or grass.EleonChances or {} do
+				sum = sum + (tonumber(chance) or 0) / 100 * value(species, level)
+			end
+			for _, route in sum > 0 and type(grass.RouteName) == "table" and grass.RouteName or {} do
+				if open[route] == nil then
+					open[route] = route == Story.map() or Story.sameServer(route) and Story.reach(route) and now > (Story.bad["travel:" .. route] or 0) or false
+				end
+				-- A trip costs time, and two routes that pay the same must not take turns.
+				local rate = sum * (route == Story.map() and 1 or 0.85) / (Job.pace.wild + Job.GAP)
+				if open[route] and (not best or rate > best.rate) then best = { map = route, rate = rate, level = level } end
+			end
+		end
+	end
+	return best
+end
+-- The best thing to fight now: a trainer, or a route's grass. Kept until it is done, or for 30 s in the grass.
+function Job.choose(key, trainerValue, grassValue)
+	local now, pick, best = os.clock(), Job.pick, nil
+	if pick and pick.key == key and now < pick.till and (not pick.id or Job.ready(Job.book()[pick.id])) then return pick end
+	table.clear(Job.xpMemo)
+	local _, root = character()
+	for id, row in trainerValue and Job.book() or {} do
+		if (not row.boss or key == "money" and row.id ~= "Victrious" and row.id ~= Job.MARIN) and (row.map == Story.map() or Job.post(id)) and Job.ready(row) then
+			local worth, post = trainerValue(row), Job.post(id)
+			local walk = row.map ~= Story.map() and 25 or post and root and math.clamp((post - root.Position).Magnitude / 18, 4, 90) or 30
+			local rate = worth / (Job.pace.trainer + walk)
+			if worth > 0 and (not best or rate > best.rate or rate == best.rate and id < best.id) then best = { id = id, map = row.map, rate = rate, level = row.level } end
+		end
+	end
+	local grass = grassValue and Job.grass(grassValue)
+	if grass and (not best or grass.rate > best.rate) then best = grass end
+	if best then
+		best.key, best.till = key, now + (best.id and 300 or 30)
+		local mark = key .. tostring(best.id) .. best.map
+		if mark ~= Job.told then Job.told = mark; Log.info(string.format("task %s: %s on %s, worth %.2f a second", key, best.id or "grass", best.map, best.rate)) end
+	end
+	Job.pick = best
+	return best
+end
+-- Walks up to one trainer and fights him. False when that is not possible now.
+function Job.fight(root, id, label)
+	local row, now = Job.book()[id], os.clock()
+	local key = "trainer:" .. id
+	if not row or now < (Story.bad[key] or 0) then return false end
+	S.goal = label
+	if row.map ~= Story.map() then
+		if Story.travel(row.map, label) then return true end
+		if not Story.sameServer(row.map) and Story.cross(row.map, "task:" .. row.map) then return true end
+		Story.bad[key] = now + 300
+		return false
+	end
+	local spot
+	for _, trainer in ipairs(lib("Trainers").getTrainers()) do
+		if trainer.npcId == id then
+			local pos = positionOf(trainer.model)
+			if pos and pos.Magnitude > 5 then spot = trainer.model end
+		end
+	end
+	for _, mark in ipairs(spot and {} or CollectionService:GetTagged("NpcObjective")) do
+		if mark:GetAttribute("NPC_ID") == id and mark:IsDescendantOf(workspace) then spot = mark end
+	end
+	if spot then
+		Job.lost = nil
+		return Story.go(root, { Marker = { kind = "npc", name = id, defeatTarget = true }, Key = key, Adornee = spot, Label = label, last = true })
+	end
+	local post = Job.post(id)
+	if post and ((post - root.Position) * FLAT).Magnitude > 15 then
+		setStatus("Walking to " .. row.name)
+		if walkTo(post, 12, 20) ~= false then return true end
+	elseif post then
+		-- Standing at his place: give him a moment to appear.
+		Job.lost = Job.lost or now
+		if now - Job.lost < 12 then stopWalk() setStatus("Waiting for " .. row.name) return true end
+	end
+	Job.lost = nil
+	-- Each failed try waits twice as long.
+	Job.misses[id] = (Job.misses[id] or 0) + 1
+	local wait = math.min(7200, 600 * 2 ^ (Job.misses[id] - 1))
+	Story.bad[key] = now + wait
+	Log.info(string.format("task: %s %s, set aside for %ds", id, post and "could not be reached" or "has no known place", wait))
+	return false
+end
+function Job.act(root, pick, why)
+	if not pick then return false end
+	if pick.id then
+		if Job.fight(root, pick.id, string.format("%s: %s (Lv %d)", why, Job.book()[pick.id].name, pick.level)) then return true end
+		Job.pick = nil
+		return false
+	end
+	S.goal = why .. ": wild Eleons on " .. Story.placeName(pick.map)
+	if pick.map ~= Story.map() then
+		if Story.travel(pick.map, "better for this task") then return true end
+		Job.pick = nil
+		return false
+	end
+	return grindTick(root)
+end
+
+-- ------------------------------ the tasks
+Job.modes = {}
+function Job.level(root, who, why)
+	return Job.act(root, Job.choose("level:" .. who, function(row) return Job.trainerXp(row.id, who) end, function(species, level) return Job.xp(species, level, false, who) end), why or "Levelling")
+end
+-- The lowest of the six, and its id.
+function Job.lowest()
+	local inv, low, id = inventory(), nil, nil
+	for slot, record in party() do
+		if not low or (record.Level or 1) < low then low, id = record.Level or 1, inv:GetPartySlotEleonId(slot) end
+	end
+	return low, id
+end
+function Job.modes.trainer(root)
+	local mine, goal = Story.level(), math.min(CFG.goalLevel, 60)
+	if not mine then return false end
+	if mine >= goal then Job.finish(string.format("Trainer level %d reached", mine)) return true end
+	S.jobNote = string.format("Trainer level %d of %d", mine, goal)
+	pcall(function() Job.meter(tonumber(playerData().attributes.experience) or 0, "trainer XP") end)
+	return Job.level(root, "trainer", "Trainer level")
+end
+function Job.modes.team(root)
+	local goal, low, id = math.min(CFG.goalLevel, Story.cap), Job.lowest()
+	if not low then return false end
+	if low >= goal then Job.finish(string.format("Your whole team is level %d or higher", goal)) return true end
+	S.jobNote = string.format("Lowest of the team is level %d of %d", low, goal)
+	-- The one in front gets twice as much, so the weakest leads wherever it can win.
+	local info, pick = S.patch and S.patch:IsDescendantOf(workspace) and patchInfo(S.patch), Job.pick
+	local foe = pick and (pick.id and pick.level + 2 or info and info.MaxLevel)
+	Job.want({ lead = foe and foe <= low + 1 and id or nil, mark = "team" })
+	return Job.level(root, "team", "Team level")
+end
+function Job.want(need)
+	need.job, need.optional, need.foes, need.seek, need.catch = "task", false, {}, need.seek or {}, need.catch or {}
+	need.mark = "task " .. need.mark .. " " .. tostring(need.lead)
+	Job.need = need
+end
+function Job.modes.money(root)
+	local have = Story.credits()
+	if CFG.goalMoney > 0 and have >= CFG.goalMoney then Job.finish(string.format("You have %d credits", have)) return true end
+	S.jobNote = CFG.goalMoney > 0 and string.format("%d of %d credits", have, CFG.goalMoney) or string.format("%d credits", have)
+	Job.meter(have, "credits")
+	return Job.earn(root)
+end
+-- Biggest first (3026): Victrious 7000 and Marin 840 once a day, quests 500 to 2500, keepers 208 and 360, then chests.
+function Job.earn(root)
+	if Story.boss(root) then S.goal = "Money: Victrious, 7000 credits" return true end
+	if Story.keeperFight(root) then S.goal = "Money: Marin, 840 credits" return true end
+	if (CFG.alsoQuests or CFG.mode == "quests") and Job.quests(root) then return true end
+	if Job.act(root, Job.choose("money", function(row) return Job.awards(row.id).Credits or 0 end), "Money") then return true end
+	if Story.tour(root) then S.goal = "Money: chests" return true end
+	return false
+end
+-- Daily and weekly quests still open, by kind (3122: Daily_TrainerBattle_1, Weekly_Catch_2, EventDaily_CraftHexaplate_3 ...).
+function Job.open()
+	if Job.openAt and os.clock() - Job.openAt < 10 then return Job.opened, Job.openCount end
+	local open, count = {}, 0
+	local ok, list = pcall(Story.questViews)
+	if not ok and due("quest-views", 300) then Log.err("daily quests", list) end
+	for _, entry in ipairs(ok and list or {}) do
+		local kind, size = string.match(tostring(entry.questId), "^%a-[DW][ae][ie]k?ly_(%a+)_(%d+)$")
+		if kind and not entry.completed and not entry.claimable and (tonumber(entry.progressAlpha) or 0) < 1 then
+			count = count + 1
+			open[kind] = open[kind] or { id = entry.questId, n = tonumber(size) or 1, name = tostring(entry.description or entry.displayName or kind) }
+		end
+	end
+	Job.openAt, Job.opened, Job.openCount, Job.loaded = os.clock(), open, count, ok
+	return open, count
+end
+-- Works on the open quests that can be done now, quickest first. Playtime and login quests finish by themselves.
+function Job.quests(root)
+	local open, now = Job.open(), os.clock()
+	for kind, item in { CraftHealPotion = "Heal Potion", CraftHexaplate = "Hexaplate" } do
+		if open[kind] and now > (Story.bad["task:" .. kind] or 0) then
+			local plan = Job.planFor(item, 1)
+			if not next(plan.missing) and not plan.blocked then
+				if due("task-craft", 4) then
+					if Job.make(plan) then Job.openAt = nil else Story.bad["task:" .. kind] = now + 900 end
+				end
+				S.goal = "Quest: " .. open[kind].name
+				return true
+			end
+		end
+	end
+	if open.TrainerBattle then
+		if Job.act(root, Job.choose("duel", function(row) return 1 end), "Quest: beat trainers") then return true end
+	end
+	if open.Apex and S.autoApex and apexTick(root) then return true end
+	if open.Catch and Story.plates() > 0 and Story.storageLeft() > 0 then
+		Story.catch = "*"
+		if Job.act(root, Job.choose("catch", nil, function() return 1 end), "Quest: " .. open.Catch.name) then return true end
+	end
+	Story.catch = nil
+	if open.Pvp and Story.survivalDone() and Job.survive(root, open.Pvp.n == 2 and 10 or 5) then return true end
+	if open.HatchEgg and Story.keeperFight(root) then S.goal = "Quest: Marin may drop an egg" return true end
+	if open.Items then
+		if Story.tour(root) then S.goal = "Quest: collecting items" return true end
+		local function sum(list) local n = 0 for item, count in list do if item ~= "Credits" then n = n + count end end return n end
+		if Job.act(root, Job.choose("items", function(row) return sum(Job.awards(row.id)) end, Job.dropSum), "Quest: collecting items") then return true end
+	end
+	return false
+end
+function Job.dropSum(species)
+	if not Job.drops then
+		-- droppers() builds the whole table once; turn it round.
+		Story.droppers("")
+		Job.drops = {}
+		for _, from in Story.dropCache do for name, chance in from do Job.drops[name] = (Job.drops[name] or 0) + chance end end
+	end
+	return Job.drops[species] or 0
+end
+function Job.leaveRun()
+	for _, name in lib("Data").getRouteNames() do
+		if name ~= Story.map() and Story.sameServer(name) and Story.reach(name) and Story.travel(name, "next hunt") then Job.openAt = nil return true end
+	end
+	return false
+end
+-- One run up to the wanted rank, then out and the next one.
+function Job.survive(root, rank)
+	local now = os.clock()
+	if now < (Story.bad["task:run"] or 0) then return false end
+	if Story.running() then
+		Story.wantRun = nil
+		S.goal = string.format("Quest: Route Survival, rank %s of %d", tostring(Story.run.Rank), rank)
+		if (tonumber(Story.run.Rank) or 0) >= rank then
+			if Job.leaveRun() then return true end
+		end
+		return grindTick(root)
+	end
+	S.goal = "Quest: starting Route Survival"
+	if not Story.open(Story.RUIN) then return false end
+	if Story.map() ~= Story.RUIN then
+		if Story.travel(Story.RUIN, "survival quest") then return true end
+		Story.bad["task:run"] = now + 300
+		return false
+	end
+	if partyHealth() < 75 then
+		if now > (S.healHold or 0) then S.healing = true end
+	else
+		Job.runAt = Job.runAt or now
+		Story.wantRun = Story.RUIN
+		if now - Job.runAt > 180 then Job.runAt, Story.wantRun, Story.bad["task:run"] = nil, nil, now + 1800 return false end
+	end
+	return grindTick(root)
+end
+function Job.modes.quests(root)
+	local open, count = Job.open()
+	if not Job.loaded then return false end
+	S.jobNote = count > 0 and string.format("%d daily and weekly quests open", count) or "All daily and weekly quests are done, waiting for new ones"
+	if count > 0 and Job.quests(root) then return true end
+	local wait = open.HatchEgg and Job.eggCount() == 0 and "no egg to hatch" or open.Catch and Story.plates() == 0 and "no plates left" or nil
+	if wait then S.jobNote = S.jobNote .. " (" .. wait .. ")" end
+	return false
+end
+
+-- ------------------------------ crafting
+function Job.planFor(item, n)
+	if Job.plan and Job.plan.item == item and Job.plan.n == n and os.clock() - Job.plan.at < 4 then return Job.plan.plan end
+	local plan = Story.planCraft({ { item = item, n = n } })
+	Job.plan = { item = item, n = n, at = os.clock(), plan = plan }
+	return plan
+end
+function Job.make(plan)
+	Job.plan = nil
+	for _, step in ipairs(plan.steps) do
+		local done, why = Story.make(step)
+		Log.info(string.format("task craft %s x%d ok=%s %s", tostring(step.item), step.n, tostring(done), tostring(why)))
+		if not done then return false, tostring(why) end
+		S.claims = S.claims + 1
+	end
+	return true
+end
+-- Gets the missing materials wherever they come in fastest: trainers who pay them, or the wild ones that drop them.
+function Job.gather(root, plan)
+	local seek, known, only = {}, false, true
+	for item in plan.missing do
+		if item ~= "Credits" then
+			only = false
+			for species, chance in Story.droppers(item) do seek[species] = (seek[species] or 0) + chance; known = true end
+		end
+	end
+	Job.want({ mark = "gather " .. tostring(plan.short), seek = seek, plan = plan })
+	if only then return Job.earn(root) end
+	-- One of what is short counts for more than one of what is needed by the dozen.
+	local function worth(row)
+		local loot, sum = Job.awards(row.id), 0
+		for item, n in plan.missing do if item ~= "Credits" and loot[item] then sum = sum + math.min(1, loot[item] / n) end end
+		return sum
+	end
+	local function drops(species)
+		local sum = 0
+		for item, n in plan.missing do if item ~= "Credits" then sum = sum + math.min(1, (Story.droppers(item)[species] or 0) / n) end end
+		return sum
+	end
+	if Job.act(root, Job.choose("gather:" .. tostring(plan.short), worth, known and drops or nil), "Gathering") then return true end
+	S.jobNote = S.jobNote .. ". Waiting for a trainer or chest that has it"
+	return Story.tour(root)
+end
+function Job.modes.craft(root)
+	local item = CFG.craftItem
+	if item == "" or not Story.recipes().item[item] then S.jobNote = "Pick something to craft on the Task page" return false end
+	local plan = Job.planFor(item, CFG.craftCount)
+	local label = string.format("%d %s", CFG.craftCount, Job.itemName(item))
+	if plan.blocked then Job.finish("The recipe for " .. Job.itemName(item) .. " is not unlocked yet") return true end
+	if next(plan.missing) then
+		S.jobNote = label .. ": " .. string.gsub(tostring(plan.short), "^Gathering", "still needs")
+		return Job.gather(root, plan)
+	end
+	S.goal, S.jobNote = "Crafting " .. label, "Crafting " .. label
+	if os.clock() < (Story.bad["task:craft"] or 0) then return false end
+	stopWalk()
+	if due("task-craft", 4) then
+		local done, why = Job.make(plan)
+		if done then Job.finish("Crafted " .. label) else Story.bad["task:craft"] = os.clock() + 300; S.jobNote = "Crafting was refused: " .. tostring(why) end
+	end
+	return true
+end
+function Job.itemName(id)
+	local ok, name = pcall(function() local item = lib("Data").findItem(id) return item.displayName or item.DisplayName end)
+	return ok and type(name) == "string" and name ~= "" and name or id
+end
+
+-- ------------------------------ one trainer over and over
+function Job.modes.npc(root)
+	local row = Job.book()[CFG.farmNpc]
+	if not row then S.jobNote = "Pick a trainer on the Task page" return false end
+	if row.id == "Victrious" then
+		if Story.boss(root) then S.jobNote = "Fighting Victrious" return true end
+		S.jobNote = "Victrious pays once a day: levelling until he is worth it"
+		return false
+	end
+	if lib("Rematch").getState(row.id) == "cooldown" then
+		local ok, text = pcall(function() return lib("Rematch").formatCooldown(lib("Rematch").getCooldownSeconds(row.id)) end)
+		S.jobNote = row.name .. " fights again in " .. (ok and text or "a while") .. ", levelling until then"
+		return false
+	end
+	if row.map ~= Story.map() and not Story.reach(row.map) then S.jobNote = Story.placeName(row.map) .. " is not open to you yet" return false end
+	if Story.outmatched(row.id) then S.jobNote = row.name .. " is still too strong: levelling first" return false end
+	S.jobNote = "Farming " .. row.name
+	return Job.fight(root, row.id, string.format("Farming %s (Lv %d)", row.name, row.level))
+end
+
+-- Apexes and chests beside the way, only where they serve the task.
+function Job.side(what)
+	if not Job.on() then return true end
+	if what == "apex" then return CFG.mode == "trainer" or CFG.mode == "team" or CFG.mode == "quests" end
+	return CFG.mode ~= "trainer" and CFG.mode ~= "team"
+end
+-- Returns true while it owns movement.
+function Job.tick(root, level)
+	Story.main, Story.cache, Story.trainTo, Story.recruit, Story.catch, Story.wantRun = false, nil, 0, nil, nil, nil
+	if Story.sinking() then return grindTick(root) end
+	if Story.running() then
+		-- Leaving the route ends a run; only the survival quest wants one.
+		local pvp = (CFG.mode == "quests" or CFG.mode == "money" and CFG.alsoQuests) and Job.open().Pvp
+		if pvp and Job.survive(root, pvp.n == 2 and 10 or 5) then return true end
+		return due("task-leave", 20) and Job.leaveRun() or grindTick(root)
+	end
+	if Job.eggTrip(root) then return true end
+	-- Only the Lobby is a dead end for a task: towns and gyms have trainers.
+	if Story.map() == "Lobby" and Story.leave(level) then return true end
+	if CFG.mode ~= "craft" and CFG.mode ~= "team" then Job.need = nil end
+	S.goal = nil
+	if Job.modes[CFG.mode](root, level) then return true end
+	if not Job.on() then return true end
+	-- Nothing to do for the task itself right now: experience is never wasted.
+	return Job.level(root, "all", "Levelling meanwhile") or Story.betterRoute(level) or grindTick(root)
+end
+
+-- ------------------------------ eggs
+-- 3762: the Incubator works in the Lobby only, has 3 to 6 places and takes 5 to 10 minutes. Skipping that costs Robux and is never asked for.
+function Job.eggs()
+	local Eggs, out = lib("Eggs"), {}
+	for name, count in Eggs and bag() or {} do
+		local ok, good = pcall(function() return Eggs.isEgg(name) and Eggs.canHatch(name) end)
+		if ok and good then for _ = 1, math.min(count, 6) do out[#out + 1] = name end end
+	end
+	table.sort(out)
+	return out
+end
+function Job.eggCount() return #Job.eggs() end
+function Job.nest()
+	local data, Rules, free, ready = playerData(), lib("Incubator"), {}, 0
+	if not data or not Rules then return free, ready end
+	pcall(function()
+		local busy = {}
+		for slot, row in data.hatchSlots do
+			if type(row) == "table" and type(row.egg) == "string" and row.egg ~= "" then
+				busy[tonumber(slot)] = true
+				if (tonumber(row.readyAt) or math.huge) <= workspace:GetServerTimeNow() then ready = ready + 1 end
+			end
+		end
+		for _, slot in ipairs(Rules.unlockedSlots(tonumber(data.attributes[lib("PlayerStats").ADDITIONAL_INCUBATOR_SLOTS]) or 0)) do
+			if not busy[slot] then free[#free + 1] = slot end
+		end
+	end)
+	return free, ready
+end
+-- In the Lobby: fills the free places.
+function Job.lay()
+	if not CFG.eggs or not S.autoHatch or Story.map() ~= "Lobby" or os.clock() < (Story.bad.lay or 0) or not due("lay", 5) then return end
+	local free, eggs = Job.nest(), Job.eggs()
+	for i = 1, math.min(#free, #eggs, math.max(0, Story.storageLeft())) do
+		local done, why = request("INCUBATOR_START", free[i], eggs[i], "", "")
+		Log.info(string.format("egg %s into place %d ok=%s %s", eggs[i], free[i], tostring(done), tostring(why)))
+		if not done then Story.bad.lay = os.clock() + 300 return end
+	end
+end
+-- A trip to the Lobby when an egg can go in, or a hatched one can only be taken there.
+function Job.eggTrip(root)
+	if not CFG.eggs or not S.autoHatch or Story.inPuzzle() then return false end
+	if due("nest", 5) then
+		local free, ready = Job.nest()
+		Job.hatchWork = #free > 0 and Story.storageLeft() > 0 and Job.eggCount() > 0 and os.clock() > (Story.bad.lay or 0) or S.hatchRefused and ready > 0 and Story.storageLeft() > 0 or false
+	end
+	local now = os.clock()
+	if Story.map() == "Lobby" then
+		Job.lobbyAt = Job.lobbyAt or now
+		if not Job.hatchWork or now - Job.lobbyAt > 40 then return false end
+		stopWalk()
+		setStatus("At the incubator")
+		return true
+	end
+	Job.lobbyAt = nil
+	if not Job.hatchWork or now < (Story.bad.nest or 0) then return false end
+	Story.bad.nest = now + 1200
+	S.goal = "Taking eggs to the incubator"
+	return Story.sameServer("Lobby") and Story.travel("Lobby", "incubator") or not Story.sameServer("Lobby") and Story.cross("Lobby", "eggs")
+end
+
+-- ------------------------------ release
+-- Off until the user switches it on, and then only for what was caught or hatched after that moment. Releasing cannot be undone,
+-- so anything that cannot be read stops the whole round.
+function Job.unwanted()
+	local inv, data, Evolution = inventory(), playerData(), lib("Evolution")
+	if not inv or not data or not Evolution or CFG.releaseFrom <= 0 then return {} end
+	local keep, best, top, seen = {}, {}, {}, false
+	for slot = 1, 6 do local id = inv:GetPartySlotEleonId(slot) if type(id) == "string" then keep[id] = true; seen = true end end
+	if not seen then return {} end
+	local function hold(value)
+		for _, inner in value do if type(inner) == "string" then keep[inner] = true elseif type(inner) == "table" then hold(inner) end end
+	end
+	hold(data.eleonTeams)
+	local starter = data.attributes.OpeningWildStarterId -- 3697
+	if starter ~= nil then keep[tostring(starter)] = true end
+	local need = Story.need or {}
+	for _, id in { Story.draft or "", (Story.sleeper()) or "", need.lead or "", need.use and need.use.id or "" } do keep[id] = true end
+	if not Job.merges then
+		Job.merges = {}
+		for _, species in ipairs(lib("Data").getEleonIds()) do
+			for _, option in Evolution.optionsOf(species) or {} do
+				if option.Absorbs then Job.merges[species] = true; if type(option.Absorbs) == "string" then Job.merges[option.Absorbs] = true end end
+			end
+		end
+	end
+	local function points(record) local sum = 0 for _, value in record.SP or {} do sum = sum + (tonumber(value) or 0) end return sum end
+	local rows = {}
+	for id, record in inv.EleonsData do
+		if type(id) == "string" and type(record) == "table" and record.Name then
+			local row = { id = id, record = record, points = points(record), level = tonumber(record.Level) or 1 }
+			rows[#rows + 1] = row
+			local a, b = best[record.Name], top[record.Name]
+			if not a or row.points > a.points or row.points == a.points and row.id < a.id then best[record.Name] = row end
+			if not b or row.level > b.level or row.level == b.level and row.id < b.id then top[record.Name] = row end
+		end
+	end
+	local out = {}
+	for _, row in ipairs(rows) do
+		local record, info = row.record, lib("Data").findEleon(row.record.Name)
+		local name = info and tostring(info.displayName or info.name)
+		local function empty(value) return value == nil or value == "" end
+		if info and not keep[row.id] and best[record.Name] ~= row and top[record.Name] ~= row and (tonumber(record.CaptureTime) or 0) >= CFG.releaseFrom
+			and (info.rarity == "Normal" or info.rarity == "Common") and record.Shiny ~= true and record.IsShiny ~= true and not Job.merges[record.Name]
+			and empty(record.HeldItem) and empty(record.Cosmetic) and empty(record.Hat) and empty(record.Saddle)
+			and (empty(record.Nickname) or record.Nickname == name or record.Nickname == record.Name)
+			and not (record.Passive ~= nil and record.Passive ~= "" and record.Passive == info.hiddenPassiveName)
+			and lib("Available").canUse(record) and not watched(record.Name, name) and record.Name ~= CFG.huntFor and not (need.catch and need.catch[record.Name]) then
+			out[#out + 1] = row
+		end
+	end
+	return out
+end
+function Job.release()
+	if not CFG.release or not Trip.full() or not worldReady() or S.teaming or S.leading or Story.scouting or Story.running() or not due("release", 30) then return end
+	local ok, list = pcall(Job.unwanted)
+	if not ok then if due("release-error", 600) then Log.err("release", list) end return end
+	if #list == 0 then return end
+	local ids, names = {}, {}
+	for i = 1, math.min(10, #list) do ids[i], names[i] = list[i].id, string.format("%s Lv %d", list[i].record.Name, list[i].level) end
+	local done, why = request("PC_RELEASE_ELEONS", ids)
+	Log.info(string.format("released %s ok=%s %s", table.concat(names, ", "), tostring(done), tostring(why)))
+	if done then S.released = (S.released or 0) + #ids else dueAt.release = os.clock() + 600 end
 end
 
 -- ---------------------------------------------------------------- quest planner
@@ -5300,15 +5991,17 @@ function Story.read()
 end
 function Story.study()
 	if not due("study", 3) then return end
-	if not S.autoHunt then Story.focus() end
+	local quests = not S.autoHunt and not Job.on() and CFG.playStory
+	if quests then Story.focus() else Story.mainRoute = nil; Story.unfocus() end
 	local ok, need = true, nil
-	if not S.autoHunt then ok, need = pcall(Story.read) end
+	if quests then ok, need = pcall(Story.read) end
 	if not ok then
 		if due("study-error", 300) then Log.err("quest planner", need) end
 		need = nil
 	end
 	Story.asked = need
 	if Story.hunting() and not Story.main and not Story.surviving() then need = Story.stage().need or need end
+	if Job.on() then need = Job.need end
 	local old = Story.need
 	Story.need = need
 	if (need and need.mark) ~= (old and old.mark) then
@@ -5386,7 +6079,7 @@ function Story.seekRoute()
 	for name, score in Story.need.routes do
 		local ok, allowed = pcall(lib("MapAccess").canFastTravel, playerData(), name)
 		local row = Story.route(name)
-		if ok and allowed and row and row.MinMaxLevel and (Story.sameServer(name) or Trip.can("home:" .. name)) and score > bestScore then best, bestScore = name, score end
+		if ok and allowed and Story.open(name) and row and row.MinMaxLevel and (Story.sameServer(name) or Trip.can("home:" .. name)) and score > bestScore then best, bestScore = name, score end
 	end
 	if not best then return false end
 	if Story.sameServer(best) then return Story.travel(best, "quest finds") end
@@ -5426,7 +6119,7 @@ function Story.focus()
 			for _, name in lib("Data").getRouteNames() do
 				local row = Story.route(name)
 				local low = row and row.MinMaxLevel and row.MinMaxLevel[1]
-				if low and name ~= here and low > top and low <= leadLevel() + 3 and lib("MapAccess").canFastTravel(data, name) then
+				if low and name ~= here and Story.open(name) and low > top and low <= leadLevel() + 3 and lib("MapAccess").canFastTravel(data, name) then
 					local job = Jobs.findNextStoryJob(data, name)
 					if job and not State.findLevelLockReason(data, job) then Story.mainRoute, top = name, low end
 				end
@@ -5523,17 +6216,19 @@ function Story.marked(level)
 		if marker.compassOnly then S.goal = "Next route needs a higher trainer level" return nil end
 		local to = target.Adornee:GetAttribute("RouteLoad")
 		to = type(to) == "string" and to ~= "" and to or marker.name
+		if not Story.open(to) then S.goal = "Stopping before " .. Story.placeName(to) .. ", as you asked" return nil end
 		local row = Story.route(to)
 		local far = not Story.sameServer(to)
 		if far and not (row and Trip.can(Story.tripGoal(to))) then
-			S.goal = "Next stop is on another server: " .. tostring(row and row.DisplayName or to)
-			if due("far-" .. to, 3600) then notify("Eleons: the next quest step is on another server (" .. tostring(row and row.DisplayName or to) .. "). Levelling here for now.") end
+			S.goal = "Next stop is on another server: " .. Story.placeName(to)
+			if due("far-" .. to, 3600) then notify("Eleons: the next quest step is on another server (" .. Story.placeName(to) .. "). Levelling here for now.") end
 			return nil
 		end
 		local ok, allowed = pcall(lib("MapAccess").isPlayerAllowedInRoute, playerData(), to)
 		if ok and not allowed then Story.skip(target.Key, 60, to .. " is still locked") return nil end
 		if row and row.MinMaxLevel and row.MinMaxLevel[1] > level + 3 then Story.train(row.MinMaxLevel[1] - 2, to .. " is too strong") return nil end
 	elseif marker.kind == "npc" then
+		if marker.defeatTarget and not Story.mayFight(marker.name) then S.goal = "The story needs a trainer you have not beaten yet" return nil end
 		local foe = Story.npcLevel(marker.name)
 		-- At the level cap a loss is free: a fair chance is taken every 8 minutes while a teammate is still trained.
 		-- Live 20:17 to 20:47 nobody went near Victrious at 0.42.
@@ -5609,7 +6304,7 @@ function Story.trainer(root, level)
 		local key, state = "trainer:" .. trainer.npcId, Rematch.getState(trainer.npcId)
 		local foe = Story.npcLevel(trainer.npcId)
 		-- Talking to an ally of Victrious starts the fight with Victrious himself (live 2026-12-24 06:09:15: 982 health, three on the field).
-		local worth = foe and not string.find(trainer.npcId, "^Victrious_Ally") and state ~= "cooldown" and (state == "undefeated" or foe >= level - 8)
+		local worth = foe and not string.find(trainer.npcId, "^Victrious_Ally") and state ~= "cooldown" and (state == "undefeated" or foe >= level - 8) and Story.mayFight(trainer.npcId)
 		local fits = worth and (foe <= level + 2 or foe <= level + 8 and Story.odds(trainer.npcId) ~= nil) and not Story.outmatched(trainer.npcId)
 		-- Far ones stream in and out: 85 changes of mind between Trainer5 and the grass (live 19:05 to 19:16).
 		local at = fits and positionOf(trainer.model)
@@ -5849,6 +6544,8 @@ function Story.watchdog(level)
 		Story.skip(Story.key, 600, "no gain in 4 minutes")
 	end
 	if S.patch then S.badPatch = S.badPatch or setmetatable({}, { __mode = "k" }); S.badPatch[S.patch] = now + 600 end
+	if Job.pick and Job.pick.id then Story.bad["trainer:" .. Job.pick.id] = now + 900 end
+	Job.pick = nil
 	S.patch, S.roam, Story.cache = nil, nil, nil
 	Nav.blocked, Nav.hits, Sweep.bad = {}, {}, {}
 	stopWalk()
@@ -5858,7 +6555,7 @@ function Story.watchdog(level)
 		for _, name in lib("Data").getRouteNames() do
 			local row = Story.route(name)
 			local low = row and row.MinMaxLevel and row.MinMaxLevel[1]
-			if low and low <= level + 2 and low > bestLevel and name ~= Story.map() and Story.sameServer(name) and now > (Story.bad["stall:" .. name] or 0) then
+			if low and Story.open(name) and low <= level + 2 and low > bestLevel and name ~= Story.map() and Story.sameServer(name) and now > (Story.bad["stall:" .. name] or 0) then
 				local ok, allowed = pcall(lib("MapAccess").canFastTravel, playerData(), name)
 				if ok and allowed then best, bestLevel = name, low end
 			end
@@ -5883,6 +6580,9 @@ function Story.tick(root)
 			Story.trainTo, Story.trainFoe = 0, nil
 		end
 	end
+	if Story.goBack(level) then return true end
+	if Job.on() then return Job.tick(root, level) end
+	if (S.autoHunt or Story.main == false) and not Story.running() and not Story.recruiting() and Trip.full() and Job.eggTrip(root) then return true end
 	if S.autoHunt then
 		Story.main, Story.cache, Story.trainTo, Story.recruit = false, nil, 0, nil
 		if Story.sinking() then return grindTick(root) end
@@ -5894,7 +6594,7 @@ function Story.tick(root)
 		S.goal = nil
 		local found, fromGame
 		for _, step in ipairs({ "must", "marked", "offer", "trainer" }) do
-			if step then
+			if CFG.playStory or step == "trainer" then
 				local ok, value
 				if step == "marked" then ok, value = pcall(Story.marked, level) else ok, value = pcall(Story[step], root, level) end
 				-- Only its fights and harder maps need the levels: what it wants done right here goes on.
@@ -5912,7 +6612,9 @@ function Story.tick(root)
 		if last and Story.cacheMap == Story.map() and not fromGame and (not found or found.Key ~= last.Key) and now > (Story.bad[last.Key] or 0) and now - (Story.foundAt or 0) < 4 and Story.trainTo == 0 then found = last
 		elseif found then Story.foundAt = now end
 		Story.cache, Story.cacheUntil, Story.cacheMap = found or false, now + 1, Story.map()
-		local side = found and Story.need and Story.need.optional and found.Marker.trackerQuestId == Story.need.job
+		-- Not Story.need: on the hunt that is the hunt's own, and the goal changed sides every three seconds (a friend's logs).
+		local asked = Story.asked
+		local side = found and asked and asked.optional and found.Marker.trackerQuestId == asked.job
 		Story.main = found and not side and (found.must or found.offer and not found.last or fromGame and found.Marker.trackerQuestId ~= nil and not string.find(found.Marker.trackerQuestId, "^Daily")) or false
 		if found and Story.main then Story.mainAt = now end
 		if found and not Story.main and Story.recruiting() then found, Story.cache = nil, false; S.goal = "Catching " .. Story.recruit.species .. " for the team" end
@@ -6141,6 +6843,8 @@ local function worldTick()
 		if Story.need or Story.focused then Story.need = nil; Story.unfocus() end
 		Story.main = nil
 	end
+	if Job.wasOn and not Job.on() then Job.need, Job.pick, Story.need, Story.catch, Story.wantRun, S.patch = nil, nil, nil, nil, nil, nil end
+	Job.wasOn = Job.on()
 	local ready, blocked = worldReady()
 	if S.leaving and os.clock() < S.leaving then return end
 	S.leaving = nil
@@ -6177,8 +6881,8 @@ local function worldTick()
 	-- A hunt for a teammate also goes first: an Apex and four chests came before one look at the grass (live 16:32:41).
 	if not S.autoHunt and (not S.autoStory or Story.main == false and not Story.recruiting() and not Story.running()) then
 		-- An Apex cannot be caught, and its experience is worth nothing once the hunt is on.
-		if S.autoApex and not Story.hunting() and apexTick(root) then return end
-		if S.autoChests and chestTick(root) then return end
+		if S.autoApex and Job.side("apex") and not Story.hunting() and apexTick(root) then return end
+		if S.autoChests and Job.side("chests") and chestTick(root) then return end
 	end
 	if S.autoChests and Story.running() and Story.graceLeft() > 2 and chestTick(root) then return end
 	if S.autoStory and Story.tick(root) then return end
@@ -6217,11 +6921,12 @@ local function claimTick()
 		if Trip.arm() and due("trip-note", 60) then Trip.save() end
 	elseif Trip.armed then Trip.disarm() end
 	-- The one picked on the Hunt page is hunted as soon as the story allows it; until then autoplay simply plays on.
-	if Trip.full() and CFG.huntFor ~= "" and not S.autoHunt and S.startHunt and os.clock() > (S.aimAt or 0) then
+	if Trip.full() and CFG.mode == "all" and CFG.huntFor ~= "" and not S.autoHunt and S.startHunt and os.clock() > (S.aimAt or 0) then
 		S.aimAt = os.clock() + 60
 		S.startHunt(true)
 	end
 	Story.grow()
+	if Trip.full() then Job.lay() Job.release() end
 	if S.autoQuests and due("quests", 20) then
 		local ok, list = pcall(function()
 			return lib("QuestRules").listClaimable(Story.questViews(), {})
@@ -6244,6 +6949,8 @@ local function claimTick()
 			local done, why = request("ITEM_MAIL_COLLECT_ALL")
 			if done then S.claims = S.claims + 1 end
 			Log.info("mail ok=" .. tostring(done) .. " " .. tostring(why))
+			-- "Some items remain": the bag is full for them, and asking every five minutes changes nothing.
+			if string.find(tostring(why), "remain", 1, true) then dueAt.mail = os.clock() + 1800 end
 		end
 	end
 	if S.autoPedia and due("pedia", 60) then
@@ -6258,7 +6965,7 @@ local function claimTick()
 			end
 		end
 	end
-	if S.autoHatch and due("hatch", 15) then
+	if S.autoHatch and (due("hatch", 15) or S.hatchRefused and Story.map() == "Lobby" and due("hatch-lobby", 15)) then
 		local data, ready = playerData(), {}
 		pcall(function()
 			for slot, row in data.hatchSlots do
@@ -6268,7 +6975,7 @@ local function claimTick()
 		if #ready > 0 then
 			table.sort(ready)
 			local done, why = request("INCUBATOR_COLLECT", ready)
-			if done then S.claims = S.claims + #ready end
+			if done then S.claims, S.hatchRefused = S.claims + #ready, nil else S.hatchRefused, dueAt.hatch = true, os.clock() + 600 end
 			Log.info(string.format("hatch slots=%d ok=%s %s", #ready, tostring(done), tostring(why)))
 		end
 	end
@@ -6497,7 +7204,7 @@ local Shell
 Shell = Kit.moduleShell({
 	id = "eleons", title = "Eleons", version = BUILD_VERSION,
 	cfg = CFG, save = function() return saveConfig(true) end, conns = S.conns,
-	tabs = { "Play", "Hunt", "Settings" }, keep = { folder },
+	tabs = { "Play", "Task", "Hunt", "Settings" }, keep = { folder },
 	onUnload = function()
 		local handle = getgenv()[GKEY]
 		if handle and type(handle.destroy) == "function" then return handle.destroy() end
@@ -6572,17 +7279,117 @@ function S.stopHunt(why)
 	Log.info("hunt over: " .. S.huntSays)
 	if why then notify(why) end
 end
+S.TASKS = {
+	{ id = "all", label = "Everything", desc = "Story, quests, then rare Eleons" },
+	{ id = "trainer", label = "Level up my trainer", desc = "Stops at the level below" },
+	{ id = "team", label = "Level up my team", desc = "Keeps your six; stops when all of them have the level below" },
+	{ id = "money", label = "Make money", desc = "Bosses, quests, trainers and chests that pay credits" },
+	{ id = "quests", label = "Daily and weekly quests", desc = "Does every open one, then levels until new ones come" },
+	{ id = "craft", label = "Craft an item", desc = "Gathers what it needs, crafts it and stops" },
+	{ id = "npc", label = "Farm a trainer", desc = "Fights one trainer whenever he is ready" },
+}
+function S.setTask(mode)
+	if mode ~= "all" and S.autoHunt then S.stopHunt() end
+	if mode ~= CFG.mode then Log.info("task -> " .. mode) end
+	CFG.mode = mode
+	Job.reset()
+	S.aimAt, dueAt.study = 0, nil
+	saveConfig()
+end
+function S.taskText()
+	local label = ""
+	for _, row in ipairs(S.TASKS) do if row.id == CFG.mode then label = row.label end end
+	local text = label .. (S.jobNote and "  •  " .. S.jobNote or "") .. (S.jobRate and "  •  " .. S.jobRate or "")
+	return CFG.mode ~= "all" and not Trip.full() and not S.jobNote and text .. "  •  switch on Autoplay to start" or text
+end
 local play = Shell.page("Play")
 W.section(play, "Autoplay")
-W.toggle(play, { label = "Autoplay", desc = "Plays the whole game from where you are, then hunts rare Eleons", fullRow = true, stateText = true,
+W.toggle(play, { label = "Autoplay", desc = "Plays the whole game from where you are, or the one thing picked under Task", fullRow = true, stateText = true,
 	get = function() return Trip.full() or S.autoHunt end,
 	set = function(value) S.fullAutoplay(value) end })
 W.section(play, "Right now")
 W.statusRow(play, function() return "Doing: " .. S.status end)
 W.statusRow(play, function() return "Goal: " .. (S.goal or "none") end)
+W.statusRow(play, function() return "Task: " .. S.taskText() end)
 W.statusRow(play, function() return "Battle: " .. S.battleStatus end)
-W.statusRow(play, function() return "Rare hunt: " .. (S.huntNote and (S.huntStage or "") .. "  •  " .. S.huntNote or "starts when the story is done") end)
-W.statusRow(play, function() return string.format("Battles %d  •  Wins %d  •  Caught %d  •  Claims %d", S.battles, S.wins, S.caught, S.claims) end)
+W.statusRow(play, function() return "Rare hunt: " .. (CFG.mode ~= "all" and "off while a task is picked" or S.huntNote and (S.huntStage or "") .. "  •  " .. S.huntNote or "starts when the story is done") end)
+W.statusRow(play, function() return string.format("Battles %d  •  Wins %d  •  Caught %d  •  Claims %d", S.battles, S.wins, S.caught, S.claims) .. (S.released and "  •  Released " .. S.released or "") end)
+
+local taskPage = Shell.page("Task")
+W.section(taskPage, "What should Autoplay do?")
+W.statusRow(taskPage, function() return S.taskText() end)
+W.picker(taskPage, { placeholder = "Search tasks...", height = 300, refresh = 30, empty = "",
+	items = function() return S.TASKS end,
+	get = function() return CFG.mode end,
+	set = function(mode) S.setTask(mode) end })
+W.section(taskPage, "Goals")
+W.number(taskPage, { label = "Stop at level", key = "goalLevel", min = 2, max = 60, get = function() return CFG.goalLevel end, set = function(value) CFG.goalLevel = math.floor(value); saveConfig() end })
+W.number(taskPage, { label = "Stop at credits (0 = never)", key = "goalMoney", min = 0, max = 10000000, get = function() return CFG.goalMoney end, set = function(value) CFG.goalMoney = math.floor(value); saveConfig() end })
+keep(taskPage, "alsoQuests", "Quests while making money", "Daily and weekly quests pay credits too")
+W.section(taskPage, "How far may it go?")
+keep(taskPage, "playStory", "Play the story", "Off: no quests are taken and the story stays where it is")
+keep(taskPage, "newTrainers", "Fight new trainers", "Off: only trainers you have beaten before")
+W.picker(taskPage, { placeholder = "Search places...", height = 220, refresh = 10, empty = "Waiting for the game",
+	items = function()
+		local list = asGame(function()
+			local out = {}
+			for name, at in Job.ORDER do
+				if at > 0 and Story.route(name) then out[#out + 1] = { id = name, label = Story.placeName(name), desc = "Go no further than this", at = at } end
+			end
+			return out
+		end) or {}
+		table.sort(list, function(a, b) return a.at < b.at or a.at == b.at and a.label < b.label end)
+		table.insert(list, 1, { id = "", label = "No limit", desc = "Go wherever the game lets you" })
+		return list
+	end,
+	get = function() return CFG.stopAt end,
+	set = function(name) CFG.stopAt = name; Job.pick = nil; saveConfig() end })
+W.section(taskPage, "Item to craft")
+W.number(taskPage, { label = "How many", key = "craftCount", min = 1, max = 99, get = function() return CFG.craftCount end, set = function(value) CFG.craftCount = math.floor(value); Job.plan = nil; saveConfig() end })
+W.picker(taskPage, { placeholder = "Search items...", height = 260, refresh = 10, empty = "Waiting for the game",
+	items = function()
+		local list = asGame(function()
+			local out = {}
+			for item, entry in playerData() and Story.recipes().item or {} do
+				local price = {}
+				for _, part in ipairs(entry.price) do price[#price + 1] = part.n .. " " .. Job.itemName(part.item) end
+				out[#out + 1] = { id = item, label = Job.itemName(item), desc = table.concat(price, ", ") }
+			end
+			return out
+		end) or {}
+		table.sort(list, function(a, b) return a.label < b.label end)
+		return list
+	end,
+	get = function() return CFG.craftItem end,
+	set = function(item) CFG.craftItem, Job.plan, Job.pick = item, nil, nil; S.setTask("craft") end })
+W.section(taskPage, "Trainer to farm")
+W.picker(taskPage, { placeholder = "Search trainers...", height = 260, refresh = 10, empty = "Waiting for the game",
+	items = function()
+		local list = asGame(function()
+			local out = {}
+			for id, row in playerData() and Job.book() or {} do
+				local loot = {}
+				for item, n in Job.awards(id) do loot[#loot + 1] = (n >= 1 and math.floor(n + 0.5) .. " " or "") .. Job.itemName(item) end
+				table.sort(loot)
+				out[#out + 1] = { id = id, label = string.format("%s (Lv %d)", row.name, row.level), at = row.level,
+					desc = Story.placeName(row.map) .. "  •  " .. (#loot > 0 and table.concat(loot, ", ", 1, math.min(4, #loot)) or "Experience") }
+			end
+			return out
+		end) or {}
+		table.sort(list, function(a, b) return a.at < b.at or a.at == b.at and a.id < b.id end)
+		return list
+	end,
+	get = function() return CFG.farmNpc end,
+	set = function(id) CFG.farmNpc, Job.pick = id, nil; S.setTask("npc") end })
+W.section(taskPage, "Eggs and storage")
+keep(taskPage, "eggs", "Hatch eggs", "Takes eggs to the incubator in the Lobby and collects them")
+W.toggle(taskPage, { label = "Release spare Eleons", desc = "Common ones caught from now on; keeps the best of each. Cannot be undone", key = "release", fullRow = true, stateText = true,
+	get = function() return CFG.release end,
+	set = function(value)
+		CFG.release, CFG.releaseFrom = value, value and os.time() or 0
+		saveConfig()
+		Log.info("release spare Eleons -> " .. tostring(value))
+	end })
 
 local hunt = Shell.page("Hunt")
 W.section(hunt, "What should Autoplay hunt?")
@@ -6616,6 +7423,7 @@ W.picker(hunt, { placeholder = "Search Eleons...", height = 380, refresh = 3, em
 		if species == CFG.huntFor then return end
 		if S.autoHunt then S.stopHunt() end
 		CFG.huntFor, S.huntSays, S.aimAt = species, nil, 0
+		if species ~= "" and CFG.mode ~= "all" then S.setTask("all") end
 		saveConfig()
 	end })
 
@@ -6646,7 +7454,7 @@ W.button(settings, "Reload module", "Remounts this module from disk", function()
 end, true)
 W.note(settings, "Everything you switched on comes back after a reload or a new session on this account. K unloads the module.")
 
-for _, page in ipairs({ play, hunt, settings }) do page.CanvasSize = UDim2.fromOffset(0, Kit.height(page)) end
+for _, page in ipairs({ play, taskPage, hunt, settings }) do page.CanvasSize = UDim2.fromOffset(0, Kit.height(page)) end
 Shell.ready()
 -- HUB_UI_END
 H.hideBind(function() panel.Visible = not panel.Visible end)
