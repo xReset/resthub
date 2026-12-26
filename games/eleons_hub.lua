@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-26.1 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-26.2 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-26.1"
+local BUILD_VERSION = "2026-12-26.2"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -2573,7 +2573,15 @@ end
 -- Grass that could not be reached, by its sheet id: the models stream in and out, and the task has to know it too.
 -- Learning Cut opens it again.
 Story.shutGrass = {}
+-- The cave of Route 1 opens when its vines are cut, and the game keeps a tag for that (3943 CutVineTag, 2505). Knowing Cut is not enough.
+function Story.caveOpen()
+	local ok, has = pcall(function() return lib("Tags").GetTag(playerData(), "CutVine_Route1_Cave") or lib("Tags").GetEphemeralTag(playerData(), "CutVine_Route1_Cave") end)
+	return ok and has == true
+end
 function Story.grassShut(id)
+	-- Outside it Route 1 ends at Lv 12. The Lv 26-28 grass is in there: a friend's log, 23:21:55 and 23:22:46, no way at 172,59,-215.
+	local row = id and (lib("Sheets").GrassSpawns or {})[id]
+	if row and (tonumber(row.MinLevel) or 0) >= 20 and type(row.RouteName) == "table" and table.find(row.RouteName, "G1_1_Forest_1") and not Story.caveOpen() then return true end
 	local shut = id and Story.shutGrass[id]
 	return shut ~= nil and os.clock() < shut.till and shut.cut == Story.canCut()
 end
@@ -3100,11 +3108,11 @@ end
 
 local apexTried, apexFails = {}, {}
 -- Timburnal lives in the cave of Route 1, behind its vines (dump: Vines_Route1_Cave at 186,57,-207; walks to it ended at 175,66,-216).
-Story.APEXCUT = { Route01_Timburnal = true }
+Story.CAVEAPEX = { Route01_Timburnal = true }
 -- 3700 getPersonalAvailability: trainer level, story quest and own cooldown. The model says none of this for the ones that wake
 -- at night: "Challenge locked" and "Rematch in" both leave IsAsleep false.
 function Story.apexOpen(spawn, row)
-	if Story.APEXCUT[spawn] and not Story.canCut() then return false end
+	if Story.CAVEAPEX[spawn] and not Story.caveOpen() then return false end
 	if not row then return true end
 	if row.RequiredPlayerLevel and (Story.level() or 999) < row.RequiredPlayerLevel then return false end
 	local Respawn = lib("ApexRespawn")
@@ -6430,6 +6438,8 @@ function Story.hunt(root, target, pos)
 	setStatus((seen and "Quest: fighting " or "Quest: looking for ") .. S.goal)
 	local id = seen and model:GetAttribute("EntityId")
 	local apex = seen and model:GetAttribute("IsApex") and type(id) == "string"
+	local spawn = apex and model:GetAttribute("ApexSpawnId")
+	if spawn and not Story.apexOpen(spawn, (lib("Sheets").ApexSpawns or {})[spawn]) then Story.skip(target.Key, 600, "this Apex is not open yet") return true end
 	local there = walkTo(pos, apex and 12 or seen and 1.5 or 10, 12)
 	if there == false then Story.skip(target.Key, 300, "no way there") return true end
 	if seen then Story.emptyAt = nil end
@@ -6651,7 +6661,7 @@ function Story.tick(root)
 	Story.watchdog(level)
 	Story.study()
 	if due("progress", 600) then
-		Log.info(string.format("progress map=%s trainer=%s top=%d battles=%d wins=%d on-the-way=%d detours=%d dodges=%d caught=%d claims=%d goal=%s", tostring(Story.map()), tostring(Story.level()), level, S.battles, S.wins, S.bumps or 0, Nav.detours, Nav.dodges, S.caught, S.claims, tostring(S.goal)))
+		Log.info(string.format("progress map=%s trainer=%s top=%d battles=%d wins=%d on-the-way=%d detours=%d dodges=%d caught=%d claims=%d cut=%s cave=%s goal=%s", tostring(Story.map()), tostring(Story.level()), level, S.battles, S.wins, S.bumps or 0, Nav.detours, Nav.dodges, S.caught, S.claims, tostring(Story.canCut()), tostring(Story.caveOpen()), tostring(S.goal)))
 	end
 	if Story.trainTo > 0 and (level >= Story.trainTo or level >= 100 or now > (Story.trainUntil or 0)) then Story.trainTo = 0 end
 	-- The trainer the levels were for is beaten: go on. Live 19:00 to 19:16 the next boss waited for levels nobody needed.
