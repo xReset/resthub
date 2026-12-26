@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-26.3 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-26.4 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-26.3"
+local BUILD_VERSION = "2026-12-26.4"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -122,7 +122,7 @@ local CFG = {
 	avoidMobs = true, sprint = true,
 	antiAfk = true,
 	-- choices and pacing: persist
-	battleSpeed = 6, thinkDelay = 0.4, engineMs = 250,
+	battleSpeed = 6, thinkDelay = 0.15, engineMs = 250,
 	healAt = 45, catchAt = 35, watch = "",
 	-- the rung-6 toggles the user left on, and whose account that was
 	autoOn = "", autoUser = "", draft = "",
@@ -1102,6 +1102,9 @@ local function rules()
 end
 
 local current = {}
+-- 0412 gives a cue up only after 3 x its length / speed: at 20x the last hit still held every won battle for 1.5 s and each
+-- health bar for 0.3 s (live 2026-12-26: 2.9 s of a 7.9 s cycle). Nothing is left to decide there, so it plays far faster.
+local ENDING_SPEED = 600
 local Job = {}
 local Story = { bad = {}, used = {}, trainTo = 0, losses = {}, book2 = {}, cuts = setmetatable({}, { __mode = "k" }) }
 -- `behind` is for the top wild level of a route; what was caught there may be some levels lower (`box`).
@@ -1315,6 +1318,15 @@ local function battleTick()
 			local startedAt, skippedBefore, battleRef = os.clock(), S.skipped, current
 			current.credits = Story.credits()
 			current.met = os.clock() - (Story.passing or -10) < 1.5
+			-- Fired before the entry's first cue starts, which is when its time limit is fixed.
+			if session.EntryStarted then
+				current.entryConn = session.EntryStarted:Connect(function(entry)
+					if S.alive and S.autoBattle and CFG.fastBattles and session.Role ~= "Spectator" and entry and entry.Stop == "ended" then
+						battleRef.ending = true
+						pcall(function() session:SetSpeed(ENDING_SPEED) end)
+					end
+				end)
+			end
 			current.conn = session.Ended:Connect(function(outcome, view)
 				local seat = view and view.Seats and view.Seats[session.Seat]
 				local won = seat ~= nil and view.WinningSide == seat.Side
@@ -1359,7 +1371,7 @@ local function battleTick()
 		-- Nothing is left to decide once the last entry is in: play it out at full speed.
 		pcall(function()
 			local entries = session:Entries()
-			if entries[#entries].Stop == "ended" then current.ending = true; session:SetSpeed(LIMITS.battleSpeed[2]) end
+			if entries[#entries].Stop == "ended" then current.ending = true; session:SetSpeed(ENDING_SPEED) end
 		end)
 	end
 	if CFG.instantTurns and not current.noFollow then
@@ -2753,7 +2765,7 @@ end
 -- On the hunt a town is two short trips away: 4 seconds from travel to healed (live 23:56:27), against 20 to 60 on foot.
 function Story.townHeal()
 	local here = Story.route(Story.map())
-	if not Story.hunting() or Story.main or Story.running() or Story.inPuzzle() or here and here.IsTown or not due("town-heal", 30) then return false end
+	if not (Story.hunting() or Job.on()) or Story.main or Story.running() or Story.inPuzzle() or here and here.IsTown or not due("town-heal", 30) then return false end
 	for _, name in lib("Data").getRouteNames() do
 		local row = Story.route(name)
 		if row and row.IsTown and Story.travel(name, "heal in town") then return true end
@@ -3085,6 +3097,8 @@ local function chestTick(root, tour)
 		-- times a second (live 2026-12-23 06:25:28), and the walk to a trainer started over each time.
 		local range = tour and 6000 or id and id == Story[slot] and 400 or 200
 		-- On the rare hunt a berry is worth no walk. In a run only the seconds no fight can start in are free.
+		-- Chests give no experience: a level task only takes the ones on its way (16 of 129 minutes went into such walks, 2026-12-26).
+		if not tour and id and id ~= Story[slot] and Job.is("trainer", "team") then range = 60 end
 		if hunting and not tour then range = id and Story.chestPay(id) > 0 and (Story.running() and math.min(40, grace * 10) or 70) or 0 end
 		if tour and d and (Story.chestPay(id) == 0 or Story.CHESTMAPS[string.sub(id, 1, 5)] ~= Story.map()) then d = nil end
 		if tour and d and os.clock() > math.max(chestTried[id] or 0, Story.bad["chest:" .. id] or 0) and chestReady(id) then ready[#ready + 1] = { id = id, pos = pos } end
@@ -5348,6 +5362,14 @@ function Job.ready(row)
 		and (here or Story.sameServer(row.map) and Story.reach(row.map) and now > (Story.bad["travel:" .. row.map] or 0))
 		and row.level <= leadLevel() + 4 and not Story.outmatched(row.id)
 end
+-- In Route Survival the next fight can start 3 s after the last one instead of 7 (live 2026-12-26: 5.0 s between battles
+-- against 10.5 s outside), and a lost run heals the team for nothing. So levelling in the grass is done in runs.
+Job.RUNGAP = 5
+function Job.runs(route)
+	if route ~= "G1_2_Forest" and route ~= "G1_3_Cave_Boss" then return false end
+	if due("job-runs", 10) then Job.runsOpen = Story.survivalDone() end
+	return Job.runsOpen == true
+end
 -- The open route whose grass is worth most per fight. `value(species, level)` is asked for every row of its table.
 function Job.grass(value)
 	local night, best, open, now = Lighting.ClockTime < 6 or Lighting.ClockTime >= 18, nil, {}, os.clock()
@@ -5363,7 +5385,7 @@ function Job.grass(value)
 					open[route] = route == Story.map() or Story.sameServer(route) and Story.reach(route) and now > (Story.bad["travel:" .. route] or 0) or false
 				end
 				-- A trip costs time, and two routes that pay the same must not take turns.
-				local rate = sum * (route == Story.map() and 1 or 0.85) / (Job.pace.wild + Job.GAP)
+				local rate = sum * (route == Story.map() and 1 or 0.85) / (Job.pace.wild + (Job.runs(route) and Job.RUNGAP or Job.GAP))
 				if open[route] and (not best or rate > best.rate) then best = { map = route, rate = rate, level = level } end
 			end
 		end
@@ -5462,6 +5484,8 @@ function Job.level(root, who, why)
 		S.goal = (why or "Levelling") .. ": Apex"
 		return true
 	end
+	-- Story.survive presses Ready once the team is fit; until then it is plain grass.
+	Story.wantRun = pick and not pick.id and pick.map == Story.map() and not Story.running() and Job.runs(pick.map) and pick.map or nil
 	return Job.act(root, pick, why or "Levelling")
 end
 -- The lowest of the six, and its id.
@@ -5487,7 +5511,7 @@ function Job.modes.team(root)
 	S.jobNote = string.format("Lowest of the team is level %d of %d", low, goal)
 	-- The one in front gets twice as much, so the weakest leads wherever it can win.
 	local info, pick = S.patch and S.patch:IsDescendantOf(workspace) and patchInfo(S.patch), Job.pick
-	local foe = pick and (pick.id and pick.level + 2 or info and info.MaxLevel)
+	local foe = pick and (pick.id and pick.level + 2 or info and info.MaxLevel + (Story.running() and tonumber(Story.run.Rank) or 0))
 	Job.want({ lead = foe and foe <= low + 1 and id or nil, mark = "team" })
 	return Job.level(root, "team", "Team level")
 end
@@ -7299,6 +7323,7 @@ local function destroy()
 	pcall(Nav.save)
 	if current.session then pcall(function() current.session:SetSpeed(1) end) end
 	if current.conn then pcall(function() current.conn:Disconnect() end) end
+	if current.entryConn then pcall(function() current.entryConn:Disconnect() end) end
 	for _, conn in ipairs(S.conns) do pcall(function() conn:Disconnect() end) end
 	S.conns = {}
 	for target in table.clone(marks) do dropMark(target) end
