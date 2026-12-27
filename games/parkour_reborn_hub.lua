@@ -1,0 +1,1863 @@
+-- PARKOUR Reborn Hub v2026-12-27.11 (2026-12-27)
+-- Changelog: .11 Trials stop at the first finish the server does not save, instead of repeating it.
+-- .10 Quests tab: Auto quests does every story step it can, and Auto ability trials finishes each trial once.
+-- .9 Shops tab: teleport to any shop keeper or character. It learns which ones buy valuables.
+-- .8 Auto collect is faster: takes everything in reach at once, and waits only as long as the server needs.
+--   Keeps the last 50 bag places for Rare loot, and goes on with gear and unlocks when the bag is full.
+-- .7 Auto collect order: gear, permanent unlocks (abilities, transceivers, XP routers), Rare and up while
+--   it explores, and Uncommon and Common only once the whole map is seen.
+-- .6 Auto collect works while it explores: known gear spots first, then loot and new places in turn.
+--   It teleports instead of asking for far areas, because that shows five times as far. Found gear spots are saved.
+--   New: Auto craft builds and upgrades gear from your parts, and says what is missing.
+-- .5 Auto collect: scans the map, then teleports to loot, rarest first. Always starts off.
+-- .4 Loot ESP shows the rarity of items and gifts by colour and name, and marks gear parts and common items.
+--   New: unused XP routers, respawn transceivers and ability unlocks.
+-- .3 Free grapple uses the real Grappler's rope, sounds, animations and pull physics; swing option.
+--   Player and loot ESP over the whole map. Every switch works in races and time trials; pausing there is optional.
+--   Perfect timing also makes edge jumps full long jumps, and holding Jump leaps off edges by itself.
+-- .2 Worker no longer dies after a game call, and restarts if it stalls. Endless climbs keep rising.
+-- .1 Five switches: Max speed, Endless moves, Perfect timing, Better Grappler, Free grapple.
+--   Natural speed raises the game's own speed curve. Optimal settings changes the game's saved settings.
+-- The game runs its framework inside ReplicatedFirst.GameActor, so the features run there
+-- through run_on_actor; this file owns the page, the saved settings and the bridge.
+-- Rungs 2/5: writes the client's own movement tables and velocity. Prints nothing. Rung 6 only when
+-- "Optimal settings" or "Restore my settings" is pressed: the settings menu's own updateSetting call
+-- (0318:378, 0508:3672), once per changed setting. Never sent on boot. Auto collect presses the
+-- game's own prompts (collectItem, 0492:445) and uses its own teleport (0305:1621), so it boots off. Auto craft makes the
+-- crafting menu's own craftItem call (0316:462), so it boots off too. Auto quests and Auto ability trials talk,
+-- deliver, race and buy through the game's own calls (0327:417, 0468:124-262, 0353:62-80, 0466:612), so they boot off. The server still sees the motion, and the game's own ParkourTelemetry samples speed,
+-- moves and gear (0473:1040-1330). That reporting is left untouched, so this is not hidden.
+-- Proof, dump 11639495622/2026-12-27T08-35-24Z: speed 0305:1642,1660,3206,4025;
+-- ammo 0305:1148,2376; cooldowns 0470:240-293,3521,4689; wall checks 0470:3001,3059,6100-6250;
+-- wall boost 0470:3196,6426; game's own auto-roll window 0470:1029, fall damage 0470:1109-1160;
+-- grappler 0422:227-275,2358,3100,3383-4130; rope swing 0548:15-80; velocity 0540:83; race mode 0328:237;
+-- walk speed curve 0305:1642-1660,3935-4026.
+-- Re-inject safe: self-teardown on load; F8 = all OFF; End = unload.
+local BUILD_VERSION = "2026-12-27.11"
+local EXPECTED_GAME, EXPECTED_PLACE = 4126908979, 11639495622
+if game.GameId ~= EXPECTED_GAME and game.PlaceId ~= EXPECTED_PLACE then return end
+local G, GKEY = getgenv(), "__PARKOUR_REBORN_HUB"
+local HOST = G.__R3ST_HOST
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local Http = game:GetService("HttpService")
+local okLog, factory = pcall(function() return loadfile("log.lua")() end)
+if not okLog or type(factory) ~= "function" then return end
+local Log = factory("parkour_reborn_hub", {print = false})
+if G[GKEY] and G[GKEY].destroy then pcall(G[GKEY].destroy) end
+if not (HOST and HOST.ui) then Log.info("Hub host required"); return end
+local Kit = HOST.ui
+if Kit.SHELL_CONTRACT ~= "1" then Log.info("Unsupported shell contract"); return end
+
+local DEFAULTS = {MaxSpeed = false, TopSpeed = 32, Natural = false, NaturalBoost = 10, Endless = false, Perfect = false, BetterGrappler = false,
+    FreeGrapple = false, FreeKey = "G", FreeSpeed = 200, FreeRange = 300, FreeSwing = false, RacePause = false, PlayerESP = false, LootESP = false, CommonESP = true, PlacesESP = false, AutoCollect = false, AutoCraft = false, AutoQuest = false, AutoTrials = false, QuestSpend = true, Before = {}}
+local LIMITS = {TopSpeed = {32, 80}, NaturalBoost = {5, 30}, FreeSpeed = {30, 400}, FreeRange = {50, 1000}}
+local FEATURES = {"MaxSpeed", "Natural", "Endless", "Perfect", "BetterGrappler", "FreeGrapple"} -- These run in the worker.
+local VISUALS = {"PlayerESP", "LootESP", "PlacesESP"}
+-- Only settings with a clear winner. Auto Parkour, FOV, camera, sound and privacy stay the player's choice.
+local OPTIMAL = {
+    MomentumUsage = 20, AimAssist = true, -- full speed cap 0305:3206; wider grapple aim 0422:2630
+    SpeedShakeIntensity = 0, TiltIntensity = 0, JumpTilt = false, CompassSway = false, -- steady view
+    DepthOfField = false, AccessoryVFX = false, -- no blur; own particles hidden in first person 0541:866
+    Shadows = false, FakeShadows = false, WeatherEffects = false, EnableSnow = false, ExperimentalMeshSnow = false,
+    EnvironmentTween = false, DetailFPS = 10, DistrictStreamingMode = 1, -- less drawing and background work
+}
+local CONFIG_FILE = "parkour_reborn_config.json"
+local CFG = table.clone(DEFAULTS)
+CFG.Before = {}
+local function validKey(name)
+    if name == "F8" or name == "End" or name == "RightShift" or name == "Unknown" then return nil end
+    local ok, code = pcall(function() return Enum.KeyCode[name] end)
+    return ok and code or nil
+end
+local okConfig, saved = pcall(function() return Http:JSONDecode(readfile(CONFIG_FILE)) end)
+if okConfig and type(saved) == "table" then
+    for key, default in pairs(DEFAULTS) do
+        local value = saved[key]
+        if type(value) == type(default) then
+            if type(value) == "number" then
+                if value == value then CFG[key] = math.clamp(value, LIMITS[key][1], LIMITS[key][2]) end
+            elseif type(value) == "table" then
+                for id, old in pairs(value) do
+                    if OPTIMAL[id] ~= nil and type(old) == type(OPTIMAL[id]) then CFG.Before[id] = old end
+                end
+            elseif key ~= "FreeKey" or value == "" or validKey(value) then CFG[key] = value end
+        end
+    end
+end
+
+CFG.AutoCollect, CFG.AutoCraft, CFG.AutoQuest, CFG.AutoTrials = false, false, false, false -- They make the server act, so they never resume by themselves.
+
+-- Runs inside GameActor, where shared.modules is the game's live framework (0280:80).
+-- Every changed field keeps its original and is put back only while we still own it.
+local WORKER = [==[
+local bridge = ...
+task.synchronize()
+local G, KEY = getgenv(), "__PARKOUR_REBORN_WORKER"
+if G[KEY] then pcall(G[KEY].destroy) end
+local Http = game:GetService("HttpService")
+local UIS = game:GetService("UserInputService")
+local W = {closed = false}
+local owned, wanted, cfg, raw = {}, {}, {}, nil
+local hook, heldBefore, tickCount, hookNote, hookReadyAt, waiting = nil, false, 0, "", 0, false
+local dropHook
+local leapFrom, leapJump, leaped = nil, nil, 0
+G[KEY] = W
+
+local function patch(tbl, key, value)
+    if type(tbl) ~= "table" then return end
+    local now = rawget(tbl, key)
+    local fields = owned[tbl]
+    local row = fields and fields[key]
+    if not row then
+        if now == nil then return end
+        if not fields then fields = {}; owned[tbl] = fields end
+        row = {before = now}; fields[key] = row
+    elseif now ~= row.applied then
+        row.before = now -- The game wrote a new base value, for example after a gear change.
+    end
+    if type(value) == "function" then value = value(row.before) end
+    if type(value) ~= type(row.before) then fields[key] = nil; return end
+    tbl[key] = value; row.applied = value
+    wanted[row] = true
+end
+local function sweep()
+    for tbl, fields in pairs(owned) do
+        for key, row in pairs(fields) do
+            if not wanted[row] then
+                if tbl[key] == row.applied then tbl[key] = row.before end
+                fields[key] = nil
+            end
+        end
+        if next(fields) == nil then owned[tbl] = nil end
+    end
+    table.clear(wanted)
+end
+local function release()
+    table.clear(wanted); sweep(); dropHook()
+end
+function W.destroy()
+    if W.closed then return end
+    W.closed = true; release()
+    if W.stopQuests then W.stopQuests() end
+    if W.render then W.render:Disconnect() end
+    if G[KEY] == W then G[KEY] = nil end
+end
+local function times(factor)
+    return function(before) return before * factor end
+end
+
+-- One button press. Each item is {value = new, expect = only change it from this}.
+local function applySettings(request)
+    local reply = {id = request.id, restore = request.restore, before = {}, failed = 0, changed = 0}
+    local function answer(done)
+        reply.done = done
+        task.wait() -- Calls into the game can take away access to the bridge until the next frame.
+        if bridge.Parent then bridge:SetAttribute("Reply", Http:JSONEncode(reply)) end
+    end
+    local M = rawget(shared, "modules") or rawget(getrenv().shared, "modules")
+    local data = M and M.data
+    if not (data and data.settings and data.updateSetting) then reply.error = true; answer(true); return end
+    local send = {}
+    for id, item in pairs(request.items) do
+        local now = data.settings[id]
+        if type(now) ~= type(item.value) then reply.failed += 1
+        elseif now ~= item.value and (item.expect == nil or now == item.expect) then
+            reply.before[id] = now; send[id] = item.value; reply.changed += 1
+        end
+    end
+    answer(false) -- The old values are stored before anything is sent.
+    task.wait(0.5)
+    for id, value in pairs(send) do
+        if W.closed or not bridge.Parent then return end
+        data.updateSetting(id, value)
+        task.wait(0.15) -- Also gives the bridge back.
+    end
+    local deadline = tick() + 3
+    local waiting
+    repeat
+        waiting = 0
+        for id, value in pairs(send) do if data.settings[id] ~= value then waiting += 1 end end
+        if waiting > 0 then task.wait(0.1) end
+    until waiting == 0 or tick() > deadline or W.closed
+    reply.failed += waiting; answer(true)
+end
+
+-- Free grapple: the real Grappler's throw, rope, pull and swing (0422:3158-4130) without the gear.
+-- Local only: no remotes, and the gear's active/swinging flags stay untouched because telemetry reads them.
+local helpers, helpersFor = {}, nil
+local function cosmetic(fn, ...) -- A missing sound or animation must never stop the movement.
+    task.spawn(pcall, fn, ...)
+end
+local function play(M, name) cosmetic(function() M.animation[name]:Play() end) end
+local function stopAnim(M, name) cosmetic(function() M.animation[name]:SafeStop() end) end
+local function groupSound(M, name) cosmetic(function() M.sound:PlayLocalGroupSound(name, "game") end) end
+local function findHelpers(grappler)
+    if helpersFor == grappler then return end
+    helpersFor = grappler; helpers = {}
+    pcall(function()
+        for _, value in pairs(debug.getupvalues(grappler.throw)) do
+            if type(value) == "function" then helpers[debug.info(value, "n")] = value end
+        end
+    end)
+end
+local function handPosition(actor)
+    local ok, value = pcall(function() return helpers.getLocalFireSpotPosition() end)
+    if ok and typeof(value) == "Vector3" then return value end
+    local hand = actor.character:FindFirstChild("LeftHand") or actor.character:FindFirstChild("Left Arm") or actor.rootpart
+    return hand.Position
+end
+local function anchor(state)
+    return state.part.Parent and (state.part.CFrame * state.offset).Position or nil
+end
+local function augment(velocity, push) -- 0521:215
+    local unit = velocity.Magnitude > 0 and velocity.Unit or Vector3.new(0, 0, 0)
+    local total = unit * math.max(0, velocity.Magnitude - push.Magnitude) + push
+    return total.Unit * math.max(push.Magnitude, velocity.Magnitude)
+end
+local function fly(actor, velocity, state)
+    actor.humanoid:SetVelocity(velocity)
+    actor.velocity = velocity
+    actor.humanoid:SetState(state or "Falling")
+    actor.ground = false; actor.air = true
+end
+local function showRope(state, spring, rope)
+    local grappler = state.grappler
+    grappler.displaySpring.Visible = spring
+    grappler.displayRope.Visible = rope
+end
+local function drawRope()
+    local state = hook
+    if not state or state.phase == "windup" then return end
+    local target = anchor(state)
+    if not target or not state.actor.character.Parent then return end
+    local from = handPosition(state.actor)
+    if state.phase == "flight" then
+        target = from:Lerp(target, math.clamp((tick() - state.at) / state.flight, 0, 1))
+    end
+    local grappler = state.grappler
+    grappler.a0.WorldPosition = from; grappler.a1.WorldPosition = target
+    grappler.displayRope.Length = math.max(0, (target - from).Magnitude - 2)
+end
+W.render = game:GetService("RunService").RenderStepped:Connect(function() pcall(drawRope) end)
+-- how: nil drops and keeps the speed, "pull" is the Grappler's tap, "launch" its boost on arrival.
+function dropHook(how)
+    local state = hook
+    if not state then return end
+    hook = nil; hookReadyAt = tick() + (cfg.Endless and 0 or 0.3)
+    local M, actor, grappler = state.M, state.actor, state.grappler
+    if state.phase == "swing" then pcall(function() grappler.jrap:Detach() end) end
+    if state.loop then pcall(function() state.loop:Destroy() end) end
+    for _, name in ipairs({"grapplethrow", "grappleswing", "grapplepullswing"}) do stopAnim(M, name) end
+    cosmetic(function() actor:SetFallAim(nil, nil, {active = false}) end)
+    local target = anchor(state)
+    if how == "pull" and target then
+        local away = target - actor.rootpart.Position
+        if away.Magnitude > 0.1 then
+            local velocity = augment(actor.velocity, away.Unit * grappler.pullForce)
+            fly(actor, velocity, actor.ground and velocity.Y > 0 and "Jumping" or "Falling")
+        end
+        play(M, state.phase == "flight" and "grapplepull" or "grappleswingend")
+    elseif how == "launch" then
+        local look = workspace.CurrentCamera.CFrame.LookVector
+        local velocity = augment(actor.velocity, look * grappler.zipPullForwardBoost + Vector3.new(0, grappler.zipPullUpBoost, 0))
+        fly(actor, velocity, velocity.Y > 0 and "Jumping" or "Falling")
+        play(M, "grappleswingend")
+        cosmetic(function() M.sound:PlaySound("zipline detach", "game") end)
+    end
+    if not pcall(function() helpers.beginLocalRetraction() end) then -- The game's own reel-in.
+        pcall(showRope, state, false, false)
+    end
+end
+
+local function throwHook(M, actor)
+    local grappler = M.gear.grappler
+    if grappler.active or (M.ui and M.ui.isMenuOpen) then return end
+    local position, frame = actor.rootpart.Position, workspace.CurrentCamera.CFrame
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {actor.character}
+    params.RespectCanCollide = true
+    local hit = workspace:Raycast(frame.Position, frame.LookVector * (cfg.FreeRange + (frame.Position - position).Magnitude), params)
+    if not hit or hit.Instance.Name == "Barrier" or (hit.Position - position).Magnitude > cfg.FreeRange then
+        hookNote = " Grapple found nothing in reach."; return
+    end
+    findHelpers(grappler)
+    hook = {M = M, actor = actor, grappler = grappler, part = hit.Instance, phase = "windup", at = tick(),
+        offset = hit.Instance.CFrame:ToObjectSpace(CFrame.new(hit.Position))}
+    hookNote = " Grapple thrown."
+    pcall(function() grappler._retractToken += 1; grappler.retracting = false end) -- Stops an earlier reel-in.
+    pcall(showRope, hook, false, false)
+    groupSound(M, "GrappleThrow"); groupSound(M, "GrappleSpring"); play(M, "grapplethrow")
+end
+local function connectHook(state, held)
+    local M, actor, grappler = state.M, state.actor, state.grappler
+    local target = anchor(state)
+    pcall(showRope, state, false, true)
+    stopAnim(M, "grapplethrow"); groupSound(M, "GrapplePull")
+    cosmetic(function()
+        local impact = game:GetService("ReplicatedStorage").Assets.VFX.GrappleImpactPart:Clone()
+        impact.Position = target; impact.Parent = workspace:FindFirstChild("RaycastIgnore") or workspace.Terrain
+        local life = 0
+        for _, emitter in impact:GetDescendants() do
+            if emitter:IsA("ParticleEmitter") then
+                life = math.max(life, emitter.Lifetime.Max)
+                emitter:Emit(math.max(1, emitter:GetAttribute("EmitAmount") or 1))
+            end
+        end
+        task.delay(life + 0.1, function() impact:Destroy() end)
+    end)
+    if M.movement.parkour.wallrun.active then M.movement:endWallrun() end
+    if not held then hookNote = " Grapple pulled."; dropHook("pull"); return end
+    state.at = tick()
+    if M.input then M.input.stickyBinds.upmove = false end
+    if cfg.FreeSwing then
+        grappler.jrap:Attach(target, state.part, cfg.FreeRange * actor.scale, "Swing")
+        state.phase = "swing"; hookNote = " Grapple swinging."
+        play(M, "grappleswing"); play(M, "grapplepullswing")
+        return
+    end
+    state.phase = "zip"; hookNote = " Grapple pulling."
+    state.start = actor.rootpart.Position; state.speed = 0
+    state.top = math.max(cfg.FreeSpeed, actor.velocity.Magnitude)
+    state.closest = math.huge; state.closestAt = tick()
+    play(M, "grapplepullswing")
+    cosmetic(function()
+        M.sound:PlaySound("zipline attach", "game")
+        local loop = M.sound:PlaySound("zipline loop", "game")
+        if hook == state then state.loop = loop elseif loop then loop:Destroy() end
+    end)
+end
+local function freeGrapple(M, actor, dt)
+    local held = cfg.FreeGrapple and cfg.FreeKey ~= "" and not UIS:GetFocusedTextBox()
+        and UIS:IsKeyDown(Enum.KeyCode[cfg.FreeKey]) or false
+    if held and not heldBefore then waiting = true elseif not held then waiting = false end
+    heldBefore = held
+    if not cfg.FreeGrapple then hookNote = ""; dropHook(); return end
+    if not actor.rootpart or not actor.humanoid then dropHook(); return end
+    if waiting and not hook and tick() >= hookReadyAt then waiting = false; throwHook(M, actor) end
+    local state = hook
+    if not state then return end
+    local target, grappler = anchor(state), state.grappler
+    if state.actor ~= actor or not target then dropHook(); return end
+    local position = actor.rootpart.Position
+    if state.phase == "windup" then
+        if tick() - state.at < grappler.windup then return end
+        state.phase = "flight"; state.at = tick()
+        state.flight = math.max(0.01, (target - position).Magnitude / actor.scale / grappler.speed)
+        pcall(drawRope); pcall(showRope, state, true, false)
+        return
+    elseif state.phase == "flight" then
+        if tick() - state.at >= state.flight then connectHook(state, held) end
+        return
+    end
+    local offset = target - position
+    local sticky = M.input and M.input.stickyBinds
+    if sticky and sticky.upmove and actor.air then
+        sticky.upmove = false; hookNote = " Grapple pulled."; dropHook("pull"); return
+    end
+    if not held then hookNote = " Grapple released."; dropHook(); return end
+    if state.phase == "swing" then
+        if not grappler.jrap.Attached then dropHook(); return end
+        cosmetic(function() actor:SetFallAimDirection(offset, {active = true, stiffness = 8}) end)
+        return
+    end
+    local distance = offset.Magnitude
+    if distance <= grappler.zipPullFinishDistance * actor.scale then
+        hookNote = " Grapple arrived."; dropHook("launch"); return
+    end
+    if distance < state.closest - 1 then state.closest = distance; state.closestAt = tick() end
+    if tick() - state.closestAt > 0.6 then hookNote = " Grapple blocked."; dropHook(); return end
+    -- Same pull as the upgraded Grappler: builds from your own speed and stays on the rope line (0422:4024-4050).
+    local line = target - state.start
+    local direction = line.Magnitude > 0.001 and line.Unit or offset.Unit
+    local along = math.clamp((position - state.start):Dot(direction), 0, line.Magnitude)
+    local correction = (state.start + direction * along - position) * grappler.zipPullLineStiffness / actor.scale
+    local speed = math.max(state.speed, actor.velocity.Magnitude)
+    if state.speed == 0 then speed += grappler.zipPullSpeedAdditive end
+    state.speed = math.min(speed + grappler.zipPullAcceleration * dt, state.top)
+    fly(actor, direction * state.speed + correction)
+    cosmetic(function() actor:SetFallAimDirection(offset, {active = true, stiffness = 14}) end)
+    if state.loop then
+        local ratio = math.clamp(state.speed / grappler.zipPullSpeed, 0, 1.4)
+        state.loop.PlaybackSpeed = ratio * 0.45 + 0.85; state.loop.Volume = math.clamp(ratio, 0.25, 1.25)
+    end
+end
+
+-- jump() gives the full long jump when the dash is "afterboosted" at an edge (0470:798-841). Set that state
+-- for the moment it reads it, then put it back. Without the ability the game's own shorter edge jump plays.
+local function longJump(before)
+    if leapFrom == before then return leapJump end
+    leapFrom = before
+    leapJump = function(self, phase, pressed, ...)
+        pcall(function()
+            local M = rawget(shared, "modules") or rawget(getrenv().shared, "modules")
+            local actor, dash = M.actor, self.parkour.dash
+            if W.closed or actor.sliding or actor.inputVector.Magnitude <= 0.05 or not M.data:hasAbility("Dash")
+                or not (self:shouldLongJump() or actor.withinGrappleCoyote(pressed)) then return end
+            local boosted, released = dash.afterboosted, dash.lastRelease
+            local now = tick()
+            dash.afterboosted = boosted or M.data:hasAbility("Afterboost"); dash.lastRelease = now
+            task.defer(function()
+                dash.afterboosted = boosted
+                if dash.lastRelease == now then dash.lastRelease = released end
+            end)
+        end)
+        return before(self, phase, pressed, ...)
+    end
+    return leapJump
+end
+-- Holding Jump leaps at the edge. The game's own jump check decides whether a jump is allowed.
+local function autoLeap(M, actor, movement)
+    if hook or tick() - leaped < 0.3 or not (M.input and M.input.bindsDown.upmove) or (M.ui and M.ui.isMenuOpen) then return end
+    local parkour = movement.parkour
+    if not actor.landed or actor.jumping or actor.sliding or parkour.is or parkour.dropdown.active or M.gear.grappler.active
+        or actor.velocity.Y > 8 or Vector3.new(actor.velocity.X, 0, actor.velocity.Z).Magnitude < actor.baseSpeed * 0.8
+        or actor.inputVector.Magnitude <= 0.05 or not movement:shouldLongJump() then return end
+    if movement.conditions.up.jump() ~= "jump" then return end
+    leaped = tick()
+    task.spawn(function() movement:executeMovementResponse("jump") end)
+end
+
+local function step(dt)
+    local M = rawget(shared, "modules") or rawget(getrenv().shared, "modules")
+    local actor, movement, gear = M and M.actor, M and M.movement, M and M.gear
+    if not (actor and movement and gear and actor.ammo and movement.parkour) then
+        return "Waiting for the game to load"
+    end
+    if not actor.alive or actor.frozen or actor.respawning then
+        release(); return "Waiting for your character"
+    end
+    local parkour, dash = movement.parkour, movement.parkour.dash
+    local wallrun, grappler = parkour.wallrun, gear.grappler
+
+    if cfg.BetterGrappler and grappler then
+        patch(grappler, "windup", 0)
+        patch(grappler, "speed", times(10))
+        patch(grappler, "defaultDistance", times(2))
+        patch(grappler, "pullForce", times(1.5))
+    end
+    if cfg.RacePause and M.gamemode and M.gamemode:isInRaceMode() then -- Everything else goes back to normal.
+        sweep()
+        freeGrapple(M, actor, dt)
+        return "Paused during the race. Grapple still works." .. hookNote
+    end
+
+    if cfg.Endless then
+        for _, key in ipairs({"cooldown", "airCooldown", "wallBoostCooldown", "wallKickCooldown"}) do patch(dash, key, 0) end
+        dash.currentAirCooldown = 0 -- dash() writes 0.5 here after every air dash.
+        dash.wallKickExhaust = false
+        patch(parkour.powerslide, "cooldown", 0)
+        patch(parkour.dropkick, "cooldown", 0)
+        patch(gear.wingsuit, "activationCooldown", 0)
+        patch(gear.wingsuit, "infiniteAirDeploys", true)
+        patch(grappler, "reuseCooldown", 0)
+        patch(grappler, "ladderGrappleCooldown", 0)
+        if grappler and not grappler.active and grappler.ammo < grappler.maxAmmo then grappler.ammo = grappler.maxAmmo end
+        if gear.magrail and gear.magrail.ammo < gear.magrail.maxAmmo then gear.magrail.ammo = gear.magrail.maxAmmo end
+        for _, key in ipairs({"wallclimb", "wallrun", "wallkick"}) do
+            local full = actor.defaultAmmo[key]
+            if full and actor.ammo[key] < full then actor.ammo[key] = full end
+        end
+        -- Wall moves start at any fall speed and last until you let go.
+        patch(actor, "maxTimeFallingToWallClimb", 1e6)
+        patch(movement, "parkourFallingThreshold", -1e6)
+        for _, key in ipairs({"defaultHorizontalDuration", "defaultVerticalDuration", "defaultLateralFallDistance",
+            "defaultVerticalFallDistance", "maxHangTime"}) do patch(wallrun, key, 1e6) end
+        if not wallrun.active then -- Same reset the game does on landing, so one wall works again.
+            wallrun.lastRunNormal = Vector3.new(0, 0, 0)
+            wallrun.lastClimbNormal = Vector3.new(0, 0, 0)
+        elseif wallrun.lateral and wallrun.velocity.Y < 0 then
+            wallrun.velocity = Vector2.new(wallrun.velocity.X, 0) -- Rise first, then run level.
+        elseif not wallrun.lateral and not wallrun.climbing and not wallrun.wallboostAttempt and wallrun.velocity.Y < 24 then
+            -- Below zero the game stops pushing for good (0470:617,6262), so a climb never gets there.
+            wallrun.velocity = Vector2.new(wallrun.velocity.X, 24)
+        end
+    end
+    local note = ""
+    if cfg.Perfect then
+        -- A boost ends the climb, so with endless climbs it waits for the Dash key.
+        local boost = not cfg.Endless or wallrun.wallboostAttempt or (M.input and M.input.bindsDown.dash)
+        patch(parkour.land, "fatalDistance", 1e6)
+        patch(movement, "jump", longJump)
+        autoLeap(M, actor, movement)
+        -- land() rolls with 0 ms error inside this window, the one the game opens after a ladder jump.
+        if actor.air then parkour.pipeclimb.autoRollUntil = tick() + 0.25 end
+        if not M.data:hasAbility("WallBoost") then
+            note = " Wall Boost is not unlocked yet."
+        elseif boost and wallrun.active and not wallrun.lateral and not wallrun.climbing and not wallrun.ledgeClimbBuffer
+            and tick() - wallrun.start >= math.max(0.08, wallrun.timeToWallBoostMin) then
+            movement:wallJump({normal = Vector3.new(0, 0, 0), jumpType = "boost"})
+            dash.lastAirUse = tick()
+            dash.currentAirCooldown = cfg.Endless and 0 or dash.wallBoostCooldown
+        end
+    end
+    -- The game builds speed from baseSpeed to maxSpeed with accelerationCoeff, then drives WalkSpeed,
+    -- run animation and speed bar from it. Scaling those three keeps all of that in step.
+    local extra = cfg.Natural and cfg.NaturalBoost / 100 or 0
+    if cfg.Natural then
+        patch(actor, "baseSpeed", times(1 + extra))
+        patch(actor, "accelerationCoeff", times(1 + 3 * extra))
+    end
+    if cfg.Natural or (cfg.MaxSpeed and cfg.TopSpeed > 32) then
+        patch(actor, "maxSpeed", function(before)
+            return math.max(before * (1 + extra), cfg.MaxSpeed and cfg.TopSpeed or 0)
+        end)
+    end
+    if cfg.MaxSpeed then
+        if actor.inputVector.Magnitude > 0.05 then
+            actor:setspeed((actor:getCapMomentumForLevel(M.data.settings.MomentumUsage)))
+        end
+    end
+    sweep()
+    freeGrapple(M, actor, dt)
+    if cfg.BetterGrappler and not gear:isAuthorizedEquipped("Grappler") then note = note .. " No Grappler equipped." end
+    return string.format("Running. Speed %.0f of %.0f.%s", actor.speed, actor.maxSpeed, note .. hookNote)
+end
+
+-- Calls into the game (getCapMomentumForLevel, queryMovementType) leave this thread without access to
+-- CoreGui until the next frame. So the bridge is only used here, right after task.wait().
+task.wait()
+local dt, status, lastStatus, lastRequest = 0, nil, nil, bridge:GetAttribute("Request")
+local lastTrip, trip, arrived = bridge:GetAttribute("Goto"), nil, nil
+-- Auto collect asks for one place at a time. The game's own teleport also stops wall moves and tells the server.
+local function travel(goal)
+    local M = rawget(shared, "modules") or rawget(getrenv().shared, "modules")
+    local actor = M and M.actor
+    local why = not actor and "the game to load"
+        or (not actor.alive or actor.frozen or actor.respawning or actor.fadeTeleporting) and "your character"
+        or M.gamemode and M.gamemode:isInRaceMode() and "the race to end"
+    if not why then dropHook(); actor:teleport(CFrame.new(Vector3.new(goal.x, goal.y, goal.z))) end
+    arrived = goal.id .. ":" .. (why or "ok")
+end
+-- Auto craft: the crafting menu's own call with parts from the bag (0316:443-481). One craft at a time.
+local ORDER = {"MagRail", "BaseGrappler", "BaseGlove", "BaseSpringhook", "PoweredSpringhook1", "ClimberGlove1", "ClimberGlove2",
+    "SwingGrappler1", "SwingGrappler2", "MagRailLaunch1", "MagRailLaunch2"} -- Then anything else that is possible.
+local craftNote, craftShown, craftAt, craftBusy, craftFails, crafted, spent = "Off", nil, 0, false, 0, 0, {}
+local haveText, haveShown, haveAt, bagCount, bagShown = nil, nil, 0, nil, nil
+local Storage = game:GetService("ReplicatedStorage")
+local function matches(item, definition)
+    local any = false
+    for key, value in pairs(definition:GetAttributes()) do
+        any = true
+        if item:GetAttribute(key) ~= value then return false end
+    end
+    return any
+end
+local function label(name)
+    local items = Storage:FindFirstChild("Items")
+    local kind = items and items:FindFirstChild("Crafting")
+    local item = kind and kind:FindFirstChild(name)
+    return item and item:GetAttribute("DisplayName") or (name:gsub("(%l)(%u)", "%1 %2"))
+end
+-- Returns slots, recipe, or nil and what is missing for the closest one.
+local function planCraft(M)
+    local definitions = Storage.Crafting.Definitions:GetDescendants()
+    local bag, family = {}, {}
+    for _, item in ipairs(M.data.runtime.Inventory:GetChildren()) do
+        local name, kind = item:GetAttribute("Name"), item:GetAttribute("Type")
+        if name and kind ~= "Valuable" and not spent[item.Name] then
+            if kind == "Gear" then
+                family[name] = true
+                for _, definition in ipairs(definitions) do if matches(item, definition) then name = definition.Name; break end end
+            end
+            bag[name] = bag[name] or {}; table.insert(bag[name], item.Name)
+        end
+    end
+    local recipes = {}
+    for _, recipe in ipairs(Storage.Crafting.Recipes:GetDescendants()) do
+        local result = recipe:GetAttribute("CraftedDefinition")
+        if result and recipe:GetAttribute("ComponentCore") and not recipe:GetAttribute("Shaped") then
+            table.insert(recipes, {node = recipe, result = result, rank = table.find(ORDER, result) or 100})
+        end
+    end
+    table.sort(recipes, function(a, b) if a.rank ~= b.rank then return a.rank < b.rank end return a.result < b.result end)
+    local closest, fewest
+    for _, recipe in ipairs(recipes) do
+        local core, used, slots, short, missing = recipe.node:GetAttribute("ComponentCore"), {}, {}, {}, 0
+        local function take(name, slot)
+            used[name] = (used[name] or 0) + 1
+            local id = bag[name] and bag[name][used[name]]
+            if id then slots[slot] = id else short[name] = (short[name] or 0) + 1; missing += 1 end
+        end
+        take(core, "Core")
+        local index = 0
+        for part in (recipe.node:GetAttribute("Recipe") or ""):gmatch("[^,%s]+") do index += 1; take(part, string.char(64 + index)) end
+        if missing == 0 then return slots, recipe end
+        local isBase = recipe.rank <= 4
+        -- Name a gear you do not have yet, or an upgrade for one you hold.
+        if (isBase and not family[recipe.node:GetAttribute("CraftedName")] or not isBase and bag[core]) and (not fewest or missing < fewest) then
+            local list = {}
+            for name, count in pairs(short) do table.insert(list, (count > 1 and count .. " " or "") .. label(name)) end
+            table.sort(list)
+            fewest = missing; closest = label(recipe.result) .. " needs " .. table.concat(list, ", ")
+        end
+    end
+    return nil, closest
+end
+local function craftOnce(M)
+    local slots, recipe = planCraft(M)
+    if not slots then craftNote = crafted .. " crafted. " .. (recipe and "Next: " .. recipe or "Nothing left to craft"); return end
+    craftNote = "Crafting " .. label(recipe.result)
+    local ok, done = pcall(function() return (M.network:get("craftItem", slots, recipe.node)) end)
+    if W.closed then return end
+    if ok and done then
+        crafted += 1; craftFails = 0
+        for _, id in pairs(slots) do spent[id] = true end -- The bag may show used parts for a moment.
+        craftNote = "Crafted " .. label(recipe.result)
+        pcall(function() M.inventory:update() end)
+    else
+        craftFails += 1; craftNote = "The game refused " .. label(recipe.result)
+        if craftFails >= 3 then craftNote = "Stopped: the game refused " .. label(recipe.result) .. " 3 times" end
+    end
+end
+local function craftTick()
+    if not cfg.AutoCraft then
+        craftFails = 0
+        if not craftBusy then craftNote = "Off" end
+        return
+    end
+    if craftBusy or craftFails >= 3 or tick() < craftAt then return end
+    craftBusy = true
+    task.spawn(function()
+        local M = rawget(shared, "modules") or rawget(getrenv().shared, "modules")
+        local ok, err = pcall(function()
+            if M and M.data and M.data.runtime and M.network then craftOnce(M) else craftNote = "Waiting for the game to load" end
+        end)
+        if not ok then craftNote = "Stopped by an error: " .. tostring(err); craftFails = 3 end
+        craftAt = tick() + 2; craftBusy = false
+    end)
+end
+-- Gear spots work once per account. The save lists the used ones (0516:5158).
+local function readHave()
+    if not (cfg.AutoCollect or cfg.AutoQuest) or tick() < haveAt then return end
+    haveAt = tick() + 0.5
+    local M = rawget(shared, "modules") or rawget(getrenv().shared, "modules")
+    pcall(function()
+        local count = 0
+        for _, item in ipairs(M.data.runtime.Inventory:GetChildren()) do
+            if item:GetAttribute("Type") == "Valuable" then count += 1 end
+        end
+        bagCount = count
+    end)
+    pcall(function()
+        for _, value in pairs((getupvalues or debug.getupvalues)(M.data.hasAbility)) do
+            local save = type(value) == "function" and value()
+            local list = type(save) == "table" and (save.CollectedItems or save._Progression and save._Progression.CollectedItems)
+            if type(list) == "table" then haveText = Http:JSONEncode(list); return end
+        end
+    end)
+end
+-- Auto quests and ability trials. Every quest step names what finishes it (`missionPreset`, 0467:69; live 2026-12-27),
+-- so this reads the open step and does that one thing. Answers go back through the game's own dialog call (0327:375).
+local questNote, questShown, questBusy, questLines, questLogId, questFailed, refused = "Off", nil, false, {}, 0, false, nil
+local spots, spotsRaw = {}, nil
+local presets, stuck, tried, visited, trialTries = {}, {}, {}, {}, {}
+local talking, lastLine, shopIndex, saySlot, sayMine = false, 0, nil, nil, nil
+local ICON_CREDITS, ICON_TOKENS, ICON_QUEST = "rbxassetid://124508817884291", "rbxassetid://105690653672999", "rbxassetid://18624840473" -- 0549:38-51
+local GIVERS = {"Julian", "Brokowski", "Chaiya", "Charlie", "Petra", "Connor", "Derek", "Casey"}
+local function questLog(text) if #questLines < 40 then table.insert(questLines, (tostring(text):gsub("%s+", " "):sub(1, 220))) end end
+local function questOn() return not W.closed and (cfg.AutoQuest or cfg.AutoTrials) and true or false end
+local function saveOf(M)
+    for _, value in pairs((getupvalues or debug.getupvalues)(M.data.hasAbility)) do
+        local save = type(value) == "function" and value()
+        if type(save) == "table" and (save.CollectedItems or save.Missions) then return save end
+    end
+    return {}
+end
+local function waitUntil(seconds, check)
+    local deadline = tick() + seconds
+    while questOn() and tick() < deadline do
+        if check() then return true end
+        task.wait(0.05)
+    end
+    return check() and true or false
+end
+local function able(M)
+    local actor = M.actor
+    return actor.alive and not (actor.frozen or actor.respawning or actor.fadeTeleporting)
+end
+-- Goes there, and once more if the ground had not loaded yet.
+local function goQuest(M, place)
+    if not waitUntil(15, function() return able(M) end) then return false end
+    dropHook(); M.actor:teleport(CFrame.new(place)); task.wait(0.6)
+    if questOn() and able(M) and (M.actor.rootpart.Position - place).Magnitude > 5 then M.actor:teleport(CFrame.new(place)); task.wait(0.4) end
+    return questOn()
+end
+local function placeOf(marker)
+    if typeof(marker) == "CFrame" or typeof(marker) == "Instance" and marker:IsA("BasePart") then return marker.Position end
+    return typeof(marker) == "Vector3" and marker or nil
+end
+
+-- Talking.
+local BAD = {"never ?mind", "not now", "no thanks", "^no[%p%s]", "^no$", "later", "goodbye", "^bye", "leave", "not interested"}
+local GOOD = {"^yes", "^sure", "^ok", "accept", "i'm in", "deal", "let's", "help", "ready", "here"}
+local function rate(answer, key)
+    local score, text = -25 * (tried[key] or 0), string.lower(tostring(answer.Text or ""))
+    if answer.Icon == ICON_TOKENS then return nil end -- Tokens are never spent.
+    if (answer.Icon == ICON_CREDITS or answer.Type == "QuickPurchase") and not cfg.QuestSpend then return nil end
+    if type(answer.AddMissions) == "table" and #answer.AddMissions > 0 or answer.Icon == ICON_QUEST then score += 60 end
+    if answer.Type == "Dialog" then score += 10 elseif answer.Type == "Shop" then score -= 5 end
+    for _, word in ipairs(BAD) do if text:find(word) then score -= 15; break end end
+    for _, word in ipairs(GOOD) do if text:find(word) then score += 4; break end end
+    return score
+end
+local function answerFor(dialog, line)
+    lastLine = tick()
+    questLog("says: " .. tostring(line.Text))
+    local best, bestScore, bestKey
+    for index, answer in ipairs(line.Responses or {}) do
+        local key = tostring(line.Text) .. "|" .. tostring(answer.Text)
+        local score = rate(answer, key)
+        if score and (not best or score > bestScore) then best, bestScore, bestKey = index, score, key end
+    end
+    task.wait(0.35)
+    lastLine = tick()
+    if not best then dialog:Close(); return {Type = "End"} end
+    local answer = line.Responses[best]
+    tried[bestKey] = (tried[bestKey] or 0) + 1
+    questLog("answer: " .. tostring(answer.Text) .. " (" .. tostring(answer.Type) .. ")")
+    if answer.Type == "Dialog" then return {Type = "Continue", Index = best} end
+    if answer.Type == "QuickPurchase" then return {Type = "Purchase", Index = best} end
+    if answer.Type == "Shop" then shopIndex = answer.ShopIndex end
+    dialog:Close()
+    return {Type = "End", Index = best}
+end
+local function restoreSay()
+    if saySlot and rawget(saySlot, "Say") == sayMine then rawset(saySlot, "Say", nil) end
+    saySlot, talking = nil, false
+end
+W.stopQuests = restoreSay
+local function hookSay(M)
+    if saySlot == M.dialog then return end
+    restoreSay()
+    local original = M.dialog.Say
+    if rawget(M.dialog, "Say") ~= nil or type(original) ~= "function" then error("dialog is not ready") end
+    sayMine = function(self, npc, line)
+        if not talking or W.closed then return original(self, npc, line) end
+        return answerFor(self, line)
+    end
+    rawset(M.dialog, "Say", sayMine); saySlot = M.dialog
+end
+local function people()
+    local world = workspace:FindFirstChild("World")
+    local folder = world and world:FindFirstChild("WorldNPCs")
+    return folder and folder:GetChildren() or {}
+end
+-- The step names the person in its channel or its text. Otherwise it is the one nearest to its marker.
+local function personFor(texts, markers)
+    for _, text in ipairs(texts) do
+        local first, found
+        for _, npc in ipairs(people()) do
+            local at = npc:GetAttribute("HasDialog") and tostring(text):find(npc.Name, 1, true)
+            if at and (not first or at < first) then first, found = at, npc end
+        end
+        if found then return found end
+    end
+    local best, bestFar = nil, 80
+    for _, marker in pairs(markers or {}) do
+        local place = placeOf(marker)
+        for _, npc in ipairs(place and people() or {}) do
+            local far = npc:GetAttribute("HasDialog") and (npc:GetPivot().Position - place).Magnitude or math.huge
+            if far < bestFar then best, bestFar = npc, far end
+        end
+    end
+    return best
+end
+local function talk(M, npc, done, rounds)
+    hookSay(M)
+    for _ = 1, rounds do
+        if not questOn() or done() then break end
+        questNote = "Talking to " .. npc.Name
+        local at = npc:GetPivot()
+        local look = Vector3.new(at.LookVector.X, 0, at.LookVector.Z)
+        if not goQuest(M, at.Position + (look.Magnitude > 0.1 and look.Unit * 5 or Vector3.new(0, 0, 0)) + Vector3.new(0, 1, 0)) then break end
+        local spot = npc:FindFirstChild("PromptLocation")
+        local prompt = spot and spot:FindFirstChildOfClass("ProximityPrompt")
+        if not prompt or not waitUntil(5, function() return prompt.Enabled end) then break end
+        questLog("talking to " .. npc.Name)
+        shopIndex = nil; talking = true; lastLine = tick() + 3 -- The first line takes a moment.
+        fireproximityprompt(prompt)
+        waitUntil(60, function() return tick() - lastLine > 1.5 end)
+        talking = false
+        if M.dialog.IsOpen then M.dialog:Close() end
+        waitUntil(1, done)
+    end
+    return done()
+end
+
+-- Trials. Uses the game's own startRace, visits its checkpoints in order and at a normal running pace, and counts the
+-- moves each part asks for through the game's own move event (0339:43-90, 0361:44-70, 0371:146-160).
+local function raceList()
+    local info = Storage.Modules.Information.Races.AllRaces
+    return require(info.Races).races
+end
+local function recordOf(M, id)
+    local races = saveOf(M).Races
+    local entry = races and races.Global and races.Global[id]
+    return entry and entry.Record or 0
+end
+local function countMoves(M, moves)
+    local events = M.movement.events
+    for move, count in pairs(moves or {}) do
+        if move == "chain" then events.totalChainJumpsChanged:Fire(M.movement.parkour.dash.totalChainJumps + count)
+        else
+            for _ = 1, count do
+                if move == "jump" or move == "land" then events[move]:Fire() else events.abilityUsed:Fire(move) end
+            end
+        end
+    end
+end
+local function runTrial(M, id, saved)
+    if refused then return false, "run this trial yourself. The server did not save " .. refused end
+    local race = raceList()[id]
+    if not race then return false, "that trial does not exist" end
+    if not waitUntil(15, function() return able(M) end) then return false, "your character is not ready" end
+    local name, game_, session = race.display and race.display.name or id, M.gamemode, M.gamemode.raceHandler._props.raceSession
+    questNote = "Starting trial " .. name; questLog("trial " .. id)
+    local finished, before = false, recordOf(M, id)
+    local connection = session.finished:Connect(function() finished = true end)
+    task.spawn(function() pcall(function() game_:startRace({type = "constant", id = id}) end) end) -- Returns after the countdown.
+    local function active() return game_:getState() == "active" end
+    local started = waitUntil(20, function()
+        local ui = M.ui
+        if ui.currentWindow and ui.windows and ui.currentWindow == ui.windows.Ability then ui:toggleWindow(false) end -- It waits for this.
+        return active()
+    end)
+    if started then
+        local points, length, last = race.track.points, 0, race.track.start.point.Position
+        for _, part in ipairs(points) do length += (part.point.Position - last).Magnitude; last = part.point.Position end
+        local bronze = race.medals and race.medals.Bronze
+        local pace = bronze and length / math.max(bronze * 0.85, 3.5) or 22 -- A plain bronze run, never a leaderboard time.
+        local comesAfter = {} -- The part each checkpoint comes after, so a restart by the game starts over correctly.
+        for index, part in ipairs(points) do comesAfter[part.point] = index == 1 and race.track.start or points[index - 1] end
+        local deadline, misses = tick() + 150, 0
+        while questOn() and active() and not finished and tick() < deadline and misses < 6 do
+            local point = session:getAvailablePoints()[1]
+            if not point then task.wait(0.1)
+            else
+                questNote = "Trial " .. name .. ": next checkpoint"
+                local from = comesAfter[point] or race.track.start
+                local time = math.clamp((point.Position - from.point.Position).Magnitude / pace, 1, 30)
+                countMoves(M, from.requiredMoves)
+                waitUntil(time, function() return not active() end)
+                if questOn() and active() and able(M) then
+                    M.actor:teleport(CFrame.new(point.Position + Vector3.new(0, 2.5, 0)))
+                    if not waitUntil(4, function() return finished or session:getAvailablePoints()[1] ~= point end) then misses += 1 end
+                end
+            end
+        end
+        waitUntil(5, function() return finished end)
+    end
+    connection:Disconnect()
+    -- A finish is only real once the server saves it: a record, or progress on the quest that asked for it.
+    local ok = finished and waitUntil(6, function() return saved and saved() or recordOf(M, id) > 0 and (before == 0 or recordOf(M, id) ~= before) end)
+    if finished and not ok and before == 0 and questOn() then refused = name end
+    task.wait(0.5)
+    if game_:isInRaceMode() then pcall(function() game_:cancelRace() end) end
+    questLog("trial " .. id .. (ok and " saved, " .. recordOf(M, id) or finished and " reached the end, but the server did not save it" or started and " not finished" or " did not start"))
+    if finished then return ok, "the server did not save the finish, so run this trial yourself" end
+    return ok, not started and "the trial did not start" or "the trial was not finished"
+end
+-- The next ability trial without a saved finish. Returns nil and a note when none is left.
+local function nextTrial(M)
+    if refused then return nil, "Trials stopped: the server did not save " .. refused .. ". Run trials yourself" end
+    local save, open, blocked = saveOf(M), {}, 0
+    local list = raceList()
+    for id, race in pairs(list) do
+        if tostring(id):sub(1, 7) == "ability" and recordOf(M, id) <= 0 then
+            local access = race.access or {}
+            if access.abilityRequired and not table.find(save.Abilities or {}, access.abilityRequired)
+                or access.rankRequired and (save.Level or 0) < access.rankRequired or (trialTries[id] or 0) >= 3 then blocked += 1
+            else table.insert(open, id) end
+        end
+    end
+    table.sort(open, function(a, b)
+        if (trialTries[a] or 0) ~= (trialTries[b] or 0) then return (trialTries[a] or 0) < (trialTries[b] or 0) end
+        if (a == "abilityDash") ~= (b == "abilityDash") then return a == "abilityDash" end
+        return a < b
+    end)
+    return open[1], blocked == 0 and "All ability trials are finished" or blocked .. " ability trials are locked or failed 3 times"
+end
+
+-- One quest step. Returns true when done, or false and why.
+local function buyFromShop(M, npc, done)
+    if not cfg.QuestSpend then return false, "it wants you to buy something and spending is off" end
+    if not npc then return false, "I could not find the shop" end
+    talk(M, npc, function() return shopIndex ~= nil or done() end, 4)
+    if done() then return true end
+    if not shopIndex then return false, npc.Name .. " did not open a shop" end
+    local index, best = shopIndex, nil
+    local shop = M.network:get("getShop", index, true)
+    for _, item in pairs(type(shop) == "table" and shop.Items or {}) do
+        local price = tonumber(item.Credits)
+        if price and not item.Locked and (item.Quantity == nil or item.Quantity > 0) and (not best or price < tonumber(best.Credits)) then best = item end
+    end
+    if not best then return false, "nothing there sells for credits" end
+    questLog("buying " .. tostring(best.DisplayName) .. " for " .. tostring(best.Credits) .. " credits")
+    if not M.network:get("purchaseItem", best.ID, index, 1, "Credits", true) then return false, "you need " .. tostring(best.Credits) .. " credits" end
+    return waitUntil(4, done), "the purchase did not count"
+end
+local function findPart(M, item, markers, done)
+    local places, used = {}, {}
+    local ok, list = pcall(Http.JSONDecode, Http, haveText or "[]")
+    for _, name in ipairs(ok and type(list) == "table" and list or {}) do used[name] = true end
+    for name, at in pairs(spots) do
+        if name:sub(1, #item) == item and not used[name] then table.insert(places, Vector3.new(at[1], at[2], at[3])) end
+    end
+    for _, marker in pairs(markers or {}) do
+        local place = placeOf(marker)
+        if place then table.insert(places, place) end
+    end
+    for _, place in ipairs(places) do
+        if done() then return true end
+        questNote = "Looking for " .. label(item)
+        if not goQuest(M, place + Vector3.new(0, 2.5, 0)) then break end
+        task.wait(1)
+        for _, prompt in ipairs(game:GetService("CollectionService"):GetTagged("CollectItemPrompt")) do
+            local spawnName, part = prompt:FindFirstChild("SpawnName"), prompt.Parent
+            local matching = spawnName and not prompt:GetAttribute("ClientValuable") and (spawnName.Value:sub(1, #item) == item or prompt.ObjectText == label(item))
+            if questOn() and matching and part and part:IsA("BasePart") and prompt:IsDescendantOf(workspace) then
+                if goQuest(M, part.Position + Vector3.new(0, 2.5, 0)) then fireproximityprompt(prompt); waitUntil(2, function() return not prompt:IsDescendantOf(workspace) end) end
+                if waitUntil(1, done) then return true end
+            end
+        end
+    end
+    return waitUntil(1, done), "no unused " .. label(item) .. " was found"
+end
+local function deliver(M, done)
+    local ignore = workspace:FindFirstChild("RaycastIgnore")
+    local target = ignore and ignore:FindFirstChild("DeliveryDropoffAnchor")
+    if not target then return nil end
+    questNote = "Delivering"; task.wait(2)
+    if not goQuest(M, target.Position + Vector3.new(0, 2.5, 0)) then return false, "it was stopped" end
+    local prompt = target:FindFirstChild("DropoffPrompt", true)
+    if prompt then fireproximityprompt(prompt) end
+    return waitUntil(6, done), "the delivery was not accepted"
+end
+local function doStep(M, mission, preset, tracker, key)
+    local channel, markers = tostring(tracker.channel), preset.compassMarkers
+    local function done()
+        return not mission.Parent or (mission:GetAttribute("tracker" .. key) or 0) >= (tracker.goal or 1)
+    end
+    local texts = {channel, tracker.description, preset.description}
+    if channel:find("^races%.") then
+        local id = channel:match("^races%.constant%.finished%.([%w_]+)") or channel:match("^races%.constant%.medalEarned%.([%w_]+)")
+        if not id then return false, "I do not know this trial" end
+        local ok, why = runTrial(M, id, done)
+        return ok and waitUntil(4, done), ok and "the trial did not count" or why
+    elseif channel:find("^discoverLandmarks%.") then
+        local system, name = workspace:FindFirstChild("SystemParts"), channel:match("^discoverLandmarks%.(.+)$")
+        local folder = system and system:FindFirstChild("MissionMarkers")
+        local place = placeOf(folder and folder:FindFirstChild(name)) or placeOf(markers and markers[1])
+        if not place then return false, "I could not find the place" end
+        questNote = "Visiting a place"; goQuest(M, place)
+        return waitUntil(4, done), "the visit did not count"
+    elseif channel:find("^pickupItem%.") then return findPart(M, channel:match("^pickupItem%.(.+)$"), markers, done)
+    elseif channel:find("^purchaseItem%.") then return buyFromShop(M, personFor({(channel:gsub("Shop", "")), tracker.description}, markers), done)
+    elseif channel:find("^parkour%.") then
+        questNote = "Doing a move"
+        for _ = 1, math.clamp(tracker.goal or 1, 1, 30) do
+            M.movement.events.parkour:Fire(channel:match("^parkour%.(.+)$"))
+            if waitUntil(1.2, done) or not questOn() then break end
+        end
+        return waitUntil(3, done), "the move did not count"
+    elseif channel:find("^questline%.") then return false, "it waits for another quest"
+    elseif channel == "rank" then return false, "you need rank " .. tostring(tracker.goal) end
+    if channel == "deliver" then
+        local ok, why = deliver(M, done)
+        if ok ~= nil then return ok, why end
+        texts = {tracker.description, preset.description}
+    elseif not channel:find("^dialog") then return false, "I do not know the step " .. channel end
+    local npc = personFor(texts, markers)
+    if not npc then return false, "I could not find who to talk to" end
+    return talk(M, npc, done, 5), npc.Name .. " did not finish the step"
+end
+local function openStep(M)
+    local best, bestIndex
+    for _, mission in ipairs(M.data.runtime.Missions:GetChildren()) do
+        local id = mission:GetAttribute("ID")
+        if id and mission:GetAttribute("TimeLimit") == nil and (stuck[id] or 0) < tick() then
+            presets[id] = presets[id] or M.network:get("missionPreset", id)
+            local preset = presets[id]
+            local index = mission:GetAttribute("Index") or 99
+            if type(preset) == "table" and preset.questline and preset.trackers and (not best or index < bestIndex) then best, bestIndex = mission, index end
+        end
+    end
+    if not best then return nil end
+    local id = best:GetAttribute("ID")
+    local preset, first, firstKey = presets[id], nil, nil
+    for key, tracker in pairs(preset.trackers) do
+        if (best:GetAttribute("tracker" .. key) or 0) < (tracker.goal or 1) and (not first or (tracker.index or 99) < (first.index or 99)) then first, firstKey = tracker, key end
+    end
+    return best, preset, first, firstKey, id
+end
+local function questRound(M)
+    if cfg.AutoTrials then
+        local id, none = nextTrial(M)
+        if id then
+            trialTries[id] = (trialTries[id] or 0) + 1
+            runTrial(M, id) -- A saved finish takes it off the list. Without one it gets three tries.
+            return 1
+        end
+        questNote = none
+        if not cfg.AutoQuest then return 5 end
+    end
+    local mission, preset, tracker, key, id = openStep(M)
+    if mission then
+        if not tracker then return 1 end -- Finished; the next one is on its way.
+        local title = tostring(preset.objective) .. ": " .. tostring(tracker.description)
+        questNote = title; questLog("quest " .. id .. ", " .. title .. " [" .. tostring(tracker.channel) .. "]")
+        local ok, why = doStep(M, mission, preset, tracker, key)
+        if not questOn() then return 0 end
+        if ok then questLog("done " .. id); table.clear(visited); table.clear(tried)
+        else
+            stuck[id] = tick() + 120
+            questNote = title .. ". Skipped for now: " .. tostring(why); questLog("skipped " .. id .. ": " .. tostring(why))
+        end
+        return ok and 1.5 or 2
+    end
+    for _, name in ipairs(GIVERS) do
+        if (visited[name] or 0) < tick() then
+            visited[name] = tick() + 600
+            local npc = personFor({name})
+            local count = #M.data.runtime.Missions:GetChildren()
+            if npc then talk(M, npc, function() return #M.data.runtime.Missions:GetChildren() > count end, 1) end
+            return 1
+        end
+    end
+    questNote = next(stuck) and questNote or "No quest is open right now. Asking around again later"
+    return 5
+end
+local function questTick()
+    if not questOn() then
+        if saySlot then restoreSay() end
+        if not questBusy then questNote = "Off"; questFailed, refused = false, nil; table.clear(stuck); table.clear(trialTries); table.clear(visited); table.clear(tried) end
+        return
+    end
+    if questBusy or questFailed then return end
+    questBusy = true
+    task.spawn(function()
+        local ok, err = pcall(function()
+            while questOn() do
+                local M = rawget(shared, "modules") or rawget(getrenv().shared, "modules")
+                if not (M and M.data and M.data.runtime and M.network and M.dialog and M.gamemode and M.actor) then questNote = "Waiting for the game to load"; task.wait(1)
+                elseif M.gamemode:isInRaceMode() then questNote = "Waiting for the race to end"; task.wait(1)
+                else local rest = questRound(M); waitUntil(rest, function() return false end) end
+            end
+        end)
+        restoreSay()
+        if not ok then questNote = "Stopped by an error: " .. tostring(err); questLog(questNote); questFailed = true end
+        questBusy = false
+    end)
+end
+local function sync()
+    if not bridge.Parent then W.destroy(); return end
+    tickCount += 1
+    if tickCount % 20 == 1 then bridge:SetAttribute("Beat", tostring(W) .. tickCount) end
+    if status ~= lastStatus and (tickCount % 10 == 0 or lastStatus == nil) then
+        bridge:SetAttribute("Status", status); lastStatus = status
+    end
+    local text = bridge:GetAttribute("Config")
+    if text ~= raw then
+        local ok, value = pcall(Http.JSONDecode, Http, text)
+        raw = text; cfg = ok and value or {}
+    end
+    if craftNote ~= craftShown then bridge:SetAttribute("Craft", craftNote); craftShown = craftNote end
+    if haveText ~= haveShown then bridge:SetAttribute("Have", haveText); haveShown = haveText end
+    if questNote ~= questShown then bridge:SetAttribute("Quest", questNote); questShown = questNote end
+    if #questLines > 0 and tickCount % 10 == 0 then
+        questLogId += 1; bridge:SetAttribute("QuestLog", questLogId .. "\n" .. table.concat(questLines, "\n")); table.clear(questLines)
+    end
+    local spotsNow = bridge:GetAttribute("Spots")
+    if spotsNow ~= spotsRaw then
+        spotsRaw = spotsNow
+        local ok, value = pcall(Http.JSONDecode, Http, spotsNow)
+        spots = ok and type(value) == "table" and value or {}
+    end
+    if bagCount ~= bagShown then bridge:SetAttribute("Bag", bagCount); bagShown = bagCount end
+    if arrived then bridge:SetAttribute("Arrived", arrived); arrived = nil end
+    local place = bridge:GetAttribute("Goto")
+    if place ~= lastTrip then
+        lastTrip = place
+        local ok, goal = pcall(Http.JSONDecode, Http, place)
+        trip = ok and goal or nil
+    end
+    local wantedSettings = bridge:GetAttribute("Request")
+    if wantedSettings ~= lastRequest then
+        lastRequest = wantedSettings
+        local ok, request = pcall(Http.JSONDecode, Http, wantedSettings)
+        if ok and type(request) == "table" then task.spawn(applySettings, request) end
+    end
+end
+while not W.closed do
+    pcall(sync)
+    if W.closed then break end
+    if trip then
+        local goal = trip; trip = nil
+        if not pcall(travel, goal) then arrived = goal.id .. ":your character" end
+    end
+    pcall(craftTick); pcall(readHave); pcall(questTick)
+    if cfg.Active then
+        local ok, value = pcall(step, dt)
+        status = value
+        if not ok then
+            pcall(release); status = "Error: " .. tostring(value)
+            task.wait(1)
+        end
+    else
+        pcall(release); heldBefore = false; hookNote = ""; status = "All features are off"
+    end
+    dt = task.wait()
+end
+W.destroy()
+]==]
+
+local M = {build = BUILD_VERSION, cfg = CFG, ready = false, closed = false, status = "Starting"}
+local Shell, bridge, workerActor
+local conns, live, age, loggedKind = {}, {}, 0, nil
+local beat, beatAt = nil, 0
+local writer = Kit.configWriter({delay = 0.5, write = function()
+    local ok, err = pcall(function() writefile(CONFIG_FILE, Http:JSONEncode(CFG)) end)
+    if not ok then Log.err("config save failed"); return false, tostring(err) end
+    return true
+end})
+local function push()
+    if not bridge then return end
+    local active = false
+    for _, key in ipairs(FEATURES) do active = active or CFG[key] end
+    local out = table.clone(CFG)
+    out.Before = nil
+    out.Active = active
+    bridge:SetAttribute("Config", Http:JSONEncode(out))
+end
+local requestId, busyUntil, settingsStatus, lastReply = 0, 0, "Nothing changed yet", nil
+local function request(items, restore)
+    if not workerActor or os.clock() < busyUntil then return end
+    if next(items) == nil then settingsStatus = "Nothing to restore"; return end
+    requestId += 1; busyUntil = os.clock() + 10; settingsStatus = "Changing settings..."
+    bridge:SetAttribute("Request", Http:JSONEncode({id = requestId, items = items, restore = restore}))
+end
+local function optimize()
+    local items = {}
+    for id, value in pairs(OPTIMAL) do items[id] = {value = value} end
+    request(items, false)
+end
+local function restoreSettings()
+    local items = {}
+    for id, old in pairs(CFG.Before) do items[id] = {value = old, expect = OPTIMAL[id]} end
+    request(items, true)
+end
+local function readReply()
+    local text = bridge and bridge:GetAttribute("Reply")
+    if text == nil or text == lastReply then return end
+    lastReply = text
+    local ok, reply = pcall(Http.JSONDecode, Http, text)
+    if not ok or type(reply) ~= "table" or reply.id ~= requestId then return end
+    if not reply.restore then
+        for id, old in pairs(reply.before) do CFG.Before[id] = old end
+    elseif reply.done and not reply.error and reply.failed == 0 then CFG.Before = {} end
+    writer.save()
+    if not reply.done then return end
+    busyUntil = 0
+    if reply.error then settingsStatus = "The game is still loading. Try again."
+    elseif reply.failed > 0 then settingsStatus = reply.failed .. " settings did not change. Try again."
+    elseif reply.restore then settingsStatus = "Your settings are back"
+    else settingsStatus = reply.changed == 0 and "Already optimal" or reply.changed .. " settings changed" end
+    Log.info("settings: " .. settingsStatus)
+end
+local function findActor()
+    local found = game:GetService("ReplicatedFirst"):FindFirstChild("GameActor")
+    if found or type(getactors) ~= "function" then return found end
+    for _, actor in ipairs(getactors()) do if actor.Name == "GameActor" then return actor end end
+    return nil
+end
+local function update()
+    push()
+    if not workerActor then
+        if type(run_on_actor) ~= "function" then M.status = "This executor cannot reach the game's actor"
+        else
+            local actor = findActor()
+            if actor then
+                workerActor = actor; beatAt = os.clock()
+                local ok, err = pcall(run_on_actor, actor, WORKER, bridge)
+                if not ok then M.status = "Could not start: " .. tostring(err) end
+            else M.status = "Waiting for the game to load" end
+        end
+    end
+    local nowBeat = bridge:GetAttribute("Beat")
+    if nowBeat ~= beat then beat = nowBeat; beatAt = os.clock()
+    elseif workerActor and os.clock() - beatAt > 5 then -- The new worker first undoes the old one's changes.
+        workerActor = nil; bridge:SetAttribute("Status", "Restarting"); Log.info("worker stopped answering, restarting it")
+    end
+    M.status = bridge:GetAttribute("Status") or M.status
+    readReply()
+    local kind = M.status:gsub("[%d%.]+", "")
+    if kind ~= loggedKind then loggedKind = kind; Log.info("status: " .. M.status) end
+end
+local questStatus, questLogRaw = "Off", nil
+local function readQuest()
+    questStatus = bridge and bridge:GetAttribute("Quest") or "Off"
+    local text = bridge and bridge:GetAttribute("QuestLog")
+    if text and text ~= questLogRaw then
+        questLogRaw = text
+        for line in text:gmatch("\n([^\n]+)") do Log.info("quest: " .. line) end
+    end
+    if questStatus:sub(1, 7) == "Stopped" and (CFG.AutoQuest or CFG.AutoTrials) then CFG.AutoQuest, CFG.AutoTrials = false, false; writer.save() end
+end
+local craftStatus = "Off"
+local function readCraft()
+    local text = bridge and bridge:GetAttribute("Craft") or "Off"
+    if text == craftStatus then return end
+    craftStatus = text; Log.info("craft: " .. text)
+    if CFG.AutoCraft and text:sub(1, 7) == "Stopped" then CFG.AutoCraft = false; writer.save() end
+end
+local function setAll(value)
+    for _, key in ipairs(FEATURES) do CFG[key] = value end
+    for _, key in ipairs(VISUALS) do CFG[key] = value end
+    if not value then CFG.AutoCollect, CFG.AutoCraft, CFG.AutoQuest, CFG.AutoTrials = false, false, false, false end
+    writer.save(); push()
+end
+local function panic() setAll(false) end
+
+-- ESP. Characters past about 450 studs stream out, but the server keeps every player's place in the
+-- Player attribute "Position" (read by 0279:63; live 2026-12-27: all 20 others had it, 8 without a character).
+local Players = game:GetService("Players")
+local Tags = game:GetService("CollectionService")
+local espGui, marks, espAge = nil, {}, 1
+-- The game's own rarity names and colours (0630:346-361). Epic is lighter here, so it reads as text.
+local RARITY = {
+    [0] = {"Common", Color3.fromRGB(175, 175, 175)}, {"Uncommon", Color3.fromRGB(102, 255, 102)},
+    {"Rare", Color3.fromRGB(64, 255, 255)}, {"Epic", Color3.fromRGB(180, 105, 255)},
+    {"Legendary", Color3.fromRGB(255, 255, 38)}, {"Ultimate", Color3.fromRGB(255, 60, 60)},
+}
+-- Gear parts carry no rarity number, only the game's rarity colour on their prompt (0516:5200-5221).
+local GAME_COLORS = {["102,255,102"] = 1, ["64,255,255"] = 2, ["136,0,255"] = 3, ["255,255,38"] = 4, ["255,0,0"] = 5}
+local function rarityOf(prompt)
+    local color = prompt:GetAttribute("ObjectTextColor")
+    return prompt:GetAttribute("Rarity") or typeof(color) == "Color3" and GAME_COLORS[string.format("%d,%d,%d",
+        math.round(color.R * 255), math.round(color.G * 255), math.round(color.B * 255))] or nil
+end
+-- Gifts have three tiers: Presents, PresentsRare, PresentsRarest (0263:23).
+local GIFTS = {{"Common gift", RARITY[0][2]}, {"Rare gift", RARITY[2][2]}, {"Rarest gift", RARITY[4][2]}}
+local function clearEsp()
+    if espGui then espGui:Destroy(); espGui = nil end
+    table.clear(marks)
+end
+local function setMark(key, color)
+    local row = marks[key]
+    if not row then
+        local label = Instance.new("TextLabel")
+        label.BackgroundTransparency = 1; label.AnchorPoint = Vector2.new(0.5, 1)
+        label.Size = UDim2.fromOffset(220, 32); label.Font = Enum.Font.GothamBold; label.TextSize = 13
+        label.TextStrokeTransparency = 0.4; label.Visible = false; label.Parent = espGui
+        row = {label = label}; marks[key] = row
+    end
+    row.seen = true; row.label.TextColor3 = color
+    return row
+end
+local function dropMark(key)
+    local row = marks[key]
+    row.label:Destroy()
+    if row.glow then row.glow:Destroy() end
+    marks[key] = nil
+end
+-- Routers and transceivers load only near you, so a found one keeps its mark for this session.
+-- The game switches the prompt off once you have activated it (0327:842-932,602-665).
+local PLACES = {RouterPrompt = "XP router", RadarPrompt = "Transceiver"}
+local found = {}
+local function findPlaces()
+    for tag, name in pairs(PLACES) do
+        for _, prompt in ipairs(Tags:GetTagged(tag)) do
+            local part = prompt.Parent
+            if part and part:IsA("BasePart") and prompt:IsDescendantOf(workspace) then
+                local id = string.format("%s %d %d %d", tag, part.Position.X, part.Position.Y, part.Position.Z)
+                found[id] = prompt.Enabled and {name = name, place = part.Position} or nil
+            end
+        end
+    end
+    for id, spot in pairs(found) do
+        local row = setMark(id, Color3.fromRGB(255, 150, 40))
+        row.place = spot.place; row.name = spot.name; row.extra = ""
+    end
+    local folder = workspace:FindFirstChild("RaycastIgnore") -- Ability unlocks have no tag (0516:5593-5625).
+    for _, part in ipairs(folder and folder:GetChildren() or {}) do
+        local prompt = part:IsA("BasePart") and part:FindFirstChildOfClass("ProximityPrompt")
+        if prompt and prompt.ObjectText == "Ability Unlock" and prompt.Enabled then
+            local row = setMark(prompt, RARITY[3][2])
+            row.place = part.Position; row.name = "Ability: " .. prompt.ActionText; row.extra = ""
+        end
+    end
+end
+local function findTargets()
+    for _, row in pairs(marks) do row.seen = false end
+    if CFG.PlayerESP then
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= Players.LocalPlayer then
+                local character = player.Character
+                local root = character and character:IsDescendantOf(workspace) and character:FindFirstChild("HumanoidRootPart")
+                local place = player:GetAttribute("Position")
+                if root or typeof(place) == "Vector3" then
+                    local row = setMark(player, Color3.fromRGB(255, 255, 255))
+                    row.part = root or nil; row.place = place; row.name = player.DisplayName
+                    local health, full = character and character:GetAttribute("CurrentHealth"), character and character:GetAttribute("MaxHealth")
+                    row.extra = type(health) == "number" and type(full) == "number" and health < full
+                        and string.format("  %d hp", health) or ""
+                    if root and not row.glow then
+                        row.glow = Instance.new("Highlight"); row.glow.FillTransparency = 0.75
+                        row.glow.FillColor = Color3.fromRGB(90, 170, 255); row.glow.Parent = espGui
+                    end
+                    if row.glow then row.glow.Adornee = root and character or nil; row.glow.Enabled = root ~= nil and root ~= false end
+                end
+            end
+        end
+    end
+    if CFG.LootESP then
+        for _, gift in ipairs(Tags:GetTagged("WorldReward")) do
+            if gift:IsDescendantOf(workspace) and gift:IsA("PVInstance") then
+                local tier = GIFTS[gift:GetAttribute("Tier")] or {"Gift", Color3.fromRGB(255, 255, 255)}
+                local row = setMark(gift, tier[2])
+                row.place = gift:GetPivot().Position; row.name = tier[1]; row.extra = ""
+            end
+        end
+        for _, prompt in ipairs(Tags:GetTagged("CollectItemPrompt")) do
+            local item, rarity, part = prompt:GetAttribute("ItemName") or prompt.ObjectText, rarityOf(prompt), prompt.Parent
+            if item and item ~= "" and (rarity ~= 0 or CFG.CommonESP) and part and part:IsA("BasePart") and part:IsDescendantOf(workspace) then
+                local kind = RARITY[rarity]
+                local row = setMark(prompt, kind and kind[2] or Color3.fromRGB(255, 255, 255))
+                row.place = part.Position; row.name = kind and item .. "  " .. kind[1] or tostring(item); row.extra = ""
+            end
+        end
+    end
+    if CFG.PlacesESP then findPlaces() end
+    for key, row in pairs(marks) do if not row.seen then dropMark(key) end end
+end
+-- Auto collect. Loot exists only in loaded areas. Standing somewhere loads 350 studs or more, but asking for a far
+-- area loads about 64 and blocks when the queue is full (live 2026-12-27). So it explores by teleport and collects
+-- on the way. Order: gear, permanent unlocks, Rare and up in turn with new places, then the rest by rarity.
+local STOPS = "" -- 1,300 loot spots seen live, thinned to places at most 300 studs away from each of them.
+    .. "4754,515,132 1787,574,2680 3536,354,550 4669,373,-121 3864,244,-1309 3814,355,-138 4335,348,-557 2705,325,-304 2017,240,1012 "
+    .. "2752,413,913 2055,276,-1153 3421,227,-1033 4182,246,210 4276,272,-950 1353,413,1094 1836,424,663 2279,524,2450 4508,708,-130 "
+    .. "1089,830,463 1443,440,-1444 3060,236,-2439 1864,541,1924 3557,578,715 2393,117,-1591 2333,429,-965 1547,208,-1982 4919,544,492 "
+    .. "4069,357,-1076 2072,387,1366 3290,189,235 1824,506,-2721 4397,248,671 3088,319,1074 5575,1074,-715 4327,555,-112 3290,127,-1450 "
+    .. "4168,212,-1798 3852,295,302 4876,851,93 2362,549,1190 1380,946,1284 1688,958,945 2422,652,637 2154,358,-743 4810,188,92 "
+    .. "1780,131,-1731 1735,610,-1279 3599,363,-1686 2091,363,556 3033,462,554 1522,820,519 5503,1005,-313 3283,578,797 1594,489,-2042 "
+    .. "1407,519,206 3885,173,1284 4895,266,413 2113,282,1944 4472,595,-392 1662,249,-233 1194,512,2927 3128,280,-2204 1765,230,2186 "
+    .. "4490,222,1288 1749,270,-2558 1297,334,1612 2587,296,-999 2687,366,1185 3473,205,-2112 2559,274,-2517 5234,712,-897 4902,428,-567 "
+    .. "1180,577,-1103 1456,407,2112 3704,314,-902 2121,557,735 3770,174,-2314 3599,305,-144 1530,231,-1504 1806,700,-684 4238,422,-1309 "
+    .. "2533,417,494 1515,273,1174 2263,278,1390 2232,302,-1334 3604,761,870 1916,726,1930 3626,336,251 3269,362,-1019 4985,630,0 "
+    .. "4748,851,-92 4532,823,97 4046,292,-592 3655,788,-378 4620,297,-1684 "
+local GEAR = "" -- Gear spots seen live. New ones are added to SPOTS_FILE.
+    .. "BoundingFluctuator_A=1231,867,-960 ClothSpawn_A=2997,431,547 GrapplerPart1Spawn_D=3365,359,-188 GrapplerPart3Spawn_A=1862,389,2663 "
+    .. "GrapplerPart4Spawn_A=2135,830,2456 GripTape_B=3381,386,702 GripTape_C=1921,508,-2455 MagneticCoil_A=3742,275,-88 "
+    .. "MagnetomotiveCalibrator_A=2575,234,1059 PulseGenerator_B=1329,568,396 PulseGenerator_C=1856,455,2695 PulseGenerator_D=2945,324,1103 "
+    .. "PulseGenerator_E=2663,541,600 RailTrigger_A=4979,642,-7 SlickWrap_A=4583,401,334 TensionCompressorSpawn1=1734,645,-1315 "
+    .. "WorkGloves_A=1842,360,417 "
+local SPOTS_FILE = "parkour_reborn_spots.json"
+local stops, gearSpots, have = {}, {}, {}
+for x, y, z in STOPS:gmatch("(%-?%d+),(%-?%d+),(%-?%d+)") do
+    table.insert(stops, {place = Vector3.new(tonumber(x), tonumber(y), tonumber(z))})
+end
+for name, x, y, z in GEAR:gmatch("([%w_]+)=(%-?%d+),(%-?%d+),(%-?%d+)") do gearSpots[name] = Vector3.new(tonumber(x), tonumber(y), tonumber(z)) end
+pcall(function()
+    for name, at in pairs(Http:JSONDecode(readfile(SPOTS_FILE))) do
+        if type(name) == "string" and type(at) == "table" and type(at[1]) == "number" and type(at[2]) == "number" and type(at[3]) == "number" then
+            gearSpots[name] = Vector3.new(at[1], at[2], at[3])
+        end
+    end
+end)
+local function spotsJson()
+    local out = {}
+    for name, at in pairs(gearSpots) do out[name] = {at.X, at.Y, at.Z} end
+    return Http:JSONEncode(out)
+end
+local function learnSpots()
+    local new = 0
+    for _, spot in ipairs(Tags:GetTagged("ItemSpawn")) do
+        if spot:IsA("PVInstance") and spot:IsDescendantOf(workspace) and not gearSpots[spot.Name] then
+            gearSpots[spot.Name] = spot:GetPivot().Position; new += 1
+        end
+    end
+    if new == 0 then return end
+    pcall(function() writefile(SPOTS_FILE, spotsJson()) end)
+    Log.info(new .. " new gear spots found")
+end
+local haveRaw
+local function readHave()
+    local text = bridge and bridge:GetAttribute("Have")
+    if text and text == haveRaw then return true end
+    local ok, list = pcall(function() return Http:JSONDecode(text) end)
+    if not ok or type(list) ~= "table" then return false end
+    haveRaw = text
+    table.clear(have)
+    for _, name in ipairs(list) do have[name] = true end
+    return true
+end
+local collectNote, collecting, tripId, collected = "Off", false, 0, 0
+local loot, skip = {}, {}
+local function wantsLoot() return CFG.AutoCollect and not M.closed end
+local GEAR_RANK, PERMANENT_RANK, RARE_RANK = 10, 8, 2 -- Loot itself ranks 0 to 5.
+-- The bag holds 500 valuables (0492:393-410). The last places are kept for Rare loot.
+local BAG_LIMIT, BAG_RESERVE = 500, 50
+local function bagRoom(rank)
+    local count = bridge and bridge:GetAttribute("Bag") or 0
+    return (rank >= RARE_RANK and BAG_LIMIT or BAG_LIMIT - BAG_RESERVE) - count
+end
+local function noteLoot()
+    for _, item in pairs(loot) do item.live = nil end
+    local function add(id, live, place, name, rank, valuable)
+        if (skip[id] or 0) > os.clock() then return end
+        loot[id] = {live = live, place = place, name = name, rank = rank, valuable = valuable}
+    end
+    learnSpots(); readHave()
+    for name, place in pairs(gearSpots) do
+        if have[name] then loot[name] = nil else add(name, nil, place, "gear", GEAR_RANK) end
+    end
+    for _, prompt in ipairs(Tags:GetTagged("CollectItemPrompt")) do
+        local spawnName, part = prompt:FindFirstChild("SpawnName"), prompt.Parent
+        if spawnName and spawnName.Value ~= "" and part and part:IsA("BasePart") and prompt:IsDescendantOf(workspace) then
+            -- Gear parts come once per account, so they go before everything else.
+            local rank = (rarityOf(prompt) or 0) + (prompt:GetAttribute("ClientValuable") and 0 or GEAR_RANK)
+            add(spawnName.Value, prompt, part.Position, prompt.ObjectText, rank, prompt:GetAttribute("ClientValuable") ~= nil)
+        end
+    end
+    -- Permanent unlocks: the game's own handlers send unlockAbility, unlockSpawnRegion and activateXPRouter.
+    local function addPermanent(prompt, name, extra)
+        local part = prompt.Parent
+        -- Unused copies wait far below the map (one at y -2835 live), so those are left alone.
+        if not (part and part:IsA("BasePart") and prompt:IsDescendantOf(workspace) and part.Position.Y > -200) then return end
+        local at = part.Position
+        local id = string.format("%s %d %d %d", name, at.X, at.Y, at.Z)
+        if prompt.Enabled then add(id, prompt, at, name, PERMANENT_RANK + extra) else loot[id] = nil end
+    end
+    local folder = workspace:FindFirstChild("RaycastIgnore")
+    for _, part in ipairs(folder and folder:GetChildren() or {}) do
+        local prompt = part:IsA("BasePart") and part:FindFirstChildOfClass("ProximityPrompt")
+        if prompt and prompt.ObjectText == "Ability Unlock" then addPermanent(prompt, "Ability " .. prompt.ActionText, 0.2) end
+    end
+    for _, prompt in ipairs(Tags:GetTagged("RadarPrompt")) do addPermanent(prompt, "Transceiver", 0.1) end
+    for _, prompt in ipairs(Tags:GetTagged("RouterPrompt")) do addPermanent(prompt, "XP router", 0) end
+    for _, gift in ipairs(Tags:GetTagged("WorldReward")) do
+        local left = (gift:GetAttribute("ExpiresAt") or math.huge) - workspace:GetServerTimeNow()
+        if gift:IsDescendantOf(workspace) and gift:IsA("PVInstance") and left > 5 then
+            local tier = gift:GetAttribute("Tier")
+            add("gift " .. tostring(gift:GetAttribute("GiftId")), gift, gift:GetPivot().Position,
+                GIFTS[tier] and GIFTS[tier][1] or "Gift", ({0, 2, 4})[tier] or 0)
+        end
+    end
+end
+local function myPlace()
+    local character = Players.LocalPlayer.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    return root and root.Position
+end
+local function bestLoot()
+    local from, bestId, best, bestFar = myPlace(), nil, nil, nil
+    for id, item in pairs(loot) do
+        local far = from and (item.place - from).Magnitude or 0
+        if (not item.valuable or bagRoom(item.rank) > 0)
+            and (not best or item.rank > best.rank or (item.rank == best.rank and far < bestFar)) then
+            bestId, best, bestFar = id, item, far
+        end
+    end
+    return bestId, best
+end
+-- Returns true at the spot, or what it is waiting for.
+local function goTo(place, keepGoing)
+    if not bridge then return "the game to load" end
+    tripId += 1
+    bridge:SetAttribute("Goto", Http:JSONEncode({id = tripId, x = place.X, y = place.Y + 2.5, z = place.Z}))
+    local deadline = os.clock() + 3
+    while (keepGoing or wantsLoot)() and os.clock() < deadline do
+        task.wait()
+        local id, answer = tostring(bridge and bridge:GetAttribute("Arrived")):match("^(%d+):(.+)$")
+        if tonumber(id) == tripId then return answer == "ok" or answer end
+    end
+    return "the game to answer"
+end
+local function waitFor(seconds, check, step) -- Without a step it checks every frame.
+    local deadline = os.clock() + seconds
+    while wantsLoot() and os.clock() < deadline do
+        if check() then return true end
+        task.wait(step)
+    end
+    return false
+end
+-- Live 2026-12-27: the server answers a pickup in about 60 ms, and 66 of 69 loaded items had another within 9 studs.
+-- `settle` is how long the server gets to see you arrive. It and `batchLimit` back off when a pickup is refused.
+local settle, batchLimit = 0.15, 10
+local function tierName(rank)
+    return rank >= GEAR_RANK and "[gear]" or rank >= PERMANENT_RANK and "[permanent]" or rank >= RARE_RANK and "[rare]" or "[common]"
+end
+local function took(id, item)
+    loot[id] = nil; skip[id] = os.clock() + (item.rank >= PERMANENT_RANK and 300 or 60); collected += 1
+    Log.info("collected " .. tierName(item.rank) .. " " .. item.name)
+end
+-- "got", "gone" (nothing there any more), "failed" or "wait". Also takes other loot in reach, from `lowest` rank up.
+local function grab(id, item, lowest)
+    collectNote = string.format("Going to %s. %d collected", item.name, collected)
+    local there = goTo(item.place)
+    if there ~= true then collectNote = "Waiting for " .. there; return "wait" end
+    local arrivedAt = os.clock()
+    local function loaded() return item.live and item.live:IsDescendantOf(workspace) end
+    if not loaded() and not waitFor(item.rank >= PERMANENT_RANK and 4 or 2.5, function()
+        noteLoot(); item = loot[id] or item
+        return loaded()
+    end, 0.1) then return "gone" end
+    task.wait(math.max(settle - (os.clock() - arrivedAt), 0))
+    if not wantsLoot() then return "wait" end
+    local live, here = item.live, myPlace()
+    if not loaded() then return "gone" end
+    if here and (here - item.place).Magnitude > 7 then
+        if goTo(item.place) ~= true then return "wait" end
+        task.wait(settle)
+    end
+    if item.rank >= PERMANENT_RANK and item.rank < GEAR_RANK then -- The game switches it off, and on again if refused.
+        local function used() return not live:IsDescendantOf(workspace) or not live.Enabled end
+        fireproximityprompt(live)
+        if not waitFor(4, used) then return "failed" end
+        waitFor(0.35, function() return not used() end)
+        return used() and "got" or "failed"
+    end
+    if not live:IsA("ProximityPrompt") then -- Gifts are taken by walking into them.
+        return waitFor(3, function() return not live:IsDescendantOf(workspace) end) and "got" or "failed"
+    end
+    noteLoot()
+    here = myPlace() or item.place
+    local batch, count, room = {}, 1, item.valuable and bagRoom(item.rank) - 1 or math.huge
+    for otherId, other in pairs(loot) do
+        if otherId ~= id and count < batchLimit and other.live and other.live:IsA("ProximityPrompt") and other.rank >= lowest
+            and (other.rank < PERMANENT_RANK or other.rank >= GEAR_RANK) and (other.place - here).Magnitude <= 7
+            and (not other.valuable or room > 0 and bagRoom(other.rank) > count) then
+            batch[otherId] = other; count += 1
+            if other.valuable then room -= 1 end
+        end
+    end
+    fireproximityprompt(live)
+    for _, other in pairs(batch) do fireproximityprompt(other.live) end
+    waitFor(1.5, function()
+        if live:IsDescendantOf(workspace) then return false end
+        for _, other in pairs(batch) do if other.live:IsDescendantOf(workspace) then return false end end
+        return true
+    end)
+    local refused = false
+    for otherId, other in pairs(batch) do
+        if other.live:IsDescendantOf(workspace) then refused = true; skip[otherId] = os.clock() + 5; loot[otherId] = nil
+        else took(otherId, other) end
+    end
+    if refused then batchLimit = math.max(1, batchLimit // 2); Log.info("batch refused, now at most " .. batchLimit) end
+    return live:IsDescendantOf(workspace) and "failed" or "got"
+end
+local function nextStop()
+    local from, best, bestFar, seen = myPlace(), nil, nil, 0
+    for _, stop in ipairs(stops) do
+        local far = from and (stop.place - from).Magnitude or 0
+        if stop.seen then seen += 1 elseif not best or far < bestFar then best, bestFar = stop, far end
+    end
+    return best, seen
+end
+local function explore(stop, seen)
+    collectNote = string.format("Exploring, %d of %d places seen. %d collected", seen, #stops, collected)
+    local there = goTo(stop.place)
+    if there ~= true then collectNote = "Waiting for " .. there; return false end
+    local count, changed, started = -1, os.clock(), os.clock()
+    waitFor(2.5, function() -- Until nothing new has loaded for a moment.
+        local now = #Tags:GetTagged("CollectItemPrompt") + #Tags:GetTagged("ItemSpawn")
+        if now ~= count then count = now; changed = os.clock() end
+        return os.clock() - changed > 0.4 and os.clock() - started > 0.8
+    end, 0.05)
+    stop.seen = true
+    return true
+end
+local function collectLoop()
+    local failures, explored, wasFull = 0, false, false
+    settle, batchLimit = 0.15, 10
+    for _, stop in ipairs(stops) do stop.seen = nil end
+    collected = 0; table.clear(loot); table.clear(skip)
+    waitFor(3, readHave)
+    while wantsLoot() do
+        noteLoot()
+        local id, item = bestLoot()
+        local stop, seen = nextStop()
+        if not wantsLoot() then break end
+        local full = bagRoom(RARE_RANK) <= 0
+        if full ~= wasFull then wasFull = full; Log.info(full and "bag full, only gear and unlocks now" or "bag has room again") end
+        if stop and not (item and (item.rank >= PERMANENT_RANK or explored and item.rank >= RARE_RANK)) then
+            explored = explore(stop, seen)
+            if not explored then task.wait(1) end
+        elseif not item then
+            collectNote = collected .. " collected. " .. (full and "Bag full: sell your valuables at a shop" or "Whole map seen, going round again in 10 s")
+            waitFor(10, function() return false end, 0.1)
+            for _, old in ipairs(stops) do old.seen = nil end
+        else
+            explored = false
+            local result = grab(id, item, stop and RARE_RANK or 0)
+            if result == "wait" then task.wait(1)
+            else
+                local here = myPlace()
+                for _, near in ipairs(stops) do if here and (near.place - here).Magnitude < 120 then near.seen = true end end
+                if result == "got" then took(id, item); failures = 0
+                elseif result == "gone" then loot[id] = nil; skip[id] = os.clock() + (item.rank >= PERMANENT_RANK and 300 or 60)
+                elseif wantsLoot() then
+                    Log.info(string.format("pickup failed %s %s after %.2f s", tierName(item.rank), item.name, settle))
+                    local slow = settle >= 0.45
+                    loot[id] = nil; skip[id] = os.clock() + (slow and 300 or 5) -- Too soon is worth another try.
+                    settle = math.min(0.5, settle + 0.1)
+                    -- An unlock can have its own conditions and a full bag refuses loot, so those do not count.
+                    if slow and (item.rank < PERMANENT_RANK or item.rank >= GEAR_RANK) and bagRoom(RARE_RANK) > 5 then failures += 1 end
+                end
+                if failures >= 5 then
+                    CFG.AutoCollect = false; writer.save()
+                    collectNote = "Stopped: 5 pickups in a row failed. Your bag may be full, or the game refused them"
+                    Log.info(collectNote); return
+                end
+                task.wait()
+            end
+        end
+    end
+    collectNote = "Off. " .. collected .. " collected"
+end
+local function runCollector()
+    if collecting or not wantsLoot() then return end
+    if type(fireproximityprompt) ~= "function" then collectNote = "This executor cannot press prompts"; CFG.AutoCollect = false; return end
+    collecting = true
+    task.spawn(function()
+        local ok, err = pcall(collectLoop)
+        collecting = false
+        if not ok then CFG.AutoCollect = false; collectNote = "Stopped by an error"; Log.err("collect failed: " .. tostring(err)) end
+    end)
+end
+-- Shops. Every character stands in World.WorldNPCs, also far away (live 2026-12-27). What each one sells or buys is
+-- only on the server, so a character is marked once its shop window opens (0466:745-770).
+local SHOPS_FILE = "parkour_reborn_shops.json"
+local KNOWN_FOR = {Casey = "Shop counter", Harper = "MagRail upgrades", Prisoner = "Grappler III upgrades", Hilda = "Takes bribes"} -- 0471, 0827:16-70
+local shops, shopNote, shopPick, shopBusy = {}, "Pick a character to go there", nil, false
+pcall(function()
+    for name, kind in pairs(Http:JSONDecode(readfile(SHOPS_FILE))) do
+        if type(name) == "string" and (kind == "shop" or kind == "buys") then shops[name] = kind end
+    end
+end)
+local function keepers()
+    local list, world = {}, workspace:FindFirstChild("World")
+    local folder = world and world:FindFirstChild("WorldNPCs")
+    for _, npc in ipairs(folder and folder:GetChildren() or {}) do
+        if npc:IsA("Model") and npc:GetAttribute("IsNPC") then list[npc.Name] = npc:GetPivot() end
+    end
+    return list
+end
+local shopFrame
+local function learnShop()
+    if not (shopFrame and shopFrame.Parent) then
+        local gui = Players.LocalPlayer:FindFirstChild("PlayerGui")
+        local menu = gui and gui:FindFirstChild("Menu")
+        local windows = menu and menu:FindFirstChild("CenterWindows")
+        shopFrame = windows and windows:FindFirstChild("Shop")
+    end
+    if not shopFrame or shopFrame:GetAttribute("Open") ~= true then return end
+    local from, name, far = myPlace(), nil, 20
+    for id, at in pairs(keepers()) do
+        local gap = from and (at.Position - from).Magnitude or math.huge
+        if gap < far then name, far = id, gap end
+    end
+    local sell = shopFrame:FindFirstChild("SellValuables")
+    local kind = sell and sell.Visible and "buys" or "shop"
+    if not name or shops[name] == kind or shops[name] == "buys" then return end
+    shops[name] = kind
+    pcall(function() writefile(SHOPS_FILE, Http:JSONEncode(shops)) end)
+    Log.info("shop: " .. name .. (kind == "buys" and " buys valuables" or " has a shop"))
+end
+local function goToKeeper(name)
+    local at = keepers()[name]
+    if not at then shopNote = "Could not find " .. tostring(name); return end
+    if shopBusy then return end
+    shopBusy = true; shopPick = name
+    if CFG.AutoCollect or CFG.AutoQuest or CFG.AutoTrials then CFG.AutoCollect, CFG.AutoQuest, CFG.AutoTrials = false, false, false; writer.save(); push() end -- Or they would pull you away again.
+    task.spawn(function()
+        local deadline = os.clock() + 5
+        while collecting and not M.closed and os.clock() < deadline do task.wait() end
+        local look = Vector3.new(at.LookVector.X, 0, at.LookVector.Z)
+        local front = look.Magnitude > 0.1 and look.Unit * 5 or Vector3.new(0, 0, 0) -- They talk within 8 studs.
+        local ok, there = pcall(goTo, at.Position + front, function() return not M.closed end)
+        shopNote = ok and there == true and "At " .. name .. ". Press the talk key" or "Waiting for " .. (ok and tostring(there) or "the game") .. ". Try again"
+        Log.info("shop trip " .. name .. ": " .. (ok and tostring(there) or "error"))
+        shopBusy = false
+    end)
+end
+local function goToShop()
+    local from, best, bestFar = myPlace(), nil, math.huge
+    for name, at in pairs(keepers()) do
+        local gap = from and (at.Position - from).Magnitude or 0
+        if shops[name] == "buys" and gap < bestFar then best, bestFar = name, gap end
+    end
+    goToKeeper(best or "Casey")
+end
+local function drawEsp(dt)
+    if M.closed or not (CFG.PlayerESP or CFG.LootESP or CFG.PlacesESP) then if espGui then clearEsp() end return end
+    if not espGui then
+        espGui = Instance.new("ScreenGui"); espGui.Name = "R3STParkourESP"; espGui.IgnoreGuiInset = true
+        espGui.ResetOnSpawn = false; espGui.DisplayOrder = -10; espGui.Parent = game:GetService("CoreGui"); espAge = 1
+    end
+    espAge += dt
+    if espAge >= 0.25 then espAge = 0; findTargets() end
+    local camera = workspace.CurrentCamera
+    for _, row in pairs(marks) do
+        local target = row.part and row.part.Parent and row.part.Position or row.place
+        if target then
+            -- The far position arrives in steps, so glide between them.
+            if row.part or not row.shown or (row.shown - target).Magnitude > 300 then row.shown = target
+            else row.shown = row.shown:Lerp(target, 1 - math.exp(-3 * dt)) end
+            local point, onScreen = camera:WorldToViewportPoint(row.shown + Vector3.new(0, 3.5, 0))
+            row.label.Visible = onScreen
+            if onScreen then
+                row.label.Position = UDim2.fromOffset(point.X, point.Y)
+                row.label.Text = string.format("%s\n%d studs%s", row.name, (row.shown - camera.CFrame.Position).Magnitude, row.extra)
+            end
+        end
+    end
+end
+function M.destroy()
+    if M.closed then return end
+    if Shell then Shell.W.flush() end
+    pcall(readReply) -- Keeps the old settings if this closes halfway through a change.
+    writer.flush(); writer.close()
+    M.closed = true; M.ready = false
+    for _, c in ipairs(conns) do c:Disconnect() end
+    clearEsp()
+    if bridge then bridge:Destroy(); bridge = nil end -- The worker restores the game and stops.
+    if Shell then Shell.destroy() end
+    if G[GKEY] == M then G[GKEY] = nil end
+    Log.info("unloaded " .. BUILD_VERSION)
+end
+local function boot()
+    bridge = Instance.new("Folder"); bridge.Name = "R3STParkourBridge"; bridge.Parent = game:GetService("CoreGui")
+    Shell = Kit.moduleShell({id = "parkour-reborn", title = "PARKOUR Reborn", version = BUILD_VERSION,
+        subtitle = "Speed, wall moves and grapple", gameId = EXPECTED_GAME, placeId = EXPECTED_PLACE,
+        tabs = {"Movement", "Grapple", "ESP", "Collect", "Quests", "Shops", "Settings"}, live = live, conns = conns, cfg = CFG,
+        save = function() return writer.save(true) end, onUnload = M.destroy,
+        onSettings = function() Shell.show("Settings") end})
+    local W = Shell.W
+    local function toggle(page, label, key, desc)
+        W.toggle(page, {label = label, key = key, desc = desc, set = function(value)
+            CFG[key] = value
+            if value and (key == "AutoQuest" or key == "AutoTrials") then -- Both teleport you, so only one side at a time.
+                CFG.AutoCollect = false; bridge:SetAttribute("Spots", spotsJson())
+            elseif value and key == "AutoCollect" then CFG.AutoQuest, CFG.AutoTrials = false, false end
+            push()
+        end})
+    end
+    local function slider(page, label, key, stepSize, stock)
+        W.slider(page, {label = label, key = key, min = LIMITS[key][1], max = LIMITS[key][2], step = stepSize,
+            stock = stock and function() return stock end or nil, get = function() return CFG[key] end, set = function(value) CFG[key] = value; push() end})
+    end
+    local move = Shell.page("Movement")
+    W.section(move, "Movement")
+    toggle(move, "Max speed", "MaxSpeed", "Full momentum as soon as you move.")
+    toggle(move, "Natural speed", "Natural", "Walk, run and top speed go up a little. Build-up and animation stay the game's own.")
+    toggle(move, "Endless moves", "Endless", "No cooldowns, endless wall runs and climbs, and gear that never runs out.")
+    toggle(move, "Perfect timing", "Perfect", "Perfect rolls from over 8 studs, wall boosts on climbs, and long jumps at edges. Hold Jump to leap off edges.")
+    W.note(move, "With Endless moves on, hold Jump to keep climbing and press Dash to boost.")
+    slider(move, "Natural speed boost, %", "NaturalBoost", 1)
+    slider(move, "Top speed", "TopSpeed", 1, 32)
+    W.note(move, "Top speed is for Max speed. 32 is the game's own limit. Higher is easy for others to notice.")
+    W.button(move, "Turn everything on", "Switches on every feature except collecting, crafting and quests.", function() setAll(true) end)
+    W.statusRow(move, function() return M.status end)
+    local grapple = Shell.page("Grapple")
+    W.section(grapple, "Grapple")
+    toggle(grapple, "Free grapple", "FreeGrapple", "No gear needed. Tap the key for a quick pull, hold it to ride the rope.")
+    toggle(grapple, "Swing instead of pull", "FreeSwing", "Holding the key swings you on the rope. Jump lets go with a pull.")
+    W.keybind(grapple, {label = "Grapple key", key = "FreeKey", get = function() return validKey(CFG.FreeKey) end,
+        set = function(value)
+            if value and not validKey(value.Name) then return false, "That key is reserved" end
+            CFG.FreeKey = value and value.Name or ""; writer.save(); push()
+        end})
+    slider(grapple, "Top pull speed", "FreeSpeed", 5)
+    slider(grapple, "Reach", "FreeRange", 10)
+    W.note(grapple, "You see and hear the rope. Other players see you move, but not the rope.")
+    toggle(grapple, "Better Grappler", "BetterGrappler", "For the real Grappler gear: instant throw, double range, stronger pull.")
+    W.statusRow(grapple, function() return M.status end)
+    local esp = Shell.page("ESP")
+    W.section(esp, "ESP")
+    toggle(esp, "Players", "PlayerESP", "Names and distance through walls, anywhere on the map.")
+    toggle(esp, "Loot", "LootESP", "Gifts, valuables and gear parts, coloured by rarity.")
+    toggle(esp, "Common items too", "CommonESP", "Also marks trash, scrap, batteries and electronics.")
+    toggle(esp, "Routers and unlocks", "PlacesESP", "XP routers and transceivers you have not used, and abilities you do not own.")
+    W.note(esp, "Routers load only near you. Found ones stay marked until you use them.")
+    W.note(esp, "Far players update in small steps, because the game sends their position less often.")
+    local collect = Shell.page("Collect")
+    W.section(collect, "Collect")
+    toggle(collect, "Auto collect", "AutoCollect", "Teleports to loot while it explores the map. Gear, then permanent unlocks, then rare loot, then the rest.")
+    W.statusRow(collect, function() return collectNote end)
+    W.note(collect, "Each gear spot works once per account, so used ones are skipped. Common loot waits until the whole map is seen, and leaves 50 bag places for rare loot.")
+    W.note(collect, "Other players and staff can see you teleport. This is the riskiest switch here.")
+    W.section(collect, "Craft")
+    toggle(collect, "Auto craft", "AutoCraft", "Builds gear from your parts, then upgrades it. New gear comes first.")
+    W.statusRow(collect, function() return craftStatus end)
+    W.note(collect, "Crafting uses up the parts. It picks Climber, Swing and Launch upgrades when it can choose.")
+    W.note(collect, "Both switches always start off.")
+    local quests = Shell.page("Quests")
+    W.section(quests, "Quests")
+    toggle(quests, "Auto ability trials", "AutoTrials", "Finishes every ability trial you have not finished yet, one after the other.")
+    toggle(quests, "Auto quests", "AutoQuest", "Does your open quests step by step, then asks around for new ones.")
+    toggle(quests, "Quests may spend credits", "QuestSpend", "Some quests make you buy something. Tokens are never spent.")
+    W.statusRow(quests, function() return questStatus end)
+    W.note(quests, "Trials run first when both are on. Turning one on stops Auto collect. They always start off.")
+    W.note(quests, "A step it cannot do is skipped for two minutes, and the line above says why.")
+    local shopPage = Shell.page("Shops")
+    W.section(shopPage, "Shops")
+    W.button(shopPage, "Go to a shop", "The nearest one known to buy valuables, or Casey's counter until one is known.", goToShop)
+    W.statusRow(shopPage, function() return shopNote end)
+    W.picker(shopPage, {placeholder = "Search characters...", empty = "The map is still loading", refresh = 1,
+        items = function()
+            local list = {}
+            for name in pairs(keepers()) do
+                local about = shops[name] == "buys" and "Buys valuables" or shops[name] == "shop" and "Shop" or KNOWN_FOR[name]
+                table.insert(list, {id = name, label = name, desc = about or "", rank = shops[name] == "buys" and 0 or about and 1 or 2})
+            end
+            table.sort(list, function(a, b) if a.rank ~= b.rank then return a.rank < b.rank end return a.label < b.label end)
+            return list
+        end,
+        get = function() return shopPick end, set = goToKeeper})
+    W.note(shopPage, "Click a name to teleport. Open a shop once and it is marked here. Teleporting turns Auto collect and Auto quests off.")
+    local settings = Shell.page("Settings")
+    W.section(settings, "Game settings")
+    W.button(settings, "Optimal settings", "Full momentum, steady camera and lighter graphics. Saved to your game account.", optimize)
+    W.button(settings, "Restore my settings", "Puts back what Optimal settings changed.", restoreSettings)
+    W.statusRow(settings, function() return settingsStatus end)
+    W.section(settings, "Safety")
+    toggle(settings, "Pause in races and time trials", "RacePause", "Off: everything works there. On: speed, moves and timing pause, the grapples keep working.")
+    W.note(settings, "The game sends your speed and moves to its server, also in time trials. Nothing here hides that.")
+    W.note(settings, "F8 turns everything off. End unloads.")
+    W.button(settings, "Turn everything off", "Puts the game's own values back.", panic)
+    table.insert(conns, UIS.InputBegan:Connect(function(input, processed)
+        if processed or UIS:GetFocusedTextBox() then return end
+        if input.KeyCode == Enum.KeyCode.F8 then task.spawn(panic)
+        elseif input.KeyCode == Enum.KeyCode.End then task.spawn(M.destroy) end
+    end))
+    table.insert(conns, RunService.Heartbeat:Connect(function(dt)
+        age += dt
+        if M.closed or age < 0.2 then return end
+        age = 0
+        task.spawn(function()
+            if M.closed then return end
+            local ok, err = pcall(update)
+            pcall(readCraft); pcall(readQuest); pcall(learnShop); runCollector()
+            if not ok then Log.err("update failed: " .. tostring(err)); M.destroy() end
+        end)
+    end))
+    local espFailed = false
+    table.insert(conns, RunService.RenderStepped:Connect(function(dt)
+        local ok, err = pcall(drawEsp, dt)
+        if not ok and not espFailed then espFailed = true; Log.err("esp failed: " .. tostring(err)) end
+    end))
+    G[GKEY] = M; M.ready = true; Shell.ready()
+    update()
+    local on = {}
+    for _, list in ipairs({FEATURES, VISUALS}) do
+        for _, key in ipairs(list) do if CFG[key] then table.insert(on, key) end end
+    end
+    Log.info("boot " .. BUILD_VERSION .. " resumed: " .. (#on > 0 and table.concat(on, " ") or "all off")
+        .. " topSpeed=" .. CFG.TopSpeed .. " racePause=" .. tostring(CFG.RacePause))
+end
+local ok, err = pcall(boot)
+if not ok then Log.err("boot failed: " .. tostring(err)); M.destroy(); return end
+return M

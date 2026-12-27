@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-26.6 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-27.1 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-26.6"
+local BUILD_VERSION = "2026-12-27.1"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -129,6 +129,8 @@ local CFG = {
 	catchShiny = true, catchLegendary = true, catchMythical = true, catchUncaught = false, catchRare = false, rareHunt = true,
 	-- the Hunt page: which one, how many we had at the start, and what was switched on before
 	huntFor = "", huntHad = 0, huntBefore = "",
+	-- only one with its hidden passive counts; let go of the others caught since `huntFrom`
+	huntHidden = false, huntRelease = false, huntFrom = 0,
 	bestPlate = false, runCommons = false, bestPatch = true, lootFirst = true, extractAt = 25,
 	-- the Task page: what Autoplay works on, where it stops and how far it may go
 	mode = "all", goalLevel = 45, goalMoney = 0, craftItem = "", craftCount = 1, farmNpc = "", alsoQuests = true,
@@ -146,7 +148,7 @@ local LIMITS = {
 }
 -- What the pages still show, plus what the module remembers by itself. Everything else in CFG is fixed: a value saved by
 -- an older build must not go on working after its switch is gone.
-local KEPT = { autoOn = true, autoUser = true, draft = true, huntFor = true, huntHad = true, huntBefore = true, watch = true, catchUncaught = true,
+local KEPT = { autoOn = true, autoUser = true, draft = true, huntFor = true, huntHad = true, huntBefore = true, huntHidden = true, huntRelease = true, huntFrom = true, watch = true, catchUncaught = true,
 	catchRare = true, espRare = true, espAll = true, espPlaces = true, battleSpeed = true, antiAfk = true,
 	mode = true, goalLevel = true, goalMoney = true, craftItem = true, craftCount = true, farmNpc = true, alsoQuests = true, playStory = true, newTrainers = true,
 	stopAt = true, eggs = true, release = true, releaseFrom = true, autoCraft = true, autoTeam = true, bossLog = true }
@@ -1260,11 +1262,15 @@ do
 			return nil, 1
 		end
 		B.SLEEP = { ["Drowsy Spell"] = true, ["Slumber Song"] = true, ["Runic Song"] = true }
+		B.MELD = { ["Mind Meld"] = true }
 		-- Puts a rare to sleep before anything else: the move itself, or the swap to the one that knows it.
 		function B.lull(req, options, target, foe, mood, swapped)
 			if mood == "sleep" or mood == "sleepy" then return nil end
+			return B.bring(req, options, target, foe, B.SLEEP, swapped)
+		end
+		function B.bring(req, options, target, foe, moves, swapped)
 			for _, option in ipairs(options) do
-				if option.Kind == "Skill" and B.SLEEP[option.Skill] and (option.Target == nil or option.Target == target) then return option end
+				if option.Kind == "Skill" and moves[option.Skill] and (option.Target == nil or option.Target == target) then return option end
 			end
 			if swapped then return nil end
 			for _, option in ipairs(options) do
@@ -1272,7 +1278,7 @@ do
 					for _, mon in ipairs(req.me.mons) do
 						if mon.id == tostring(option.Incoming) and mon.hp > 0 then
 							local knows, take = false, 0
-							for _, name in ipairs(mon.skills) do knows = knows or B.SLEEP[name] == true end
+							for _, name in ipairs(mon.skills) do knows = knows or moves[name] == true end
 							if knows then
 								for _, name in ipairs(foe.skills) do take = math.max(take, B.damage(req, foe, mon, name, 1)) end
 								if mon.hp > take * 1.2 then return option end
@@ -1282,6 +1288,31 @@ do
 				end
 			end
 			return nil
+		end
+		-- Passive names a view really shows; B.passives would fill in the usual one of the species.
+		function B.shown(view)
+			local out = {}
+			for _, value in view and view.Passives or {} do
+				local name = type(value) == "table" and value.Name or value
+				if type(name) == "string" and name ~= "" then out[name] = true end
+			end
+			return out
+		end
+		-- Does this wild one have the passive `want`? true, false, or nil while nobody can know. 3632: a foe shows a passive only once
+		-- it has worked. Mind Meld swaps (2780), so afterwards ours is the one it had. `memo` lives as long as the battle.
+		function B.judge(view, mine, want, memo, id)
+			if memo.verdict ~= nil then return memo.verdict end
+			local foe, own = B.shown(view), B.shown(mine)
+			if memo.meld then
+				local meld, same = memo.meld, mine ~= nil and id == memo.meld.id
+				local moved = false
+				for name in same and own or {} do moved = moved or not meld.own[name] end
+				-- The foe's list then also names what it got from us; that says the swap worked even when both had the same one.
+				for name in meld.own do moved = moved or foe[name] and not meld.foe[name] end
+				if moved and same and next(own) then memo.verdict = own[want] == true end
+				memo.meld = nil
+			elseif not memo.melded and next(foe) then memo.verdict = foe[want] == true end
+			return memo.verdict
 		end
 		-- Chance that a stock of plates catches it, one throw after another: { { chance in %, count }, ... }
 		function B.stockOdds(stock)
@@ -1552,8 +1583,9 @@ local function caughtBefore(species)
 	local ok, n = pcall(function() return data.attributes[stats.eleonsEverCaughtAttribute(species)] end)
 	return not ok or (tonumber(n) or 0) > 0
 end
+local current = {}
 local function watched(species, label)
-	if S.autoHunt and species == CFG.huntFor then return true end
+	if S.autoHunt and species == CFG.huntFor then return not current.plain end
 	for word in string.gmatch(string.lower(CFG.watch), "[^,]+") do
 		word = string.match(word, "^%s*(.-)%s*$")
 		if word ~= "" and (string.find(string.lower(label), word, 1, true) or string.lower(species) == word) then return true end
@@ -1572,7 +1604,6 @@ local function rules()
 		catchRare = CFG.catchRare, catchUncaught = CFG.catchUncaught, catchAt = CFG.catchAt, bestPlate = CFG.bestPlate, watched = watched }
 end
 
-local current = {}
 -- 0412 gives a cue up only after 3 x its length / speed: at 20x the last hit still held every won battle for 1.5 s and each
 -- health bar for 0.3 s (live 2026-12-26: 2.9 s of a 7.9 s cycle). Nothing is left to decide there, so it plays far faster.
 local ENDING_SPEED = 600
@@ -1580,7 +1611,15 @@ local Job = {}
 local Story = { bad = {}, used = {}, trainTo = 0, losses = {}, book2 = {}, cuts = setmetatable({}, { __mode = "k" }) }
 -- `behind` is for the top wild level of a route; what was caught there may be some levels lower (`box`).
 local SCOUT = { behind = 12, box = 18, gain = 0.08, enough = 0.9, tries = 7, hunt = 2400, rest = 10800, fit = 0.05, seek = 0.12, spare = 3 }
+-- The hidden passive a hunt is for, or nil. 2558 isHidden compares these same two names.
+function Story.hiddenOf(species)
+	local info = lib("Data").findEleon(species)
+	local name = info and info.hiddenPassiveName
+	return type(name) == "string" and name ~= "" and name ~= info.passiveName and name or nil
+end
+function Story.sifting(species) return S.autoHunt and CFG.huntHidden and (species == nil or species == CFG.huntFor) end
 function Story.catching(species)
+	if current.plain and Story.sifting(species) then return false end
 	return Story.catch == "*" or Story.catch == species or Story.need ~= nil and Story.need.catch[species] == true
 		or Story.recruit ~= nil and Story.recruit.species == species and not (Story.need and Story.need.noBag)
 end
@@ -1602,16 +1641,33 @@ local function chooseFor(session, battle, options)
 		for _, option in ipairs(options) do if option.Kind ~= "Swap" then stay[#stay + 1] = option end end
 		for _, option in ipairs(stay) do if option.Kind == "Skill" then options = stay break end end
 	end
+	local memo
 	for _, id in ipairs(B.foesOnField(battle, seat)) do
 		if B.isWild(battle, id) then
-			local why = B.wanted(battle.Eleons[id], rules(), caughtBefore)
+			local how, species = rules(), battle.Eleons[id].Species
+			memo, current.plain = nil, nil
+			if Story.sifting(species) then
+				current.sift = current.sift or {}
+				current.sift[id] = current.sift[id] or { tries = 0 }
+				memo = current.sift[id]
+				local before, slot = memo.verdict, battle.FieldSlots[options[1].FieldSlot]
+				local verdict = B.judge(battle.Eleons[id], slot and battle.Eleons[slot.Occupant], Story.hiddenOf(species), memo, slot and slot.Occupant)
+				if verdict ~= nil and before == nil then
+					Log.info(string.format("hidden passive of %s: %s", species, verdict and "YES" or "no"))
+					if verdict then notify(Story.nameOf(species) .. " with its hidden passive found") else Story.sifted = (Story.sifted or 0) + 1 end
+				end
+				-- One without it is left alone, unless the usual rules want it anyway: a shiny, or a rare we do not have.
+				current.plain = verdict == false
+				if current.plain and Story.have(species) then how.catchLegendary, how.catchMythical, how.catchRare = false, false, false end
+			end
+			local why = B.wanted(battle.Eleons[id], how, caughtBefore)
 			if why and Story.hunting() and not S.autoHunt and string.sub(why, 1, 4) == "New " then
 				-- Live 2026-12-24 every plate went at common new species before a rare was met. In a run they are left alone,
 				-- outside of one they get the plain plates only.
 				if not Story.running() then target, reason, questOnly = id, why, true break end
 			elseif why then target, reason = id, why break end
 			-- Plates in a run are for rares: live 22:44:43 they went at a slime for a side quest.
-			local spare = S.autoCatch and not (Story.hunting() and Story.running())
+			local spare = S.autoCatch and not current.plain and not (Story.hunting() and Story.running())
 			if spare and Story.catching(battle.Eleons[id].Species) then target, reason, questOnly = id, "quest catch", true end
 			if not target and spare and S.autoGrow and not (Story.need and Story.need.noBag) and Story.mate(battle.Eleons[id]) then target, reason, questOnly = id, "a new teammate", true end
 			if not target and spare and Story.keeper(battle.Eleons[id]) then target, reason, questOnly = id, "a good fit for the team", true end
@@ -1647,7 +1703,38 @@ local function chooseFor(session, battle, options)
 		if Story.plates() > 0 then Log.info("trainer fight: capture choices offered=" .. current.offers) end
 	end
 	if #options == 1 then S.battleStatus = "Only one choice" return options[1] end
+	-- In a run every win raises the boosts, so there it is beaten instead.
+	if current.plain and not target and not Story.running() and (current.flees or 0) < 3 then
+		local run = runOption(options)
+		if run then
+			current.flees = (current.flees or 0) + 1
+			S.battleStatus = "No hidden passive: running"
+			return run
+		end
+	end
 	local req, byKey = B.request(battle, seat, options)
+	local sift = target and Story.sifting(battle.Eleons[target].Species) and current.sift and current.sift[target]
+	if sift then
+		local info = lib("Data").findEleon(battle.Eleons[target].Species)
+		if sift.verdict then reason, questOnly = Story.nameOf(battle.Eleons[target].Species) .. " with its hidden passive", false
+		elseif not string.find(reason, "^Shiny") and info.rarity ~= "Legendary" and info.rarity ~= "Mythical" then
+			-- Nobody knows yet: the good plates wait for one that has it.
+			reason, questOnly = Story.nameOf(battle.Eleons[target].Species) .. " to look at its passive", true
+		end
+		local offered = false
+		for _, option in ipairs(options) do offered = offered or option.Kind == "Capture" and option.Target == target end
+		if S.autoCatch and req and offered and sift.verdict == nil and sift.tries < 2 then
+			local foe
+			for _, mon in ipairs(req.foe.mons) do if mon.id == tostring(target) then foe = mon end end
+			local pick = foe and B.bring(req, options, target, foe, B.MELD, sift.brought)
+			if pick and pick.Kind == "Swap" then sift.brought = true
+			elseif pick then
+				local own = battle.FieldSlots[pick.FieldSlot].Occupant
+				sift.tries, sift.melded, sift.meld = sift.tries + 1, true, { id = own, own = B.shown(battle.Eleons[own]), foe = B.shown(battle.Eleons[target]) }
+			end
+			if pick then S.battleStatus = "Mind Meld: looking at its passive" return pick end
+		end
+	end
 	if target and S.autoCatch and req then
 		local how, hunt = rules(), Story.hunting()
 		if hunt and questOnly then
@@ -1655,6 +1742,7 @@ local function chooseFor(session, battle, options)
 			how.keep = fresh and Story.stage().kind ~= "Catch" and Story.BEST or Story.GOOD
 			-- A sleeping one is 2.5 times easier, and it keeps the team from knocking a weak one out.
 			if Story.need and Story.need.album then how.sleep, how.swapped = true, current.lulled end
+		elseif not hunt and questOnly and Job.on() then how.keep = Story.plain() > 0 and Story.GOOD or nil
 		elseif hunt then
 			if not current.rare then current.rare = reason; Story.met(reason, battle.Eleons[target]) end
 			how.sleep, how.swapped = true, current.lulled
@@ -1863,7 +1951,16 @@ local function battleTick()
 					if capture.Captured and capture.Seat == session.Seat then
 						S.caught = S.caught + 1
 						notify("Caught " .. tostring(capture.Species))
-						if S.autoHunt and capture.Species == CFG.huntFor then Story.gotIt = true end
+						if S.autoHunt and capture.Species == CFG.huntFor then
+							-- 3632 sends the whole record with an own catch, so its passive is known at once.
+							local passive = capture.Record and capture.Record.Passive
+							if not CFG.huntHidden or passive == Story.hiddenOf(CFG.huntFor) and passive ~= nil then Story.gotIt = true
+							else
+								local sift = battleRef.sift and next(battleRef.sift) and select(2, next(battleRef.sift))
+								if not (sift and sift.verdict == false) then Story.sifted = (Story.sifted or 0) + 1 end
+								Log.info(string.format("caught %s with %s: not the hidden one, %d checked", tostring(capture.Species), tostring(passive), Story.sifted or 0))
+							end
+						end
 						if Story.keepers then Story.keepers[capture.Species] = nil end
 						dueAt.fit = nil
 						if Story.recruit and Story.recruit.species == capture.Species then Story.recruit, dueAt.scout = nil, nil end
@@ -3165,7 +3262,7 @@ local function findPatch(root)
 	local own = (run or album) and Story.route(Story.map())
 	level = album and not run and album.level or level
 	local top = own and own.MinMaxLevel and own.MinMaxLevel[2]
-	local seek = not run and (not album and Story.recruit and Story.recruitHere() and { [Story.recruit.species] = 1 } or Story.need and next(Story.need.seek) and Story.need.seek)
+	local seek = (not run or Story.sifting() and album) and (not album and Story.recruit and Story.recruitHere() and { [Story.recruit.species] = 1 } or Story.need and next(Story.need.seek) and Story.need.seek)
 	for _, model in ipairs(CollectionService:GetTagged("WildEncounter")) do
 		local pos = model:IsDescendantOf(workspace) and positionOf(model)
 		if pos and not (S.badPatch and S.badPatch[model] and os.clock() < S.badPatch[model]) then
@@ -3499,6 +3596,7 @@ local function healTick(root)
 end
 
 function Story.credits() return bag().Credits or 0 end
+function Story.plain() return (bag().Hexaplate or 0) + (bag().A1_T1_Plate or 0) end
 function Story.patchHere(root) return findPatch(root) ~= nil end
 -- No goal can be reached from here: free the way, then travel, then respawn. Each step gets one
 -- more failed walk before the next. Live 02:43:15: four minutes in a hollow beside a chest.
@@ -3677,9 +3775,9 @@ function Story.apexOpen(spawn, row)
 	if not Respawn then return true end
 	local own = table.clone(row)
 	own.ApexSpawnId = spawn
-	local ok, open = pcall(Respawn.getPersonalAvailability, playerData(), own, workspace:GetServerTimeNow(), true, nil)
+	local ok, open, readyAt = pcall(Respawn.getPersonalAvailability, playerData(), own, workspace:GetServerTimeNow(), true, nil)
 	if not ok and due("apex-error", 300) then Log.err("apex", open) end
-	return not ok or open == true
+	return not ok or open == true, ok and tonumber(readyAt) or nil
 end
 -- The battle takes a few seconds to open. Leaving in that gap threw the fight away (live 02:02:41).
 function Story.challenge(model, id)
@@ -3956,6 +4054,12 @@ local function bestTeam()
 			-- The hunt needs the one that puts rares to sleep.
 			local sleeper = Story.hunting() and Story.sleeper()
 			if sleeper and not table.find(order, sleeper) then order[order[6] == trainee and trainee and 5 or math.min(#order + 1, 6)] = sleeper end
+			local melder = Story.melder()
+			if melder and not table.find(order, melder) then
+				for slot = math.min(#order + 1, 6), 1, -1 do
+					if order[slot] == nil or order[slot] ~= trainee and order[slot] ~= sleeper and order[slot] ~= hold then order[slot] = melder break end
+				end
+			end
 			-- A known boss: the six that win that fight, not the six that are best on average. Live 20:49 to 20:55 the
 			-- Toad stayed in the box at 0.42 while the same fight with it gave 0.56.
 			if rival and B.lineups()[rival] and #order >= 6 then
@@ -4116,7 +4220,7 @@ function Story.moves()
 		local best, bestTotal, out
 		for name in type(id) == "string" and type(record.MemorizedSkillUses) == "table" and record.MemorizedSkillUses or {} do
 			local real = type(name) == "string" and plain(name)
-			if real and B.SLEEP[real] and not has[real] and Story.hunting() and os.clock() > (badItem["skill" .. id .. name] or 0) then
+			if real and (B.SLEEP[real] or B.MELD[real] and Story.sifting()) and not has[real] and Story.hunting() and os.clock() > (badItem["skill" .. id .. name] or 0) then
 				best, out = name, #known < 4 and "" or Story.weakest(record, known)
 				break
 			end
@@ -4337,7 +4441,7 @@ function Story.grow()
 	if due("team-check", 60) then
 		local count, sum = owned()
 		S.owned = count
-		local key = count .. ":" .. math.floor(sum / 8) .. ":" .. tostring(Story.rival()) .. (Story.hunting() and Story.sleeper() and ":sleep" or "")
+		local key = count .. ":" .. math.floor(sum / 8) .. ":" .. tostring(Story.rival()) .. (Story.hunting() and Story.sleeper() and ":sleep" or "") .. (Story.melder() and ":meld" or "")
 		if count > 1 and key ~= S.teamKey and os.clock() > (S.teamAt or 0) then
 			S.teamKey, S.teamAt = key, os.clock() + 600
 			bestTeam()
@@ -4877,6 +4981,7 @@ function Story.toRecruit()
 	return true
 end
 function Story.ended(won, battle)
+	Job.dueled(won, battle)
 	if won then
 		Story.lost = 0
 		if battle.trainer and Story.key == "npc:Victrious:" and CFG.bossLog ~= "" then CFG.bossLog = ""; saveConfig() end
@@ -4926,6 +5031,8 @@ function Story.card(vote)
 		local value = (kind == "Heal" or kind == "Revive") and (partyHealth() < 60 and 10 or 1.5) or Story.CARDS[kind] or 0.5
 		if option.CanApply == false then value = 0 end
 		if Story.hunting() and Story.HUNTCARDS[kind] and option.CanApply ~= false then value = Story.stage().kind == kind and 9.8 or Story.HUNTCARDS[kind] end
+		-- 3082: each one adds half to the odds of a hidden passive, up to four times as many.
+		if kind == "HiddenPassive" and Story.sifting() and option.CanApply ~= false then value = 9.9 end
 		if value > bestValue then best, bestValue = option, value end
 	end
 	return best
@@ -5153,6 +5260,14 @@ function Story.owned(species)
 	local ok, caught = pcall(function() return playerData().attributes[stats.eleonsEverCaughtAttribute(species)] end)
 	return n + (ok and tonumber(caught) or 0)
 end
+-- What ends the hunt: one more than at its start. With the hidden passive only those count that really have it.
+function Story.goalCount(species)
+	if not CFG.huntHidden then return Story.owned(species) end
+	local want, inv, n = Story.hiddenOf(species), inventory(), 0
+	if not inv then return nil end
+	for id, record in inv.EleonsData do if type(id) == "string" and type(record) == "table" and record.Name == species and want and record.Passive == want then n = n + 1 end end
+	return n
+end
 function Story.nameOf(species)
 	local info = lib("Data").findEleon(species)
 	return tostring(info and info.displayName or species)
@@ -5234,14 +5349,18 @@ function Story.survivalDone()
 end
 function Story.huntStage()
 	local idle = { kind = "Catch", text = "", need = { album = "Catch", job = "album:hunt", seek = {}, catch = {}, foes = {}, routes = {}, mark = "hunt over", text = "" } }
-	if Story.gotIt or (Story.owned(CFG.huntFor) or 0) > CFG.huntHad then
+	if Story.gotIt or (Story.goalCount(CFG.huntFor) or 0) > CFG.huntHad then
 		Story.gotIt = nil
-		S.stopHunt("Got " .. Story.nameOf(CFG.huntFor) .. "!")
+		S.stopHunt("Got " .. Story.nameOf(CFG.huntFor) .. (CFG.huntHidden and " with its hidden passive!" or "!"))
 		CFG.huntFor = ""
 		saveConfig()
 		return idle
 	end
 	local stage, why = Story.quarry(CFG.huntFor)
+	if stage and CFG.huntHidden then
+		stage.text = string.format("%s with %s, %d checked, %s", stage.text, tostring(Story.hiddenOf(CFG.huntFor)), Story.sifted or 0, Story.melder() and "looking with Mind Meld" or "catching to look")
+		if stage.need then stage.need.text = stage.text end
+	end
 	if stage then return stage end
 	S.stopHunt(why)
 	return idle
@@ -5310,14 +5429,16 @@ function Story.fillAlbum(root, need)
 	end
 	return grindTick(root)
 end
--- The one in the box or the party that can put a rare to sleep.
-function Story.sleeper()
+-- The one in the box or the party that can put a rare to sleep, and the one that can look at a passive.
+function Story.sleeper() return Story.knower(B.SLEEP) end
+function Story.melder() if Story.sifting() then return Story.knower(B.MELD) end return nil end
+function Story.knower(moves)
 	local inv, best, level = inventory(), nil, 0
 	for id, record in inv and inv.EleonsData or {} do
 		if type(id) == "string" and type(record) == "table" and record.Name and lib("Available").canUse(record) then
 			local knows = false
-			for _, skill in record.Skills or {} do knows = knows or B.SLEEP[skill.Name] == true end
-			for name in type(record.MemorizedSkillUses) == "table" and record.MemorizedSkillUses or {} do knows = knows or B.SLEEP[name] == true end
+			for _, skill in record.Skills or {} do knows = knows or moves[skill.Name] == true end
+			for name in type(record.MemorizedSkillUses) == "table" and record.MemorizedSkillUses or {} do knows = knows or moves[name] == true end
 			if knows and record.Level > level then best, level = id, record.Level end
 		end
 	end
@@ -5796,7 +5917,7 @@ function Story.huntTick(root)
 			end
 		end
 		-- What this route was for is caught: go on to the next one, unless the boosts are already worth keeping.
-		local to = stage.route or stage.need and next(stage.need.routes)
+		local to = stage.route or stage.need and (stage.need.routes[Story.map()] and Story.map() or next(stage.need.routes))
 		if to and to ~= Story.map() and (tonumber(Story.run.Rank) or 0) < 10 and not Story.sinking() and Story.travel(to, "next hunt") then return true end
 		S.goal = string.format("Rare hunt: rank %s, %s", tostring(Story.run.Rank), stage.text)
 		return grindTick(root)
@@ -5811,7 +5932,12 @@ function Story.huntTick(root)
 	end
 	if rare and odds < 0.85 and not seek and Story.farm(root) then S.goal = "Rare hunt: plates first"; Story.wantRun = nil; return true end
 	if short and Story.earn(root) then S.goal = "Rare hunt: credits for plates"; Story.wantRun = nil; return true end
-	if stage.need then Story.wantRun = nil return Story.fillAlbum(root, stage.need) end
+	if stage.need then
+		-- The cards of a run make hidden passives up to four times as common, and its fights follow each other faster.
+		local map = Story.map()
+		Story.wantRun = Story.sifting() and stage.kind == "Catch" and stage.need.routes[map] and Story.plates() >= 3 and Job.runs(map) and partyHealth() >= 75 and map or nil
+		return Story.fillAlbum(root, stage.need)
+	end
 	-- Live 23:08 a run begun at 30% met the Legendary, threw all 17 plates and lost it.
 	if short then
 		if not Story.broke then Story.broke, Story.stageAt = true, 0 end
@@ -5956,6 +6082,7 @@ function Job.timed(kind, seconds)
 end
 function Job.reset()
 	Job.pick, Job.need, Job.plan, Job.meterFrom, S.jobNote, S.jobRate = nil, nil, nil, nil, nil, nil
+	Job.tracked, Job.workNeed, Job.offered, Job.openAt = nil, nil, nil, nil
 	Story.need, Story.cache, Story.catch, Story.wantRun, S.patch, S.goal = nil, nil, nil, nil, nil, nil
 end
 function Job.finish(text)
@@ -6035,7 +6162,7 @@ end
 -- Average number of each thing one win pays (3837 trainerRewards; the plain list of 3026 when that is not there).
 function Job.awards(id)
 	if Job.loot[id] then return Job.loot[id] end
-	local out, row = {}, Job.book()[id]
+	local out, row = {}, Job.book()[id] or Job.apexes()[id]
 	local ok, list = pcall(function() return lib("RouteInfo").trainerRewards(id) end)
 	for _, item in ok and type(list) == "table" and list or {} do
 		out[item.ItemId] = (out[item.ItemId] or 0) + (tonumber(item.Chance) or 0) * ((tonumber(item.MinAmount) or 1) + (tonumber(item.Amount) or 1)) / 2
@@ -6049,6 +6176,20 @@ function Job.awards(id)
 	end
 	Job.loot[id] = out
 	return out
+end
+-- Every Apex of this version (3007), by "apex:<spawn id>", so it can be picked where the trainers are.
+function Job.apexes()
+	if Job.apexRows then return Job.apexRows end
+	local rows = {}
+	for spawn, row in lib("Sheets").ApexSpawns or {} do
+		local info = row.Enabled and type(row.Route) == "string" and lib("Data").findEleon(row.Species)
+		if info then
+			rows["apex:" .. spawn] = { id = "apex:" .. spawn, spawn = spawn, map = row.Route, name = "Apex " .. tostring(info.displayName or row.Species), level = tonumber(row.Level) or 1,
+				pool = row.RewardPool, night = row.NightTimeOnly == true, row = row }
+		end
+	end
+	if next(rows) then Job.apexRows = rows end
+	return rows
 end
 -- Where a trainer stands: seen before, or his talk spot, which the game places for the whole map.
 function Job.post(id)
@@ -6176,6 +6317,92 @@ function Job.act(root, pick, why)
 	return grindTick(root)
 end
 
+-- ------------------------------ one Apex
+function Job.clock(seconds) return string.format("%d:%02d", math.floor(seconds / 60), math.floor(seconds % 60)) end
+-- Why this Apex cannot be fought now, or nil. 3703: one cooldown of its own and one shared by all of them.
+function Job.apexWait(apex)
+	local row, resting = apex.row, (Story.bad[apex.id] or 0) - os.clock()
+	if apex.map ~= Story.map() and not Story.reach(apex.map) then return Story.placeName(apex.map) .. " is not open to you yet" end
+	if (tonumber(row.RequiredPlayerLevel) or 0) > (Story.level() or 999) then return "needs trainer level " .. row.RequiredPlayerLevel end
+	if Story.CAVEAPEX[apex.spawn] and not Story.caveOpen() then return "lives behind the vines on Route 1, which need Cut" end
+	local open, readyAt = Story.apexOpen(apex.spawn, row)
+	if not open then
+		if readyAt then return "fights again in " .. Job.clock(math.max(0, readyAt - workspace:GetServerTimeNow())) end
+		local ok, quest = pcall(function() return lib("QuestDefs").find(row.BlockerQuest).displayName end)
+		return ok and quest and "needs the quest " .. quest .. " first" or "is not open to you yet"
+	end
+	if apex.level > leadLevel() + 4 then return "is too strong: Lv " .. apex.level end
+	if apex.night and Lighting.ClockTime >= 6 and Lighting.ClockTime < 18 then return "only comes out at night" end
+	if resting > 0 then return (Job.apexWhy or {})[apex.id] .. ", next try in " .. Job.clock(resting) end
+	return nil
+end
+function Job.apexRest(apex, seconds, why)
+	Job.apexWhy = Job.apexWhy or {}
+	Job.apexWhy[apex.id], Story.bad[apex.id], Job.duel = why, os.clock() + seconds, nil
+	Log.info(string.format("task: %s set aside for %ds: %s", apex.id, seconds, why))
+end
+-- Goes to one Apex and challenges it. False and why when that is not possible now.
+function Job.apex(root, id, label)
+	local apex, now = Job.apexes()[id], os.clock()
+	local wait = apex and Job.apexWait(apex) or not apex and "is not in this version"
+	if wait then return false, wait end
+	S.goal = label
+	if apex.map ~= Story.map() then
+		if Story.travel(apex.map, label) then return true end
+		if not Story.sameServer(apex.map) and Story.cross(apex.map, "task:" .. apex.map) then return true end
+		Job.apexRest(apex, 300, "could not travel there")
+		return false, "could not be reached"
+	end
+	if S.autoHeal and partyHealth() < 75 and now > (S.healHold or 0) then S.healing = true return true end
+	if partyHealth() < 50 then return false, "waits until the team is healed" end
+	local model, folder = nil, workspace:FindFirstChild("WorldEleons")
+	for _, each in ipairs(folder and folder:GetChildren() or {}) do
+		if each:IsA("Model") and each:GetAttribute("IsApex") and each:GetAttribute("ApexSpawnId") == apex.spawn and type(each:GetAttribute("EntityId")) == "string" then model = each end
+	end
+	Job.apexAt = Job.apexAt or {}
+	if model then
+		local pos = model:GetPivot().Position
+		Job.apexAt[id], Job.apexGone = pos, nil
+		if model:GetAttribute("IsAsleep") then return false, "is asleep" end
+		setStatus("Walking to " .. apex.name)
+		local there = walkTo(pos, 12, 8)
+		if there == false then
+			Job.misses[id] = (Job.misses[id] or 0) + 1
+			Job.apexRest(apex, math.min(7200, 300 * 2 ^ (Job.misses[id] - 1)), "no way there")
+		elseif there and due("farm-apex", 12) then
+			if Story.challenge(model, model:GetAttribute("EntityId")) then Job.duel, Job.misses[id], Job.refused = { apex = apex, at = now }, nil, nil
+			else
+				Job.refused = (Job.refused or 0) + 1
+				if Job.refused >= 3 then Job.refused = nil; Job.apexRest(apex, 300, "the game refused the fight") end
+			end
+		end
+		return true
+	end
+	-- Not in sight: its spawn mark (3704), or where it stood last time, or a look around in the grass of its route.
+	local post = Job.apexAt[id]
+	for _, mark in ipairs(post and {} or CollectionService:GetTagged("ApexEleonSpawn")) do
+		if mark:GetAttribute("ApexSpawnId") == apex.spawn and mark:IsDescendantOf(workspace) then post = positionOf(mark) end
+	end
+	Job.apexGone = Job.apexGone or now
+	if now - Job.apexGone > (post and 90 or 240) then
+		Job.apexGone = nil
+		Job.apexRest(apex, 300, "it was not there")
+		return false, "was not there"
+	end
+	setStatus("Looking for " .. apex.name)
+	if not post then return grindTick(root) end
+	if walkTo(post, 15, 20) == false then Job.apexGone = nil; Job.apexRest(apex, 600, "no way there") end
+	return true
+end
+-- A wild fight that ended right after a challenge was that Apex.
+function Job.dueled(won, battle)
+	local duel = Job.duel
+	Job.duel = nil
+	if not duel or battle.trainer or (battle.at or 0) - duel.at > 30 then return end
+	Log.info(string.format("task: %s %s", duel.apex.id, won and "beaten" or "lost"))
+	if not won then Job.apexRest(duel.apex, 1800, "lost the last fight") end
+end
+
 -- ------------------------------ the tasks
 Job.modes = {}
 function Job.level(root, who, why)
@@ -6228,11 +6455,288 @@ function Job.modes.money(root)
 	Job.meter(have, "credits")
 	return Job.earn(root)
 end
+-- ------------------------------ route quests that pay (3122 ROUTE_JOB, 3834)
+-- The people on the routes give up to six quests each, in order. Doing a whole line again pays more than the first time
+-- (Route 3: up to 13200 credits for one), and a line starts over 24 hours after its last step. One such quest can be open at a time.
+Job.HARD = {
+	{ "^QuestHatchlings", "needs many hatched eggs" }, { "^QuestTrainedHatchlings", "needs many hatched eggs" }, { "^PainterPlateShowcase", "needs you to show plates" },
+	{ "Rematch_Victrious", "needs Victrious beaten with one certain Eleon" },
+}
+function Job.credits(id)
+	local row, State = (lib("Sheets").QuestsV2 or {})[id], lib("QuestState")
+	local ok, again = pcall(State.everCompleted, playerData(), id)
+	-- 3832 findRewardOverride: the repeat rewards count once it has ever been completed.
+	local text = row and (ok and again and row.RepeatRewards or row.Rewards)
+	return tonumber(string.match(tostring(text), "Credits%*(%d+)")) or 0
+end
+function Job.jobName(id)
+	local def = lib("QuestDefs").find(id)
+	return tostring(def and def.displayName or id)
+end
+function Job.homeOf(id)
+	for _, marker in ipairs((lib("QuestDefs").find(id) or {}).markers or {}) do if marker.kind == "map" then return marker.name end end
+	return nil
+end
+-- Why this one is not for autoplay, or nil.
+function Job.hard(id)
+	for _, child in ipairs(lib("QuestDefs").listChildren(id)) do
+		local names = {}
+		if child.completionCondition then lib("Dsl").collectArguments(child.completionCondition, "ATTRDELTA", names) end
+		for _, name in ipairs(names) do
+			for _, row in ipairs(Job.HARD) do if string.find(name, row[1]) then return row[2] end end
+			if name == "NpcDefeatedCount_Victrious" then
+				-- Fine on a day he can still be beaten; else it would keep every other quest waiting.
+				local reset = tonumber(playerData().attributes.BossResetAt_Victrious)
+				if CFG.bossLog ~= "" or lib("Rematch").getState("Victrious") ~= "rematch" or not reset or workspace:GetServerTimeNow() < reset + 60 then return "needs Victrious beaten" end
+			end
+		end
+	end
+	return nil
+end
+-- Average pay of this quest and those that come after it in the same line, up to the first one that is not for autoplay.
+function Job.lineWorth(id)
+	local def, sum, n = lib("QuestDefs").find(id), 0, 0
+	local line, steps = def and def.npcLine, {}
+	if not line then return not Job.hard(id) and Job.credits(id) or 0 end
+	for _, job in ipairs(lib("Jobs").listJobs()) do
+		if job.npcLine and job.npcLine.firstQuest == line.firstQuest then steps[job.npcLine.step] = job.questId end
+	end
+	local at = line.step
+	while steps[at] and not Job.hard(steps[at]) do sum, n, at = sum + Job.credits(steps[at]), n + 1, at + 1 end
+	return n > 0 and sum / n or 0
+end
+-- The best quest somebody on an open route offers now.
+function Job.bestOffer()
+	local data, best, now, level = playerData(), nil, os.clock(), leadLevel()
+	for _, route in lib("Data").getRouteNames() do
+		local range = Story.wildLevels(route)
+		if (not range or range[1] <= level + 2) and (route == Story.map() or Story.sameServer(route) and Story.reach(route) and now > (Story.bad["travel:" .. route] or 0)) then
+			for giver, status in lib("Jobs").listGiverStatuses(data, route) do
+				local id = status.QuestId
+				if id and not status.LockReason and not status.AvailableAt and (CFG.playStory or status.Completed) and now > math.max(Story.bad["offer:" .. giver] or 0, Story.bad["job:" .. id] or 0) then
+					local pay = Job.credits(id)
+					local worth = pay > 0 and Job.lineWorth(id) * (route == Story.map() and 1 or 0.9) or 0
+					if worth > 0 and (not best or worth > best.worth or worth == best.worth and id < best.id) then best = { id = id, giver = giver, map = route, pay = pay, worth = worth } end
+				end
+			end
+		end
+	end
+	return best
+end
+-- The open quest, or the one to take next, and what it pays. Nil when there is none to work on.
+function Job.paid()
+	local now = os.clock()
+	if Job.offered and now - Job.offeredAt < 6 then return Job.offered.id, Job.offered.worth end
+	local ok, found = pcall(function()
+		local Jobs = lib("Jobs")
+		if not Jobs or not Jobs.findActive or not Jobs.listJobs or not lib("QuestDefs").listChildren then return {} end
+		local active = Jobs.findActive(playerData())
+		if active then
+			local hard, pay = Job.hard(active), Job.credits(active)
+			if hard or pay <= 0 then return { stuck = Job.jobName(active) .. " " .. (hard or "pays nothing") } end
+			return { id = active, active = true, pay = pay, worth = pay }
+		end
+		return Job.bestOffer() or {}
+	end)
+	if not ok and due("paid-error", 300) then Log.err("paid quests", found) end
+	Job.offered, Job.offeredAt = ok and found or {}, now
+	return Job.offered.id, Job.offered.worth
+end
+function Job.shelve(id, seconds, why)
+	Story.bad["job:" .. id], Job.workNeed, Job.offered = os.clock() + seconds, nil, nil
+	Log.info(string.format("paid quest %s set aside for %ds: %s", id, seconds, why))
+	return false
+end
+function Job.paidTick(root)
+	local offer, now = Job.offered, os.clock()
+	if not offer or not offer.id or now < (Story.bad["job:" .. offer.id] or 0) then return false end
+	local label = string.format("Quest %s, %d credits", Job.jobName(offer.id), offer.pay)
+	if Job.toldPaid ~= offer.id .. tostring(offer.active) then
+		Job.toldPaid = offer.id .. tostring(offer.active)
+		Log.info(string.format("paid quest %s (%s): %d credits", offer.id, offer.active and "open" or "to take from " .. offer.giver, offer.pay))
+	end
+	local busy = false
+	if offer.active then busy = Job.work(root, offer.id, label) else busy = Job.take(root, offer, label) end
+	if busy then S.jobNote = (S.jobNote and S.jobNote .. "  •  " or "") .. label end
+	return busy
+end
+function Job.take(root, offer, label)
+	S.goal = "Taking: " .. label
+	local key, now = "offer:" .. offer.giver, os.clock()
+	if now < (Story.bad[key] or 0) then Job.offered = nil return false end
+	if offer.map ~= Story.map() then
+		if Story.travel(offer.map, "a quest that pays") then return true end
+		Story.bad[key], Job.offered = now + 300, nil
+		return false
+	end
+	for _, tag in ipairs({ "SpawnedNPC", "NpcObjective" }) do
+		for _, npc in ipairs(CollectionService:GetTagged(tag)) do
+			if (npc:GetAttribute("NpcPlacementName") == offer.giver or npc:GetAttribute("NPC_ID") == offer.giver) and npc:IsDescendantOf(workspace) and positionOf(npc) then
+				-- Accepted a moment ago: the next look finds it open.
+				if Story.hereAt and Story.key == key then Job.offeredAt = math.min(Job.offeredAt, now - 4) end
+				return Story.go(root, { Marker = { kind = "npc", name = offer.giver }, Key = key, Adornee = npc, Label = "Taking: " .. label, quest = offer.id, offer = true, last = true })
+			end
+		end
+	end
+	local post = Job.post(offer.giver)
+	if post and ((post - root.Position) * FLAT).Magnitude > 15 then
+		setStatus("Walking to the quest giver")
+		if walkTo(post, 12, 20) ~= false then return true end
+	end
+	Story.bad[key], Job.offered = now + 1800, nil
+	Log.info(string.format("paid quest %s: %s %s", offer.id, offer.giver, post and "could not be reached" or "has no known place"))
+	return false
+end
+-- The tracked quest decides where the game's marker points.
+function Job.track(id)
+	local Feed = lib("Feed")
+	if not Feed or not Feed.SelectedQuest then return end
+	Job.tracked = id
+	if Story.focused == id and not due("track", 10) then return end
+	pcall(function() if lib("Fusion").peek(Feed.SelectedQuest) ~= id then Feed.SelectedQuest:set(id) end end)
+	Story.focused = id
+end
+function Job.marker(root, id)
+	local home = Job.homeOf(id)
+	if home and home ~= Story.map() and Story.travel(home, "paid quest") then return true end
+	local ok, target = pcall(Story.marked, leadLevel())
+	if not ok then if due("paid-marker", 300) then Log.err("paid quest marker", target) end return false end
+	if not target or target.Marker.trackerQuestId ~= id then return false end
+	return Story.go(root, target)
+end
+-- Wild fights on one of `routes`, best where the wanted ones live.
+function Job.wild(root, id, routes, label)
+	local here, best, most = Story.map(), nil, 0
+	S.goal = label
+	if next(routes) and not routes[here] then
+		for route, score in routes do
+			if score > most and Story.sameServer(route) and Story.reach(route) and os.clock() > (Story.bad["travel:" .. route] or 0) then best, most = route, score end
+		end
+		return best ~= nil and Story.travel(best, "paid quest")
+	end
+	local seek = Story.need and Story.need.seek or {}
+	if next(seek) then
+		local info = S.patch and S.patch:IsDescendantOf(workspace) and patchInfo(S.patch)
+		if not info or Story.yield(info, seek) <= 0 then
+			local patch = findPatch(root)
+			info = patch and patchInfo(patch)
+			if info and Story.yield(info, seek) > 0 then S.patch = patch
+			elseif Job.homeOf(id) == here and Job.marker(root, id) then return true end
+		end
+	end
+	return grindTick(root)
+end
+-- One step of the open quest. False when nothing can be done for it now, so other ways to earn go on.
+function Job.work(root, id, label)
+	local now, data = os.clock(), playerData()
+	Job.track(id)
+	local step = lib("Jobs").findNextObjective(data, id)
+	-- Everything is done: the game's marker leads to whoever pays, and claimTick takes what can be claimed from afar.
+	if not step then Job.workNeed = nil; S.goal = label return Job.marker(root, id) end
+	if not Job.workNeed or Job.workNeed.step ~= step.questId or now - Job.workAt > 3 then
+		local ok, need = pcall(Story.read, true)
+		if not ok then if due("paid-read", 300) then Log.err("paid quest", need) end return Job.shelve(id, 900, "cannot be read") end
+		if not need then return Job.marker(root, id) end
+		if not Job.workNeed or Job.workNeed.mark ~= need.mark then S.patch = nil; Log.info("paid quest step " .. need.mark) end
+		Job.workNeed, Job.workAt, Job.workParts = need, now, Story.partsOf(step)
+	end
+	local need, home = Job.workNeed, Job.homeOf(id)
+	Job.need, Story.need = need, need
+	S.goal = label
+	if need.lead and not CFG.autoTeam and inventory():GetPartySlotEleonId(1) ~= need.lead then
+		return Job.shelve(id, 1800, "needs another Eleon in front, and picking the team is off")
+	end
+	local plan = need.plan
+	if plan then
+		if plan.blocked then return Job.shelve(id, 7200, "recipe is locked or Auto craft is off") end
+		if plan.credits > Job.credits(id) * 0.7 then return Job.shelve(id, 7200, "the crafting costs more than it is worth") end
+		if next(plan.missing) == nil then
+			if due("task-craft", 4) then
+				local done, why = Job.make(plan)
+				Job.workNeed = nil
+				if not done then return Job.shelve(id, 900, "crafting was refused: " .. tostring(why)) end
+			end
+			return true
+		end
+		if next(plan.missing) == "Credits" and next(plan.missing, "Credits") == nil then return false end
+		local busy = Job.gather(root, plan)
+		Job.need = need
+		return busy
+	end
+	local routes = need.routes and next(need.routes) and need.routes or home and { [home] = 1 } or {}
+	-- "Catch it on this route" counts nowhere else, wherever else it lives.
+	for _, part in ipairs(Job.workParts) do
+		local only = part.attr and string.match(part.attr, "^Stats%.%a+%.([^%.]+)%.")
+		if only and Story.route(only) then routes = { [only] = 1 } break end
+	end
+	if next(need.catch) then
+		if Story.storageLeft() <= 0 then return false end
+		if Story.plain() < 2 then
+			local plates = Job.planFor("Hexaplate", 3)
+			if not plates.blocked and next(plates.missing) == nil then
+				if due("task-craft", 4) and not Job.make(plates) then return Job.shelve(id, 900, "no plates can be made") end
+				return true
+			end
+			local credits = plates.missing.Credits
+			if not plates.blocked and not credits then
+				local busy = Job.gather(root, plates)
+				Job.need = need
+				return busy
+			end
+			-- Without a plate it would only be knocked out: earn first.
+			if Story.plates() == 0 then return false end
+		end
+		return Job.wild(root, id, routes, label)
+	end
+	for _, part in ipairs(Job.workParts) do
+		local attr = part.attr
+		local spawn
+		for name in attr and lib("Sheets").ApexSpawns or {} do
+			if attr == "ApexWins_" .. name or string.find(attr, "." .. name .. ".", 1, true) or string.find(attr, "Survived_" .. name .. ".", 1, true) then spawn = name end
+		end
+		if spawn then
+			local busy, why = Job.apex(root, "apex:" .. spawn, label)
+			if busy then return true end
+			if due("paid-apex", 300) then Log.info(string.format("paid quest: %s %s", spawn, tostring(why))) end
+		elseif attr and string.find(attr, "^NpcDefeatedCount_") then
+			-- Victrious has his own place at the top of Job.earn.
+			local npc = string.match(attr, "^NpcDefeatedCount_(.+)$")
+			if npc ~= "Victrious" and Job.book()[npc] and Job.ready(Job.book()[npc]) and Job.fight(root, npc, label) then return true end
+		elseif attr and (string.find(attr, "Trainer_", 1, true) or string.find(attr, "_npc_", 1, true)) then
+			local pick = Job.choose("paid:" .. id, function(row) return (not home or row.map == home) and 1 or 0 end)
+			if Job.act(root, pick, label) then return true end
+		elseif attr and string.find(attr, "NightFaints", 1, true) and Lighting.ClockTime >= 6 and Lighting.ClockTime < 18 then
+			-- By day the rest goes on.
+		elseif attr and (string.find(attr, "^EnragedFaints_") or string.find(attr, "Pack_", 1, true) or string.find(attr, "Gengatome", 1, true)) then
+			if Job.marker(root, id) then return true end
+			return Job.wild(root, id, home and { [home] = 1 } or {}, label)
+		elseif part.tag or string.find(attr, "^QuestLevels_") or string.find(attr, "^EvolvedInto_") then
+			-- The one that has to grow stands in front (need.lead).
+			if need.use then return false end
+			if next(need.seek) then return Job.wild(root, id, routes, label) end
+			if need.lead then
+				local busy = Job.level(root, "team", label)
+				Story.wantRun = nil
+				return busy
+			end
+			return Job.marker(root, id)
+		else return Job.wild(root, id, routes, label) end
+	end
+	return false
+end
 -- Biggest first (3026): Victrious 7000 and Marin 840 once a day, quests 500 to 2500, keepers 208 and 360, then chests.
 function Job.earn(root)
 	if Story.boss(root) then S.goal = "Money: Victrious, 7000 credits" return true end
 	if Story.keeperFight(root) then S.goal = "Money: Marin, 840 credits" return true end
-	if (CFG.alsoQuests or CFG.mode == "quests") and Job.quests(root) then return true end
+	if CFG.alsoQuests then
+		-- The big route quests go before the daily ones (500 credits each), the small ones after them.
+		local id, pay = Job.paid()
+		if id and pay >= 500 and Job.paidTick(root) then return true end
+		local stuck = Job.offered and Job.offered.stuck
+		if stuck and S.jobNote then S.jobNote = S.jobNote .. "  •  finish or drop this quest yourself, it blocks the others: " .. stuck end
+		if Job.quests(root) then return true end
+		if id and pay < 500 and Job.paidTick(root) then return true end
+	end
 	if Job.act(root, Job.choose("money", function(row) return Job.awards(row.id).Credits or 0 end), "Money") then return true end
 	if Story.tour(root) then S.goal = "Money: chests" return true end
 	return false
@@ -6245,7 +6749,8 @@ function Job.open()
 	if not ok and due("quest-views", 300) then Log.err("daily quests", list) end
 	for _, entry in ipairs(ok and list or {}) do
 		local kind, size = string.match(tostring(entry.questId), "^%a-[DW][ae][ie]k?ly_(%a+)_(%d+)$")
-		if kind and not entry.completed and not entry.claimable and (tonumber(entry.progressAlpha) or 0) < 1 then
+		-- EventDaily quests pay Petal Coins, not credits.
+		if kind and not (CFG.mode == "money" and string.find(entry.questId, "^Event")) and not entry.completed and not entry.claimable and (tonumber(entry.progressAlpha) or 0) < 1 then
 			count = count + 1
 			open[kind] = open[kind] or { id = entry.questId, n = tonumber(size) or 1, name = tostring(entry.description or entry.displayName or kind) }
 		end
@@ -6408,8 +6913,14 @@ end
 
 -- ------------------------------ one trainer over and over
 function Job.modes.npc(root)
+	local apex = Job.apexes()[CFG.farmNpc]
+	if apex then
+		local busy, why = Job.apex(root, apex.id, string.format("Farming %s (Lv %d)", apex.name, apex.level))
+		S.jobNote = why and string.format("%s %s, levelling until then", apex.name, why) or "Farming " .. apex.name
+		return busy
+	end
 	local row = Job.book()[CFG.farmNpc]
-	if not row then S.jobNote = "Pick a trainer on the Task page" return false end
+	if not row then S.jobNote = "Pick a trainer or an Apex on the Task page" return false end
 	if row.id == "Victrious" then
 		if Story.boss(root) then S.jobNote = "Fighting Victrious" return true end
 		S.jobNote = "Victrious pays once a day: levelling until he is worth it"
@@ -6454,7 +6965,10 @@ function Job.tick(root, level)
 	if Job.modes[CFG.mode](root, level) then return true end
 	if not Job.on() then return true end
 	-- Nothing to do for the task itself right now: experience is never wasted.
-	return Job.level(root, "all", "Levelling meanwhile") or Story.betterRoute(level) or grindTick(root)
+	local busy = Job.level(root, "all", "Levelling meanwhile")
+	-- A run would only be left again for the next thing that pays.
+	if CFG.mode == "money" then Story.wantRun = nil end
+	return busy or Story.betterRoute(level) or grindTick(root)
 end
 
 -- ------------------------------ eggs
@@ -6523,7 +7037,8 @@ end
 -- so anything that cannot be read stops the whole round.
 function Job.unwanted()
 	local inv, data, Evolution = inventory(), playerData(), lib("Evolution")
-	if not inv or not data or not Evolution or CFG.releaseFrom <= 0 then return {} end
+	local sift = Story.sifting() and CFG.huntRelease and CFG.huntFrom > 0 and Story.hiddenOf(CFG.huntFor) or nil
+	if not inv or not data or not Evolution or not (sift or CFG.release and CFG.releaseFrom > 0) then return {} end
 	local keep, best, top, seen = {}, {}, {}, false
 	for slot = 1, 6 do local id = inv:GetPartySlotEleonId(slot) if type(id) == "string" then keep[id] = true; seen = true end end
 	if not seen then return {} end
@@ -6559,19 +7074,22 @@ function Job.unwanted()
 		local record, info = row.record, lib("Data").findEleon(row.record.Name)
 		local name = info and tostring(info.displayName or info.name)
 		local function empty(value) return value == nil or value == "" end
-		if info and not keep[row.id] and best[record.Name] ~= row and top[record.Name] ~= row and (tonumber(record.CaptureTime) or 0) >= CFG.releaseFrom
-			and (info.rarity == "Normal" or info.rarity == "Common") and record.Shiny ~= true and record.IsShiny ~= true and not Job.merges[record.Name]
+		-- What the hidden passive hunt caught and does not want; everything else only with "Release spare Eleons".
+		local reject = sift and record.Name == CFG.huntFor and type(record.Passive) == "string" and record.Passive ~= "" and record.Passive ~= sift and (tonumber(record.CaptureTime) or 0) >= CFG.huntFrom
+		local common = CFG.release and CFG.releaseFrom > 0 and (tonumber(record.CaptureTime) or 0) >= CFG.releaseFrom and (info ~= nil and (info.rarity == "Normal" or info.rarity == "Common"))
+			and not Job.merges[record.Name] and record.Name ~= CFG.huntFor and not watched(record.Name, name) and not (need.catch and need.catch[record.Name])
+		if info and not keep[row.id] and best[record.Name] ~= row and top[record.Name] ~= row and (reject or common) and record.Shiny ~= true and record.IsShiny ~= true
 			and empty(record.HeldItem) and empty(record.Cosmetic) and empty(record.Hat) and empty(record.Saddle)
 			and (empty(record.Nickname) or record.Nickname == name or record.Nickname == record.Name)
 			and not (record.Passive ~= nil and record.Passive ~= "" and record.Passive == info.hiddenPassiveName)
-			and lib("Available").canUse(record) and not watched(record.Name, name) and record.Name ~= CFG.huntFor and not (need.catch and need.catch[record.Name]) then
+			and lib("Available").canUse(record) then
 			out[#out + 1] = row
 		end
 	end
 	return out
 end
 function Job.release()
-	if not CFG.release or not Trip.full() or not worldReady() or S.teaming or S.leading or Story.scouting or Story.running() or not due("release", 30) then return end
+	if not (CFG.release and Trip.full() or CFG.huntRelease and Story.sifting()) or not worldReady() or S.teaming or S.leading or Story.scouting or Story.running() or not due("release", 30) then return end
 	local ok, list = pcall(Job.unwanted)
 	if not ok then if due("release-error", 600) then Log.err("release", list) end return end
 	if #list == 0 then return end
@@ -6751,7 +7269,8 @@ function Story.obtain(species, need, crafts, depth)
 		need.seek[species], need.catch[species] = 1, true
 	end
 end
-function Story.read()
+-- `paid`: the money task works on it, so a job on an easier route is fine as long as it pays.
+function Story.read(paid)
 	local data, Defs, State, Jobs = playerData(), lib("QuestDefs"), lib("QuestState"), lib("Jobs")
 	if not data or not Defs or not Defs.listChildren or not Jobs or not Jobs.findNextObjective or not lib("Dsl") then return nil end
 	local optional = not Jobs.findActive(data, false)
@@ -6762,11 +7281,11 @@ function Story.read()
 	-- A side job never pulls us back to an easier route than the one we reached.
 	local here, home = Story.route(Story.map()), nil
 	for _, marker in ipairs((Defs.find(job) or {}).markers or {}) do if marker.kind == "map" then home = Story.route(marker.name) end end
-	if optional and here and here.MinMaxLevel and home and home.MinMaxLevel and home.MinMaxLevel[1] < here.MinMaxLevel[1] then
+	if not paid and optional and here and here.MinMaxLevel and home and home.MinMaxLevel and home.MinMaxLevel[1] < here.MinMaxLevel[1] then
 		Story.skip("job:" .. job, 7200, "side job on an easier route")
 		return nil
 	end
-	local need = { job = job, step = step.questId, optional = optional, seek = {}, catch = {} }
+	local need = { job = job, step = step.questId, optional = paid or optional, seek = {}, catch = {} }
 	need.foes = {}
 	local crafts, species, marks = {}, {}, {}
 	local function known(name) return lib("Data").findEleon(name) ~= nil end
@@ -6826,7 +7345,7 @@ end
 function Story.study()
 	if not due("study", 3) then return end
 	local quests = not S.autoHunt and not Job.on() and CFG.playStory
-	if quests then Story.focus() else Story.mainRoute = nil; Story.unfocus() end
+	if quests then Story.focus() else Story.mainRoute = nil; if not Job.tracked or Job.tracked ~= Story.focused then Story.unfocus() end end
 	local ok, need = true, nil
 	if quests then ok, need = pcall(Story.read) end
 	if not ok then
@@ -7779,7 +8298,8 @@ local function claimTick()
 		S.startHunt(true)
 	end
 	Story.grow()
-	if Trip.full() then Job.lay() Job.release() end
+	if Trip.full() then Job.lay() end
+	Job.release()
 	if S.autoQuests and due("quests", 20) then
 		local ok, list = pcall(function()
 			return lib("QuestRules").listClaimable(Story.questViews(), {})
@@ -8110,12 +8630,17 @@ function S.startHunt(quiet)
 	if species == "" then S.huntSays = "Pick an Eleon first" return false end
 	if S.autoHunt then return true end
 	local stage, why = asGame(Story.quarry, species)
+	if stage and CFG.huntHidden then
+		if not asGame(Story.hiddenOf, species) then stage, why = nil, asGame(Story.nameOf, species) .. " has no hidden passive"
+		elseif not stage.route and not (stage.need and stage.need.catch[species]) then stage, why = nil, asGame(Story.nameOf, species) .. " is not found in the wild. Pick the form it evolves from" end
+	end
 	if not stage then S.huntSays = why or "Join the game world first"; if not quiet then notify(S.huntSays) end return false end
-	local had = asGame(Story.owned, species)
+	local had = asGame(Story.goalCount, species)
 	if not had then S.huntSays = "The game is still loading, try again in a moment"; if not quiet then notify(S.huntSays) end return false end
 	local before = {}
 	for _, key in ipairs(BORROW) do if S[key] then before[#before + 1] = key end; S[key] = true end
-	CFG.huntBefore, CFG.huntHad = table.concat(before, ","), had
+	CFG.huntBefore, CFG.huntHad, CFG.huntFrom = table.concat(before, ","), had, os.time()
+	Story.sifted = 0
 	Story.gotIt, Story.stageAt, Story.stageNow, S.patch, S.huntSays = nil, 0, nil, nil, nil
 	S.autoHunt = true
 	keepAuto()
@@ -8137,10 +8662,10 @@ S.TASKS = {
 	{ id = "all", label = "Everything", desc = "Story, quests, then rare Eleons" },
 	{ id = "trainer", label = "Level up my trainer", desc = "Stops at the level below" },
 	{ id = "team", label = "Level up my team", desc = "Keeps your six; stops when all of them have the level below" },
-	{ id = "money", label = "Make money", desc = "Bosses, quests, trainers and chests that pay credits" },
+	{ id = "money", label = "Make money", desc = "Bosses, route, daily and weekly quests, trainers and chests that pay credits" },
 	{ id = "quests", label = "Daily and weekly quests", desc = "Does every open one, then levels until new ones come" },
 	{ id = "craft", label = "Craft an item", desc = "Gathers what it needs, crafts it and stops" },
-	{ id = "npc", label = "Farm a trainer", desc = "Fights one trainer whenever he is ready" },
+	{ id = "npc", label = "Farm a trainer or Apex", desc = "Fights the one you pick below whenever it is ready" },
 }
 function S.setTask(mode)
 	if mode ~= "all" and S.autoHunt then S.stopHunt() end
@@ -8180,9 +8705,9 @@ W.picker(taskPage, { placeholder = "Search tasks...", height = 300, refresh = 30
 W.section(taskPage, "Goals")
 W.number(taskPage, { label = "Stop at level", key = "goalLevel", min = 2, max = 60, get = function() return CFG.goalLevel end, set = function(value) CFG.goalLevel = math.floor(value); saveConfig() end })
 W.number(taskPage, { label = "Stop at credits (0 = never)", key = "goalMoney", min = 0, max = 10000000, get = function() return CFG.goalMoney end, set = function(value) CFG.goalMoney = math.floor(value); saveConfig() end })
-keep(taskPage, "alsoQuests", "Quests while making money", "Daily and weekly quests pay credits too")
+keep(taskPage, "alsoQuests", "Quests while making money", "Route quests pay up to 13200 credits, daily and weekly ones 500 to 2500")
 W.section(taskPage, "How far may it go?")
-keep(taskPage, "playStory", "Play the story", "Off: no quests are taken and the story stays where it is")
+keep(taskPage, "playStory", "Play the story", "Off: the story stays where it is; only quests done before are repeated, for money")
 keep(taskPage, "newTrainers", "Fight new trainers", "Off: only trainers you have beaten before")
 W.picker(taskPage, { placeholder = "Search places...", height = 220, refresh = 10, empty = "Waiting for the game",
 	items = function()
@@ -8226,17 +8751,19 @@ W.picker(taskPage, { placeholder = "Search items...", height = 260, refresh = 10
 	end,
 	get = function() return CFG.craftItem end,
 	set = function(item) CFG.craftItem, Job.plan, Job.pick = item, nil, nil; S.setTask("craft") end })
-W.section(taskPage, "Trainer to farm")
-W.picker(taskPage, { placeholder = "Search trainers...", height = 260, refresh = 10, empty = "Waiting for the game",
+W.section(taskPage, "Trainer or Apex to farm")
+W.picker(taskPage, { placeholder = "Search trainers and Apexes...", height = 260, refresh = 10, empty = "Waiting for the game",
 	items = function()
 		local list = asGame(function()
 			local out = {}
-			for id, row in playerData() and Job.book() or {} do
+			local all = table.clone(playerData() and Job.book() or {})
+			for id, apex in playerData() and Job.apexes() or {} do all[id] = apex end
+			for id, row in all do
 				local loot = {}
 				for item, n in Job.awards(id) do loot[#loot + 1] = (n >= 1 and math.floor(n + 0.5) .. " " or "") .. Job.itemName(item) end
 				table.sort(loot)
 				out[#out + 1] = { id = id, label = string.format("%s (Lv %d)", row.name, row.level), at = row.level,
-					desc = Story.placeName(row.map) .. "  •  " .. (#loot > 0 and table.concat(loot, ", ", 1, math.min(4, #loot)) or "Experience") }
+					desc = Story.placeName(row.map) .. (row.night and ", at night" or "") .. "  •  " .. (#loot > 0 and table.concat(loot, ", ", 1, math.min(4, #loot)) or "Experience") }
 			end
 			return out
 		end) or {}
@@ -8262,6 +8789,16 @@ W.statusRow(hunt, function()
 	if CFG.huntFor == "" then return (S.huntSays and S.huntSays .. "  •  " or "") .. "Every rare Eleon, one after the other" end
 	return S.huntSays or not Trip.full() and "Switch on Autoplay to hunt " .. tostring(asGame(Story.nameOf, CFG.huntFor)) or "Starting"
 end)
+W.toggle(hunt, { label = "Only with its hidden passive", desc = "Looks with Mind Meld if you own one that knows it, else catches and checks until one has it", key = "huntHidden", fullRow = true, stateText = true,
+	get = function() return CFG.huntHidden end,
+	set = function(value)
+		-- What counts as "got it" changes, so a hunt under way starts over; Autoplay does that by itself.
+		if S.autoHunt then S.stopHunt() end
+		CFG.huntHidden, S.huntSays, S.aimAt = value, nil, 0
+		saveConfig()
+		Log.info("hunt for the hidden passive -> " .. tostring(value))
+	end })
+keep(hunt, "huntRelease", "Release the ones without it", "Only that Eleon and only those caught on this hunt. Cannot be undone")
 W.picker(hunt, { placeholder = "Search Eleons...", height = 380, refresh = 3, empty = "Waiting for the game",
 	items = function()
 		local list = asGame(function()

@@ -1,4 +1,5 @@
--- R3ST Hub v2026-12-26.1 (2026-12-26)
+-- R3ST Hub v2026-12-27.1 (2026-12-27)
+-- 2026-12-27.1: register PARKOUR Reborn speed, endless moves, perfect timing, grapple and optimal settings.
 -- 2026-12-26.1: register Retail Tycoon 2 auto play and auto build.
 -- 2026-12-24.4: New look: graphite and moonlight, a game cover grid, one quiet sidebar, roomier game pages.
 -- 2026-12-24.3: The Hub starts after you press Allow on a full-screen question.
@@ -26,7 +27,7 @@
 -- Client UI shell. Re-inject safe; RightShift show/hide; K unload.
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
-local BUILD_VERSION = "2026-12-26.1"
+local BUILD_VERSION = "2026-12-27.1"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -416,6 +417,11 @@ local REGISTRY = {
 	{ id = "rosiege", moduleKey = "Rosiege", name = "RoSiege [BETA]", cat = "Shooter",
 		placeId = 125149437999491, gameId = 10775229467, file = "rosiege_hub.lua", embed = true,
 		gkey = "__ROSIEGE", desc = "See enemies with names, health and last-seen markers. Less recoil.",
+	},
+	{ id = "parkour-reborn", moduleKey = "ParkourReborn", name = "PARKOUR Reborn", cat = "Adventure",
+		placeId = 11639495622, gameId = 4126908979, file = "parkour_reborn_hub.lua", embed = true,
+		gkey = "__PARKOUR_REBORN_HUB",
+		desc = "Max speed, endless wall runs, no cooldowns, perfect rolls and boosts, free grapple.",
 	},
 	{ id = "overhang", moduleKey = "Overhang", name = "Overhang", cat = "Adventure",
 		placeId = 125633828844867, gameId = 9878210988, file = "overhang_hub.lua", embed = true,

@@ -1,11 +1,11 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-26.1504",
-    "revision":  "52035e0e6a6f99b632815aab055a166cd56e6e91",
+    "release":  "2026-12-27.1707",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
-                                  "sha256":  "75087aa6b55e7feb8220d5e9f989a2935fc82eeaa898c1e0145be1ca49562948",
+                                  "sha256":  "fc4a8e47191accda02ca2d133c06acef171bcbf2675acbb1b7268a7cadbab4d2",
                                   "localName":  "hub.lua"
                               },
                   "r3st_runtime.lua":  {
@@ -136,6 +136,10 @@
                                                 "sha256":  "0f322ac1d6b49c07c82b1ec252cd764466109b697168fa9c6c36a365c869a484",
                                                 "localName":  "rosiege_hub.lua"
                                             },
+                  "games/parkour_reborn_hub.lua":  {
+                                                       "sha256":  "1b8602f98543f218588b021162464db0e0fb887de97bad0cba51a430637949df",
+                                                       "localName":  "parkour_reborn_hub.lua"
+                                                   },
                   "games/overhang_hub.lua":  {
                                                  "sha256":  "3c506942b3f88fe5eb4efc97aa15a02fd85b32bee95b0927b98b301e69bc46fa",
                                                  "localName":  "overhang_hub.lua"
@@ -221,7 +225,7 @@
                                                    "localName":  "link_start_hub.lua"
                                                },
                   "games/eleons_hub.lua":  {
-                                               "sha256":  "fc49d5ef472dedf5b3b31a2ceb83161532453495dced84eb2a4c980cee9fa4aa",
+                                               "sha256":  "af8ba6d5dff9cd4883cdb34eaeddff75897f6c4932ad3ff5c90bbe0f7db63c2b",
                                                "localName":  "eleons_hub.lua"
                                            },
                   "games/rt2_hub.lua":  {
@@ -387,6 +391,12 @@
                         "gameId":  10775229467,
                         "placeId":  125149437999491,
                         "path":  "games/rosiege_hub.lua"
+                    },
+                    {
+                        "id":  "parkour-reborn",
+                        "gameId":  4126908979,
+                        "placeId":  11639495622,
+                        "path":  "games/parkour_reborn_hub.lua"
                     },
                     {
                         "id":  "overhang",
