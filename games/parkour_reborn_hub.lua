@@ -1,5 +1,6 @@
--- PARKOUR Reborn Hub v2026-12-27.12 (2026-12-27)
--- Changelog: .12 Max combo: one switch for speed, moves and timing that also claims new areas in the air and keeps the combo going.
+-- PARKOUR Reborn Hub v2026-12-27.13 (2026-12-27)
+-- Changelog: .13 Max combo: standing still never ends the combo. Switch it off and stand still to cash in.
+-- .12 Max combo: one switch for speed, moves and timing that also claims new areas in the air and keeps the combo going.
 -- .11 Trials stop at the first finish the server does not save, instead of repeating it.
 -- .10 Quests tab: Auto quests does every story step it can, and Auto ability trials finishes each trial once.
 -- .9 Shops tab: teleport to any shop keeper or character. It learns which ones buy valuables.
@@ -35,7 +36,7 @@
 -- grappler 0422:227-275,2358,3100,3383-4130; rope swing 0548:15-80; velocity 0540:83; race mode 0328:237;
 -- walk speed curve 0305:1642-1660,3935-4026.
 -- Re-inject safe: self-teardown on load; F8 = all OFF; End = unload.
-local BUILD_VERSION = "2026-12-27.12"
+local BUILD_VERSION = "2026-12-27.13"
 local EXPECTED_GAME, EXPECTED_PLACE = 4126908979, 11639495622
 if game.GameId ~= EXPECTED_GAME and game.PlaceId ~= EXPECTED_PLACE then return end
 local G, GKEY = getgenv(), "__PARKOUR_REBORN_HUB"
@@ -424,7 +425,7 @@ end
 -- Max combo. The server scores a combo by new areas: distance raises the multiplier, quick gains raise the base
 -- (live 2026-12-27). The game only asks on the ground or on a jump (0499:166, 0470:948), so this also asks in the air.
 local comboFrom, comboReset, askedAt, asking, airTries, airGains = nil, nil, 0, false, 0, 0
-local COMBO_GRACE, AIR_LIMIT = 20, 150
+local AIR_LIMIT = 150
 local function onStreet(actor) return actor.landed and actor.cframe.Y > 0 and actor.cframe.Y < 50 end
 local function keepCombo(before)
     if comboFrom == before then return comboReset end
@@ -434,7 +435,7 @@ local function keepCombo(before)
             local M = rawget(shared, "modules") or rawget(getrenv().shared, "modules")
             local actor = M.actor
             return not W.closed and cfg.MaxCombo and actor.alive and actor.health > 0 and onStreet(actor)
-                and actor.timeSlow <= COMBO_GRACE and not M.gamemode:isRaceActive() and not (M.map and M.map.isOpen)
+                and not M.gamemode:isRaceActive() and not (M.map and M.map.isOpen)
         end)
         if ok and keep then return end
         return before(self, ...)
@@ -445,7 +446,7 @@ local function comboStep(M, actor)
     local combo = M.score and M.score.combo
     if not combo then return " Combo is still loading." end
     if not M.data:hasAbility("Combo") then return " Combo unlocks at level 10." end
-    patch(combo, "slowBreakTime", COMBO_GRACE)
+    patch(combo, "slowBreakTime", 1e9) -- Standing still never ends it (0499:160).
     patch(combo, "reset", keepCombo)
     local now = tick()
     local going = combo.score.base > 0 or now - combo.lastMove < combo.movementTimeBuffer
@@ -1800,7 +1801,7 @@ local function boot()
     local move = Shell.page("Movement")
     W.section(move, "Combo")
     toggle(move, "Max combo", "MaxCombo", "Full speed, endless moves and perfect timing, and it also scores new areas while you are in the air.")
-    W.note(move, "Keep going to places you have not been in this combo. Standing still for 20 seconds ends it and pays the XP. Always starts off.")
+    W.note(move, "Keep going to places you have not been in this combo. Standing still does not end it. To get the XP, turn this off and stand still for a second. Always starts off.")
     W.section(move, "Movement")
     toggle(move, "Max speed", "MaxSpeed", "Full momentum as soon as you move.")
     toggle(move, "Natural speed", "Natural", "Walk, run and top speed go up a little. Build-up and animation stay the game's own.")
