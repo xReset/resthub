@@ -1,5 +1,6 @@
--- PARKOUR Reborn Hub v2026-12-27.11 (2026-12-27)
--- Changelog: .11 Trials stop at the first finish the server does not save, instead of repeating it.
+-- PARKOUR Reborn Hub v2026-12-27.12 (2026-12-27)
+-- Changelog: .12 Max combo: one switch for speed, moves and timing that also claims new areas in the air and keeps the combo going.
+-- .11 Trials stop at the first finish the server does not save, instead of repeating it.
 -- .10 Quests tab: Auto quests does every story step it can, and Auto ability trials finishes each trial once.
 -- .9 Shops tab: teleport to any shop keeper or character. It learns which ones buy valuables.
 -- .8 Auto collect is faster: takes everything in reach at once, and waits only as long as the server needs.
@@ -26,14 +27,15 @@
 -- game's own prompts (collectItem, 0492:445) and uses its own teleport (0305:1621), so it boots off. Auto craft makes the
 -- crafting menu's own craftItem call (0316:462), so it boots off too. Auto quests and Auto ability trials talk,
 -- deliver, race and buy through the game's own calls (0327:417, 0468:124-262, 0353:62-80, 0466:612), so they boot off. The server still sees the motion, and the game's own ParkourTelemetry samples speed,
--- moves and gear (0473:1040-1330). That reporting is left untouched, so this is not hidden.
+-- moves and gear (0473:1040-1330). Max combo makes the game's own attemptAdvanceCombo call in the air too, at the
+-- game's own 0.2 s pace (0499:123-170), so it boots off. That reporting is left untouched, so this is not hidden.
 -- Proof, dump 11639495622/2026-12-27T08-35-24Z: speed 0305:1642,1660,3206,4025;
 -- ammo 0305:1148,2376; cooldowns 0470:240-293,3521,4689; wall checks 0470:3001,3059,6100-6250;
 -- wall boost 0470:3196,6426; game's own auto-roll window 0470:1029, fall damage 0470:1109-1160;
 -- grappler 0422:227-275,2358,3100,3383-4130; rope swing 0548:15-80; velocity 0540:83; race mode 0328:237;
 -- walk speed curve 0305:1642-1660,3935-4026.
 -- Re-inject safe: self-teardown on load; F8 = all OFF; End = unload.
-local BUILD_VERSION = "2026-12-27.11"
+local BUILD_VERSION = "2026-12-27.12"
 local EXPECTED_GAME, EXPECTED_PLACE = 4126908979, 11639495622
 if game.GameId ~= EXPECTED_GAME and game.PlaceId ~= EXPECTED_PLACE then return end
 local G, GKEY = getgenv(), "__PARKOUR_REBORN_HUB"
@@ -49,10 +51,10 @@ if not (HOST and HOST.ui) then Log.info("Hub host required"); return end
 local Kit = HOST.ui
 if Kit.SHELL_CONTRACT ~= "1" then Log.info("Unsupported shell contract"); return end
 
-local DEFAULTS = {MaxSpeed = false, TopSpeed = 32, Natural = false, NaturalBoost = 10, Endless = false, Perfect = false, BetterGrappler = false,
+local DEFAULTS = {MaxCombo = false, MaxSpeed = false, TopSpeed = 32, Natural = false, NaturalBoost = 10, Endless = false, Perfect = false, BetterGrappler = false,
     FreeGrapple = false, FreeKey = "G", FreeSpeed = 200, FreeRange = 300, FreeSwing = false, RacePause = false, PlayerESP = false, LootESP = false, CommonESP = true, PlacesESP = false, AutoCollect = false, AutoCraft = false, AutoQuest = false, AutoTrials = false, QuestSpend = true, Before = {}}
 local LIMITS = {TopSpeed = {32, 80}, NaturalBoost = {5, 30}, FreeSpeed = {30, 400}, FreeRange = {50, 1000}}
-local FEATURES = {"MaxSpeed", "Natural", "Endless", "Perfect", "BetterGrappler", "FreeGrapple"} -- These run in the worker.
+local FEATURES = {"MaxCombo", "MaxSpeed", "Natural", "Endless", "Perfect", "BetterGrappler", "FreeGrapple"} -- These run in the worker.
 local VISUALS = {"PlayerESP", "LootESP", "PlacesESP"}
 -- Only settings with a clear winner. Auto Parkour, FOV, camera, sound and privacy stay the player's choice.
 local OPTIMAL = {
@@ -86,7 +88,7 @@ if okConfig and type(saved) == "table" then
     end
 end
 
-CFG.AutoCollect, CFG.AutoCraft, CFG.AutoQuest, CFG.AutoTrials = false, false, false, false -- They make the server act, so they never resume by themselves.
+CFG.MaxCombo, CFG.AutoCollect, CFG.AutoCraft, CFG.AutoQuest, CFG.AutoTrials = false, false, false, false, false -- They make the server act, so they never resume by themselves.
 
 -- Runs inside GameActor, where shared.modules is the game's live framework (0280:80).
 -- Every changed field keeps its original and is put back only while we still own it.
@@ -419,6 +421,50 @@ local function autoLeap(M, actor, movement)
     task.spawn(function() movement:executeMovementResponse("jump") end)
 end
 
+-- Max combo. The server scores a combo by new areas: distance raises the multiplier, quick gains raise the base
+-- (live 2026-12-27). The game only asks on the ground or on a jump (0499:166, 0470:948), so this also asks in the air.
+local comboFrom, comboReset, askedAt, asking, airTries, airGains = nil, nil, 0, false, 0, 0
+local COMBO_GRACE, AIR_LIMIT = 20, 150
+local function onStreet(actor) return actor.landed and actor.cframe.Y > 0 and actor.cframe.Y < 50 end
+local function keepCombo(before)
+    if comboFrom == before then return comboReset end
+    comboFrom = before
+    comboReset = function(self, ...)
+        local ok, keep = pcall(function() -- Only the street-level rule is skipped (0499:160). Death, races and the map still end it.
+            local M = rawget(shared, "modules") or rawget(getrenv().shared, "modules")
+            local actor = M.actor
+            return not W.closed and cfg.MaxCombo and actor.alive and actor.health > 0 and onStreet(actor)
+                and actor.timeSlow <= COMBO_GRACE and not M.gamemode:isRaceActive() and not (M.map and M.map.isOpen)
+        end)
+        if ok and keep then return end
+        return before(self, ...)
+    end
+    return comboReset
+end
+local function comboStep(M, actor)
+    local combo = M.score and M.score.combo
+    if not combo then return " Combo is still loading." end
+    if not M.data:hasAbility("Combo") then return " Combo unlocks at level 10." end
+    patch(combo, "slowBreakTime", COMBO_GRACE)
+    patch(combo, "reset", keepCombo)
+    local now = tick()
+    local going = combo.score.base > 0 or now - combo.lastMove < combo.movementTimeBuffer
+    local stopped = airGains == 0 and airTries >= AIR_LIMIT -- The server never said yes, so stop asking.
+    if going and not stopped and actor.timeMoving > 0.25 and (not actor.ground or onStreet(actor))
+        and now - askedAt >= 0.2 and (not asking or now - askedAt > 5) and not M.gamemode:isRaceActive() then
+        askedAt = now; asking = true
+        task.spawn(function()
+            local base, multiplier = combo.score.base, combo.score.multiplier
+            pcall(combo.attemptAdvanceCoverage, combo)
+            airTries += 1
+            if combo.score.base > base or combo.score.multiplier > multiplier then airGains += 1 end
+            asking = false
+        end)
+    end
+    return string.format(" Combo %.0f. New areas in the air: %d.%s", combo.score.base * combo.score.multiplier, airGains,
+        stopped and " The server refuses them, so it stopped asking." or "")
+end
+
 local function step(dt)
     local M = rawget(shared, "modules") or rawget(getrenv().shared, "modules")
     local actor, movement, gear = M and M.actor, M and M.movement, M and M.gear
@@ -506,9 +552,10 @@ local function step(dt)
     end
     if cfg.MaxSpeed then
         if actor.inputVector.Magnitude > 0.05 then
-            actor:setspeed((actor:getCapMomentumForLevel(M.data.settings.MomentumUsage)))
+            actor:setspeed((actor:getCapMomentumForLevel(cfg.MaxCombo and 20 or M.data.settings.MomentumUsage)))
         end
     end
+    if cfg.MaxCombo then note = note .. comboStep(M, actor) end
     sweep()
     freeGrapple(M, actor, dt)
     if cfg.BetterGrappler and not gear:isAuthorizedEquipped("Grappler") then note = note .. " No Grappler equipped." end
@@ -1062,6 +1109,7 @@ local function sync()
     if text ~= raw then
         local ok, value = pcall(Http.JSONDecode, Http, text)
         raw = text; cfg = ok and value or {}
+        if cfg.MaxCombo then cfg.MaxSpeed, cfg.Endless, cfg.Perfect, cfg.BetterGrappler = true, true, true, true end
     end
     if craftNote ~= craftShown then bridge:SetAttribute("Craft", craftNote); craftShown = craftNote end
     if haveText ~= haveShown then bridge:SetAttribute("Have", haveText); haveShown = haveText end
@@ -1750,6 +1798,9 @@ local function boot()
             stock = stock and function() return stock end or nil, get = function() return CFG[key] end, set = function(value) CFG[key] = value; push() end})
     end
     local move = Shell.page("Movement")
+    W.section(move, "Combo")
+    toggle(move, "Max combo", "MaxCombo", "Full speed, endless moves and perfect timing, and it also scores new areas while you are in the air.")
+    W.note(move, "Keep going to places you have not been in this combo. Standing still for 20 seconds ends it and pays the XP. Always starts off.")
     W.section(move, "Movement")
     toggle(move, "Max speed", "MaxSpeed", "Full momentum as soon as you move.")
     toggle(move, "Natural speed", "Natural", "Walk, run and top speed go up a little. Build-up and animation stay the game's own.")
