@@ -1,8 +1,8 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-27.1757",
-    "revision":  "43fc2d2fb80cc550903d66616676b1c84732bd86",
+    "release":  "2026-12-27.1859",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
                                   "sha256":  "fc4a8e47191accda02ca2d133c06acef171bcbf2675acbb1b7268a7cadbab4d2",
@@ -137,7 +137,7 @@
                                                 "localName":  "rosiege_hub.lua"
                                             },
                   "games/parkour_reborn_hub.lua":  {
-                                                       "sha256":  "82bf2078c9c512edba751e0895c87b9c4614bd43a4bb4c12c2b16b2f5f224f54",
+                                                       "sha256":  "ccdff940198f2259bfb6cfaae84fa7d82e5bf0be9d8c32fe4df08dcdd6253397",
                                                        "localName":  "parkour_reborn_hub.lua"
                                                    },
                   "games/overhang_hub.lua":  {

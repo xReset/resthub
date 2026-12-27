@@ -1,5 +1,7 @@
--- PARKOUR Reborn Hub v2026-12-27.13 (2026-12-27)
--- Changelog: .13 Max combo: standing still never ends the combo. Switch it off and stand still to cash in.
+-- PARKOUR Reborn Hub v2026-12-27.14 (2026-12-27)
+-- Changelog: .14 ESP: time trials without your platinum medal, coloured by difficulty.
+--   Hide accessory effects: stops particles and other effects on your own accessories.
+-- .13 Max combo: standing still never ends the combo. Switch it off and stand still to cash in.
 -- .12 Max combo: one switch for speed, moves and timing that also claims new areas in the air and keeps the combo going.
 -- .11 Trials stop at the first finish the server does not save, instead of repeating it.
 -- .10 Quests tab: Auto quests does every story step it can, and Auto ability trials finishes each trial once.
@@ -36,7 +38,7 @@
 -- grappler 0422:227-275,2358,3100,3383-4130; rope swing 0548:15-80; velocity 0540:83; race mode 0328:237;
 -- walk speed curve 0305:1642-1660,3935-4026.
 -- Re-inject safe: self-teardown on load; F8 = all OFF; End = unload.
-local BUILD_VERSION = "2026-12-27.13"
+local BUILD_VERSION = "2026-12-27.14"
 local EXPECTED_GAME, EXPECTED_PLACE = 4126908979, 11639495622
 if game.GameId ~= EXPECTED_GAME and game.PlaceId ~= EXPECTED_PLACE then return end
 local G, GKEY = getgenv(), "__PARKOUR_REBORN_HUB"
@@ -53,10 +55,10 @@ local Kit = HOST.ui
 if Kit.SHELL_CONTRACT ~= "1" then Log.info("Unsupported shell contract"); return end
 
 local DEFAULTS = {MaxCombo = false, MaxSpeed = false, TopSpeed = 32, Natural = false, NaturalBoost = 10, Endless = false, Perfect = false, BetterGrappler = false,
-    FreeGrapple = false, FreeKey = "G", FreeSpeed = 200, FreeRange = 300, FreeSwing = false, RacePause = false, PlayerESP = false, LootESP = false, CommonESP = true, PlacesESP = false, AutoCollect = false, AutoCraft = false, AutoQuest = false, AutoTrials = false, QuestSpend = true, Before = {}}
+    FreeGrapple = false, FreeKey = "G", FreeSpeed = 200, FreeRange = 300, FreeSwing = false, RacePause = false, PlayerESP = false, LootESP = false, CommonESP = true, PlacesESP = false, TrialESP = false, HideVFX = false, AutoCollect = false, AutoCraft = false, AutoQuest = false, AutoTrials = false, QuestSpend = true, Before = {}}
 local LIMITS = {TopSpeed = {32, 80}, NaturalBoost = {5, 30}, FreeSpeed = {30, 400}, FreeRange = {50, 1000}}
 local FEATURES = {"MaxCombo", "MaxSpeed", "Natural", "Endless", "Perfect", "BetterGrappler", "FreeGrapple"} -- These run in the worker.
-local VISUALS = {"PlayerESP", "LootESP", "PlacesESP"}
+local VISUALS = {"PlayerESP", "LootESP", "PlacesESP", "TrialESP", "HideVFX"}
 -- Only settings with a clear winner. Auto Parkour, FOV, camera, sound and privacy stay the player's choice.
 local OPTIMAL = {
     MomentumUsage = 20, AimAssist = true, -- full speed cap 0305:3206; wider grapple aim 0422:2630
@@ -845,6 +847,30 @@ local function recordOf(M, id)
     local entry = races and races.Global and races.Global[id]
     return entry and entry.Record or 0
 end
+-- Time trials without a platinum record, for the ESP. Same registry, record and medal rule as the game (0237:454-590).
+local trialText, trialShown, trialAt = nil, nil, 0
+local function readTrials()
+    if not cfg.TrialESP or tick() < trialAt then return end
+    trialAt = tick() + 1
+    local M = rawget(shared, "modules") or rawget(getrenv().shared, "modules")
+    if not (M and M.data) then return end
+    local races = saveOf(M).Races
+    if not (races and races.Global) then return end -- Not loaded yet, so nothing is known about the medals.
+    local list = {}
+    for id, race in pairs(raceList()) do
+        local platinum = race.display and race.display.mode == "timeTrial" and race.medals and race.medals.Platinum
+        local point = platinum and race.track.start.point
+        if point then
+            local entry, at = races.Global[id], point.Position
+            local best = entry and entry.Record or 0
+            if best <= 0 or best > platinum then
+                table.insert(list, {id = id, name = race.display.name, level = race.display.difficulty, best = best, platinum = platinum, x = at.X, y = at.Y, z = at.Z})
+            end
+        end
+    end
+    table.sort(list, function(a, b) return a.id < b.id end)
+    trialText = Http:JSONEncode(list)
+end
 local function countMoves(M, moves)
     local events = M.movement.events
     for move, count in pairs(moves or {}) do
@@ -1114,6 +1140,7 @@ local function sync()
     end
     if craftNote ~= craftShown then bridge:SetAttribute("Craft", craftNote); craftShown = craftNote end
     if haveText ~= haveShown then bridge:SetAttribute("Have", haveText); haveShown = haveText end
+    if trialText ~= trialShown then bridge:SetAttribute("Trials", trialText); trialShown = trialText end
     if questNote ~= questShown then bridge:SetAttribute("Quest", questNote); questShown = questNote end
     if #questLines > 0 and tickCount % 10 == 0 then
         questLogId += 1; bridge:SetAttribute("QuestLog", questLogId .. "\n" .. table.concat(questLines, "\n")); table.clear(questLines)
@@ -1146,7 +1173,7 @@ while not W.closed do
         local goal = trip; trip = nil
         if not pcall(travel, goal) then arrived = goal.id .. ":your character" end
     end
-    pcall(craftTick); pcall(readHave); pcall(questTick)
+    pcall(craftTick); pcall(readHave); pcall(readTrials); pcall(questTick)
     if cfg.Active then
         local ok, value = pcall(step, dt)
         status = value
@@ -1338,6 +1365,51 @@ local function findPlaces()
         end
     end
 end
+-- Time trials you have no platinum on. The worker reads the records; colours are the game's own (0884), Impossible lightened.
+local LEVELS = {
+    Basic = Color3.fromRGB(17, 180, 255), Moderate = Color3.fromRGB(33, 255, 48), Tough = Color3.fromRGB(255, 248, 39),
+    Advanced = Color3.fromRGB(255, 163, 35), Insane = Color3.fromRGB(255, 47, 32), Extreme = Color3.fromRGB(255, 32, 196),
+    Impossible = Color3.fromRGB(170, 40, 45),
+}
+local trialRaw, trials = nil, {}
+local function findTrials()
+    local text = bridge and bridge:GetAttribute("Trials")
+    if text and text ~= trialRaw then
+        trialRaw = text
+        local ok, list = pcall(Http.JSONDecode, Http, text)
+        trials = ok and type(list) == "table" and list or {}
+        Log.info("trials without platinum: " .. #trials)
+    end
+    for _, trial in ipairs(trials) do
+        local row = setMark("trial " .. trial.id, LEVELS[trial.level] or Color3.fromRGB(255, 255, 255))
+        row.place = Vector3.new(trial.x, trial.y, trial.z); row.name = trial.name .. "  " .. tostring(trial.level)
+        row.extra = trial.best > 0 and string.format("  %.2f s, plat %g s", trial.best, trial.platinum) or string.format("  plat %g s", trial.platinum)
+    end
+end
+-- Accessory effects. Local only: other players still see yours. The game's own AccessoryVFX setting only makes them
+-- see-through in first person (0541:930-945), and turns Fire and Sparkles back on, so this repeats every 0.2 s.
+local EFFECTS = {ParticleEmitter = true, Trail = true, Beam = true, Fire = true, Smoke = true, Sparkles = true,
+    PointLight = true, SpotLight = true, SurfaceLight = true, BillboardGui = true, SurfaceGui = true, Highlight = true}
+local hiddenEffects = {}
+local function showEffects()
+    for effect in pairs(hiddenEffects) do pcall(function() effect.Enabled = true end) end
+    table.clear(hiddenEffects)
+end
+local function hideEffects()
+    if M.closed or not CFG.HideVFX then if next(hiddenEffects) then showEffects() end return end
+    for effect in pairs(hiddenEffects) do if not effect.Parent then hiddenEffects[effect] = nil end end
+    local character = Players.LocalPlayer.Character
+    for _, accessory in ipairs(character and character:GetChildren() or {}) do
+        if accessory:IsA("Accessory") then
+            for _, effect in ipairs(accessory:GetDescendants()) do
+                if EFFECTS[effect.ClassName] and effect.Enabled then
+                    effect.Enabled = false; hiddenEffects[effect] = true
+                    if effect.ClassName == "ParticleEmitter" or effect.ClassName == "Trail" then effect:Clear() end
+                end
+            end
+        end
+    end
+end
 local function findTargets()
     for _, row in pairs(marks) do row.seen = false end
     if CFG.PlayerESP then
@@ -1379,6 +1451,7 @@ local function findTargets()
         end
     end
     if CFG.PlacesESP then findPlaces() end
+    if CFG.TrialESP then findTrials() end
     for key, row in pairs(marks) do if not row.seen then dropMark(key) end end
 end
 -- Auto collect. Loot exists only in loaded areas. Standing somewhere loads 350 studs or more, but asking for a far
@@ -1741,7 +1814,7 @@ local function goToShop()
     goToKeeper(best or "Casey")
 end
 local function drawEsp(dt)
-    if M.closed or not (CFG.PlayerESP or CFG.LootESP or CFG.PlacesESP) then if espGui then clearEsp() end return end
+    if M.closed or not (CFG.PlayerESP or CFG.LootESP or CFG.PlacesESP or CFG.TrialESP) then if espGui then clearEsp() end return end
     if not espGui then
         espGui = Instance.new("ScreenGui"); espGui.Name = "R3STParkourESP"; espGui.IgnoreGuiInset = true
         espGui.ResetOnSpawn = false; espGui.DisplayOrder = -10; espGui.Parent = game:GetService("CoreGui"); espAge = 1
@@ -1771,7 +1844,7 @@ function M.destroy()
     writer.flush(); writer.close()
     M.closed = true; M.ready = false
     for _, c in ipairs(conns) do c:Disconnect() end
-    clearEsp()
+    clearEsp(); showEffects()
     if bridge then bridge:Destroy(); bridge = nil end -- The worker restores the game and stops.
     if Shell then Shell.destroy() end
     if G[GKEY] == M then G[GKEY] = nil end
@@ -1833,8 +1906,11 @@ local function boot()
     toggle(esp, "Loot", "LootESP", "Gifts, valuables and gear parts, coloured by rarity.")
     toggle(esp, "Common items too", "CommonESP", "Also marks trash, scrap, batteries and electronics.")
     toggle(esp, "Routers and unlocks", "PlacesESP", "XP routers and transceivers you have not used, and abilities you do not own.")
+    toggle(esp, "Time trials", "TrialESP", "Trials you have no platinum medal on, coloured by difficulty. A trial disappears once you get platinum.")
     W.note(esp, "Routers load only near you. Found ones stay marked until you use them.")
     W.note(esp, "Far players update in small steps, because the game sends their position less often.")
+    W.section(esp, "Your character")
+    toggle(esp, "Hide accessory effects", "HideVFX", "Stops particles, trails and lights from your own accessories. Only you see the difference.")
     local collect = Shell.page("Collect")
     W.section(collect, "Collect")
     toggle(collect, "Auto collect", "AutoCollect", "Teleports to loot while it explores the map. Gear, then permanent unlocks, then rare loot, then the rest.")
@@ -1892,7 +1968,7 @@ local function boot()
         task.spawn(function()
             if M.closed then return end
             local ok, err = pcall(update)
-            pcall(readCraft); pcall(readQuest); pcall(learnShop); runCollector()
+            pcall(readCraft); pcall(readQuest); pcall(learnShop); pcall(hideEffects); runCollector()
             if not ok then Log.err("update failed: " .. tostring(err)); M.destroy() end
         end)
     end))
