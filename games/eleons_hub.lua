@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-27.2 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-28.1 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-27.2"
+local BUILD_VERSION = "2026-12-28.1"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -3277,6 +3277,23 @@ function Story.elsewhere(pos)
 	end
 	return id ~= nil and not Story.grassHere(id)
 end
+-- Which grass a search for a species uses and how often it shows up there. Names the best grass of the route when it is not loaded.
+function Story.logGrass(patch, seek, root, loaded)
+	local info, id = patchInfo(patch)
+	local mark = tostring(id) .. tostring(next(seek))
+	if not info or mark == Story.grassMark then return end
+	Story.grassMark = mark
+	local best, most, night = nil, 0, Lighting.ClockTime < 6 or Lighting.ClockTime >= 18
+	for name, row in lib("Sheets").GrassSpawns or {} do
+		local chances, sum = night and row.EleonChancesNight and next(row.EleonChancesNight) and row.EleonChancesNight or row.EleonChances or {}, 0
+		if type(row.RouteName) == "table" and table.find(row.RouteName, Story.map()) then
+			for species, weight in seek do sum = sum + weight * (tonumber(chances[species]) or 0) end
+		end
+		if sum > most then best, most = name, sum end
+	end
+	Log.info(string.format("searching %s in %s (Lv %d-%d): %.1f%% a fight, %d studs away%s", tostring(next(seek)), tostring(id), info.MinLevel, info.MaxLevel, Story.yield(info, seek) * 100,
+		(positionOf(patch) - root.Position).Magnitude, best and not loaded[best] and string.format("; %s has %.1f%% but is not loaded", best, most) or ""))
+end
 local function findPatch(root)
 	local best, bestScore, level = nil, -math.huge, leadLevel()
 	-- A run counts only on its own route. Live 22:27 a quest drew it to Lv 29-31 grass of the next map, 16 failed walks in 92 s.
@@ -3285,25 +3302,32 @@ local function findPatch(root)
 	level = album and not run and album.level or level
 	local top = own and own.MinMaxLevel and own.MinMaxLevel[2]
 	local seek = (not run or Story.sifting() and album) and (not album and Story.recruit and Story.recruitHere() and { [Story.recruit.species] = 1 } or Story.need and next(Story.need.seek) and Story.need.seek)
+	-- Looking for a species: only its chance counts, then the way. Lv 24-26 grass without a single Morfur beat the grass it lives in
+	-- for whole sessions, because higher levels scored more than its 3 to 18 % (a friend's log, 2026-12-28).
+	local hunted, loaded = album and seek, {}
 	for _, model in ipairs(CollectionService:GetTagged("WildEncounter")) do
 		local pos = model:IsDescendantOf(workspace) and positionOf(model)
+		if pos and hunted then loaded[model:GetAttribute("GrassSpawnId") or ""] = true end
 		if pos and not (S.badPatch and S.badPatch[model] and os.clock() < S.badPatch[model]) then
 			local distance = (pos - root.Position).Magnitude
 			local id = model:GetAttribute("GrassSpawnId")
-			if distance < ((seek or album) and 1500 or 600) and Story.grassHere(id) and not Story.grassShut(id) then
+			if distance < (hunted and 3000 or (seek or album) and 1500 or 600) and Story.grassHere(id) and not Story.grassShut(id) then
 				local score = -distance / 60
 				local info = (CFG.bestPatch or seek or top) and patchInfo(model)
 				if info and top and info.MinLevel > top + 4 then continue end
-				if info and seek then score = score + math.min(2, Story.yield(info, seek)) * 30 end
+				local yield = info and seek and Story.yield(info, seek) or 0
+				if info and seek then score = score + math.min(2, yield) * 30 end
 				-- Higher wild levels give more XP; far above the team they cost more than they give.
 				if info then
 					local mid = (info.MinLevel + info.MaxLevel) / 2
 					score = score + (mid <= level + 3 and mid * 0.6 or level * 0.6 - (mid - level) * 1.5)
 				end
+				if hunted and yield > 0 then score = 1000 + yield * 5000 - distance / 60 end
 				if score > bestScore then best, bestScore = model, score end
 			end
 		end
 	end
+	if hunted and best then Story.logGrass(best, seek, root, loaded) end
 	return best
 end
 -- 1527 starts a battle only while the character MOVES inside a shaking tuft
