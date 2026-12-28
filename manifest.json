@@ -2,7 +2,7 @@
     "schema":  1,
     "minLoader":  6,
     "release":  "2026-12-28.0002",
-    "revision":  "PENDING",
+    "revision":  "c818feef7fba24b4ed68e0a6728852e338087dfb",
     "files":  {
                   "hub.lua":  {
                                   "sha256":  "2fd5c549eedb670ccae5be1ea0d8421aa68a2d3e1407cfbdea231bf1d8ccbbd5",
