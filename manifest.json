@@ -1,11 +1,11 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-27.1859",
-    "revision":  "bab4a2379d9383ef7bf3874deabd8328d9fbc1c9",
+    "release":  "2026-12-27.2357",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
-                                  "sha256":  "fc4a8e47191accda02ca2d133c06acef171bcbf2675acbb1b7268a7cadbab4d2",
+                                  "sha256":  "2fd5c549eedb670ccae5be1ea0d8421aa68a2d3e1407cfbdea231bf1d8ccbbd5",
                                   "localName":  "hub.lua"
                               },
                   "r3st_runtime.lua":  {
@@ -136,6 +136,10 @@
                                                 "sha256":  "0f322ac1d6b49c07c82b1ec252cd764466109b697168fa9c6c36a365c869a484",
                                                 "localName":  "rosiege_hub.lua"
                                             },
+                  "games/bad_business_hub.lua":  {
+                                                     "sha256":  "e25819bc7c19a5e43d63e247342ab3b2d475a64381be030765d57deae73bcda0",
+                                                     "localName":  "bad_business_hub.lua"
+                                                 },
                   "games/parkour_reborn_hub.lua":  {
                                                        "sha256":  "ccdff940198f2259bfb6cfaae84fa7d82e5bf0be9d8c32fe4df08dcdd6253397",
                                                        "localName":  "parkour_reborn_hub.lua"
@@ -225,7 +229,7 @@
                                                    "localName":  "link_start_hub.lua"
                                                },
                   "games/eleons_hub.lua":  {
-                                               "sha256":  "af8ba6d5dff9cd4883cdb34eaeddff75897f6c4932ad3ff5c90bbe0f7db63c2b",
+                                               "sha256":  "8665d453fc4ccd0dc407df069fe432a0598a840d80684ad88b245b6a2d251551",
                                                "localName":  "eleons_hub.lua"
                                            },
                   "games/rt2_hub.lua":  {
@@ -391,6 +395,12 @@
                         "gameId":  10775229467,
                         "placeId":  125149437999491,
                         "path":  "games/rosiege_hub.lua"
+                    },
+                    {
+                        "id":  "bad-business",
+                        "gameId":  1168263273,
+                        "placeId":  3233893879,
+                        "path":  "games/bad_business_hub.lua"
                     },
                     {
                         "id":  "parkour-reborn",

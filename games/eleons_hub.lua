@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-27.1 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-27.2 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-27.1"
+local BUILD_VERSION = "2026-12-27.2"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -127,6 +127,10 @@ local CFG = {
 	-- the rung-6 toggles the user left on, and whose account that was
 	autoOn = "", autoUser = "", draft = "",
 	catchShiny = true, catchLegendary = true, catchMythical = true, catchUncaught = false, catchRare = false, rareHunt = true,
+	-- a Legendary or Mythical that is not shiny is beaten like any other
+	shinyOnly = false,
+	-- while a trainer or Apex is farmed: everyone back to full health after every battle
+	healAfter = false,
 	-- the Hunt page: which one, how many we had at the start, and what was switched on before
 	huntFor = "", huntHad = 0, huntBefore = "",
 	-- only one with its hidden passive counts; let go of the others caught since `huntFrom`
@@ -148,7 +152,7 @@ local LIMITS = {
 }
 -- What the pages still show, plus what the module remembers by itself. Everything else in CFG is fixed: a value saved by
 -- an older build must not go on working after its switch is gone.
-local KEPT = { autoOn = true, autoUser = true, draft = true, huntFor = true, huntHad = true, huntBefore = true, huntHidden = true, huntRelease = true, huntFrom = true, watch = true, catchUncaught = true,
+local KEPT = { autoOn = true, autoUser = true, draft = true, huntFor = true, huntHad = true, huntBefore = true, huntHidden = true, huntRelease = true, huntFrom = true, watch = true, catchUncaught = true, shinyOnly = true, healAfter = true,
 	catchRare = true, espRare = true, espAll = true, espPlaces = true, battleSpeed = true, antiAfk = true,
 	mode = true, goalLevel = true, goalMoney = true, craftItem = true, craftCount = true, farmNpc = true, alsoQuests = true, playStory = true, newTrainers = true,
 	stopAt = true, eggs = true, release = true, releaseFrom = true, autoCraft = true, autoTeam = true, bossLog = true }
@@ -1623,6 +1627,21 @@ function Story.catching(species)
 	return Story.catch == "*" or Story.catch == species or Story.need ~= nil and Story.need.catch[species] == true
 		or Story.recruit ~= nil and Story.recruit.species == species and not (Story.need and Story.need.noBag)
 end
+-- "Legendary and Mythical only when shiny": true for one that gets no plate for any reason. What the user names, on the
+-- Hunt page or in the list of other names, still counts, and so does the form a hunted one evolves from.
+function Story.plainRare(view)
+	if not CFG.shinyOnly or view.Seen and view.Seen.Shiny or view.Own and view.Own.Shiny then return false end
+	local species = view.Species or view.Seen and view.Seen.Species
+	local info = species and lib("Data").findEleon(species)
+	if not info or info.rarity ~= "Legendary" and info.rarity ~= "Mythical" then return false end
+	if watched(species, info.displayName or info.name or species) then return false end
+	local from = S.autoHunt and CFG.huntFor or nil
+	for _ = 1, 4 do
+		if from == species then return current.plain == true end
+		from = from and lib("Evolution").sourceOf(from)
+	end
+	return true
+end
 local function runOption(options)
 	for _, option in ipairs(options) do if option.Kind == "Run" then return option end end
 	return nil
@@ -1660,18 +1679,20 @@ local function chooseFor(session, battle, options)
 				current.plain = verdict == false
 				if current.plain and Story.have(species) then how.catchLegendary, how.catchMythical, how.catchRare = false, false, false end
 			end
-			local why = B.wanted(battle.Eleons[id], how, caughtBefore)
+			local leave = Story.plainRare(battle.Eleons[id])
+			if leave and current.left ~= id then current.left = id; Log.info("not shiny, no plates: beating " .. tostring(species)) end
+			local why = not leave and B.wanted(battle.Eleons[id], how, caughtBefore)
 			if why and Story.hunting() and not S.autoHunt and string.sub(why, 1, 4) == "New " then
 				-- Live 2026-12-24 every plate went at common new species before a rare was met. In a run they are left alone,
 				-- outside of one they get the plain plates only.
 				if not Story.running() then target, reason, questOnly = id, why, true break end
 			elseif why then target, reason = id, why break end
 			-- Plates in a run are for rares: live 22:44:43 they went at a slime for a side quest.
-			local spare = S.autoCatch and not current.plain and not (Story.hunting() and Story.running())
+			local spare = S.autoCatch and not leave and not current.plain and not (Story.hunting() and Story.running())
 			if spare and Story.catching(battle.Eleons[id].Species) then target, reason, questOnly = id, "quest catch", true end
 			if not target and spare and S.autoGrow and not (Story.need and Story.need.noBag) and Story.mate(battle.Eleons[id]) then target, reason, questOnly = id, "a new teammate", true end
 			if not target and spare and Story.keeper(battle.Eleons[id]) then target, reason, questOnly = id, "a good fit for the team", true end
-			local extra = not target and S.autoCatch and not S.autoHunt and Story.hunting() and Story.extra(battle.Eleons[id])
+			local extra = not target and not leave and S.autoCatch and not S.autoHunt and Story.hunting() and Story.extra(battle.Eleons[id])
 			if extra then target, reason, questOnly = id, extra, true end
 		elseif not current.trainer then current.trainer = true; pcall(Story.caught) end
 	end
@@ -1967,6 +1988,7 @@ local function battleTick()
 					end
 				end
 				S.battleStatus, S.endedAt = "Battle over", os.clock()
+				S.healNow = Story.healsAfter() or nil
 				if won then Job.timed(battleRef.trainer and "trainer" or "wild", os.clock() - startedAt) end
 				if battleRef.met and not battleRef.trainer then S.bumps = (S.bumps or 0) + 1 end
 				Log.info(string.format("battle ended outcome=%s won=%s turns=%s seconds=%d skipped=%d met=%s", tostring(outcome), tostring(won), tostring(view and view.Turn), os.clock() - startedAt, S.skipped - skippedBefore, battleRef.met and "on the way" or "wanted"))
@@ -3382,10 +3404,11 @@ local function healGoal(root)
 	return best, prompt, source, bestDistance, cooling
 end
 
+function Story.healsAfter() return CFG.healAfter and Job.is("npc") end
 -- On the hunt a town is two short trips away: 4 seconds from travel to healed (live 23:56:27), against 20 to 60 on foot.
 function Story.townHeal()
 	local here = Story.route(Story.map())
-	if not (Story.hunting() or Job.on()) or Story.main or Story.running() or Story.inPuzzle() or here and here.IsTown or not due("town-heal", 30) then return false end
+	if not (Story.hunting() or Job.on()) or Story.main or Story.running() or Story.inPuzzle() or here and here.IsTown or not due("town-heal", S.healFull and 6 or 30) then return false end
 	for _, name in lib("Data").getRouteNames() do
 		local row = Story.route(name)
 		if row and row.IsTown and Story.travel(name, "heal in town") then return true end
@@ -3533,19 +3556,27 @@ local function healTick(root)
 		Log.info(string.format("after the loss: party healed, credits %d -> %d", before, after))
 		if after < before then Story.lossCost = before - after end
 	end
-	if not S.healing and (worst < CFG.healAt and os.clock() > (S.healHold or 0) or not able) then
+	if not S.healing then S.healFull = nil end
+	-- The new health can arrive a moment after the battle, so a team that looks unhurt is looked at for 3 s.
+	if S.healNow == true then S.healNow = os.clock() + 3 end
+	local after = S.healNow and worst < 99 and Story.healsAfter()
+	if S.healNow and (after or os.clock() > S.healNow) then S.healNow = nil end
+	if after then S.healFull, dueAt["town-heal"] = true, nil end
+	if not S.healing and (after or worst < CFG.healAt and os.clock() > (S.healHold or 0) or not able) then
 		S.healing, S.healFrom = true, nil
 		Log.info(string.format("healing: party=%d%% worst=%d%%", health, worst))
 	end
 	if not S.healing then return CFG.usePotions and due("item-check", 5) and Story.useItems() end
 	local goal, prompt, source, distance, cooling = healGoal(root)
-	if (not goal or distance > 120) and Story.townHeal() then return true end
+	if (not goal or distance > 120) and Story.townHeal() then S.townAt = os.clock() return true end
+	-- On the way to town: no potion is spent and nobody walks off in the meantime.
+	if S.healFull and not goal and os.clock() - (S.townAt or -10) < 6 then return true end
 	-- A healer close by is free. Otherwise the bag comes first and a healer does the rest.
 	if (not goal or distance > 150) and Story.useItems() then return true end
 	-- A route healer rests for minutes after one use: keep it for a team that needs it.
 	local _, lead = Story.worst()
 	local boss = Story.closeAt and os.clock() - Story.closeAt < 120
-	if goal and prompt and S.autoStory and able and not boss and health >= 75 and lead >= 60 and worst > 0 then
+	if goal and prompt and S.autoStory and able and not boss and not S.healFull and health >= 75 and lead >= 60 and worst > 0 then
 		S.healing, S.healFrom, S.healHold = false, nil, os.clock() + 120
 		Log.info(string.format("saving the route healer: party=%d%% lead=%d%%", health, lead))
 		return false
@@ -3553,7 +3584,7 @@ local function healTick(root)
 	-- Losing sends the party back to the start of the route fully healed (live 02:40:19 and 02:42:05)
 	-- and the client shows no price for it, so a team that is nearly down fights on instead of
 	-- walking far or waiting. Stops for good if a loss ever costs credits.
-	if S.autoStory and able and health < 35 and not Story.lossCost and (distance or 1200) > 300 and (goal or not cooling or cooling.wait > 60)
+	if S.autoStory and able and not S.healFull and health < 35 and not Story.lossCost and (distance or 1200) > 300 and (goal or not cooling or cooling.wait > 60)
 		and (goal or not Story.otherHealer()) and Story.patchHere(root) then
 		stopWalk()
 		S.healing, S.healFrom, S.healHold, Story.sink = false, nil, os.clock() + 180, os.clock() + 180
@@ -5030,7 +5061,7 @@ function Story.card(vote)
 		local kind = option.Kind == "Boost" and option.Boost or option.Kind == "Party" and option.Effect and option.Effect.Kind or option.Kind
 		local value = (kind == "Heal" or kind == "Revive") and (partyHealth() < 60 and 10 or 1.5) or Story.CARDS[kind] or 0.5
 		if option.CanApply == false then value = 0 end
-		if Story.hunting() and Story.HUNTCARDS[kind] and option.CanApply ~= false then value = Story.stage().kind == kind and 9.8 or Story.HUNTCARDS[kind] end
+		if Story.hunting() and Story.HUNTCARDS[kind] and option.CanApply ~= false then value = (Story.stage().kind == kind or kind == "Shiny" and CFG.shinyOnly and not S.autoHunt) and 9.8 or Story.HUNTCARDS[kind] end
 		-- 3082: each one adds half to the odds of a hidden passive, up to four times as many.
 		if kind == "HiddenPassive" and Story.sifting() and option.CanApply ~= false then value = 9.9 end
 		if value > bestValue then best, bestValue = option, value end
@@ -5372,7 +5403,8 @@ function Story.stage()
 	local ok, stage = pcall(function()
 		if S.autoHunt then return Story.huntStage() end
 		local shut
-		for _, rarity in ipairs({ "Legendary", "Mythical" }) do
+		-- With only shiny ones wanted there is no missing Legendary to go after.
+		for _, rarity in ipairs(CFG.shinyOnly and {} or { "Legendary", "Mythical" }) do
 			local best, locked = Story.rareRoute(rarity)
 			shut = shut or locked
 			local tutor = best and Story.tutor()
@@ -8752,6 +8784,7 @@ W.picker(taskPage, { placeholder = "Search items...", height = 260, refresh = 10
 	get = function() return CFG.craftItem end,
 	set = function(item) CFG.craftItem, Job.plan, Job.pick = item, nil, nil; S.setTask("craft") end })
 W.section(taskPage, "Trainer or Apex to farm")
+keep(taskPage, "healAfter", "Heal after every battle", "While farming the one picked here: back to full health before the next fight, in town if no healer is near")
 W.picker(taskPage, { placeholder = "Search trainers and Apexes...", height = 260, refresh = 10, empty = "Waiting for the game",
 	items = function()
 		local list = asGame(function()
@@ -8834,7 +8867,16 @@ W.toggle(settings, { label = "Fight for me", desc = "You walk, it battles and ca
 	get = function() return S.autoBattle and not Trip.full() and not S.autoHunt end,
 	set = function(value) S.fightOnly(value) end })
 W.section(settings, "Also catch")
-keep(settings, "catchRare", "Rare", "Legendary, Mythical and shiny ones are always caught")
+W.toggle(settings, { label = "Legendary and Mythical only if shiny", desc = "Beats the others without a plate. Your Hunt pick and the names below are still caught", key = "shinyOnly", fullRow = true, stateText = true,
+	get = function() return CFG.shinyOnly end,
+	set = function(value)
+		CFG.shinyOnly = value
+		-- What the hunt goes after next depends on it.
+		Story.stageAt, Story.stageNow, Story.need = 0, nil, nil
+		saveConfig()
+		Log.info("legendary and mythical only if shiny -> " .. tostring(value))
+	end })
+keep(settings, "catchRare", "Rare", "Shiny ones are always caught, Legendary and Mythical ones too unless the switch above is on")
 keep(settings, "catchUncaught", "New species", "Species you never caught; good plates stay for rares")
 do
 	local row = W.row(settings, 44)
