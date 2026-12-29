@@ -1,5 +1,5 @@
 param(
-    [string]$Source = (Join-Path $PSScriptRoot "..\..\Potassium"),
+    [string]$Source = (Join-Path $PSScriptRoot "..\..\RoDev"),
     [string]$Revision = "PENDING",
     [string]$Release = (Get-Date -Format "yyyy-MM-dd.HHmm")
 )

@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 # Not resolve(): the clone may be reached through a folder link, away from its neighbour.
-SOURCE = Path(os.environ.get("POTASSIUM_SOURCE") or Path(__file__).absolute().parents[2] / "Potassium")
+SOURCE = Path(os.environ.get("RODEV_SOURCE") or Path(__file__).absolute().parents[2] / "RoDev")
 spec = importlib.util.spec_from_file_location("public_registry", ROOT / "tools/registry.py")
 registry = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(registry)

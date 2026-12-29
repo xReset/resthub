@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-LUAU = Path(os.environ.get("POTASSIUM_SOURCE") or Path(__file__).absolute().parents[2] / "Potassium") / "tools/luau.exe"
+LUAU = Path(os.environ.get("RODEV_SOURCE") or Path(__file__).absolute().parents[2] / "RoDev") / "tools/luau.exe"
 SOURCE = (ROOT / "telemetry.lua").read_text(encoding="utf-8")
 
 

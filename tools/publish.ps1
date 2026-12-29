@@ -1,13 +1,13 @@
-# One-command release: sync canonical Potassium, commit executables, pin, gate, push, verify served bytes.
+# One-command release: sync canonical RoDev, commit executables, pin, gate, push, verify served bytes.
 param(
     [string]$Release = (Get-Date -Format "yyyy-MM-dd.HHmm"),
-    [string]$Source = (Join-Path $PSScriptRoot "..\..\Potassium"),
+    [string]$Source = (Join-Path $PSScriptRoot "..\..\RoDev"),
     [switch]$Push
 )
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
-$env:POTASSIUM_SOURCE = (Resolve-Path -LiteralPath $Source).ProviderPath  # the tests compare with what is released
-$Sync = Join-Path $PSScriptRoot "sync-from-potassium.ps1"
+$env:RODEV_SOURCE = (Resolve-Path -LiteralPath $Source).ProviderPath  # the tests compare with what is released
+$Sync = Join-Path $PSScriptRoot "sync-from-rodev.ps1"
 function Invoke-Git { & git.exe -C $Root @args; if ($LASTEXITCODE -ne 0) { throw "git $args failed" } }
 
 & $Sync -Source $Source -Release $Release

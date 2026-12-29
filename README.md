@@ -1,8 +1,8 @@
 # resthub
 
-Public, code-only distribution for R3ST Hub. The maintained sources are mirrored from the Potassium development repository.
+Public, code-only distribution for R3ST Hub. The maintained sources are mirrored from the RoDev development repository.
 
-## Load in Potassium
+## Load in Potassium or Wave
 
 ```lua
 loadstring(httpget("https://raw.githubusercontent.com/xReset/resthub/main/loader.lua"), "=resthub")()
@@ -24,6 +24,6 @@ The private service must support schema 3 before uploads work; publication does 
 
 ## Maintenance
 
-Do not edit mirrored Luau here first. Update and ship the canonical Potassium source, then run `tools/publish.ps1 -Push`. Agents must read `AGENTS.md` and `.agents/skills/resthub-maintainer/SKILL.md` before changing distribution files.
+Do not edit mirrored Luau here first. Update and ship the canonical RoDev source, then run `tools/publish.ps1 -Push`. Agents must read `AGENTS.md` and `.agents/skills/resthub-maintainer/SKILL.md` before changing distribution files.
 
 A canonical Git push alone does **not** update the public loadstring. `publish.ps1` syncs, commits, pins, gates, pushes and verifies served hashes in one step. Sync automatically includes all canonical registry modules and the shared runtime, so new registry rows cannot be silently left out. Publishing does not reload an already-running client.

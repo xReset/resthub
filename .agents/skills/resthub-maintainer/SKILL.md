@@ -11,12 +11,12 @@ This repo is public executable distribution. Stop if a diff contains credentials
 
 ## 1. Source ownership
 
-Potassium is canonical; resthub is a generated distribution. `tools/sync-from-potassium.ps1`
+RoDev is canonical; resthub is a generated distribution. `tools/sync-from-rodev.ps1`
 copies `scripts/{hub,r3st_runtime,r3st_ui,r3st_errors,r3st_art,anims,admin}.lua`, `lib/log.lua` and every module in the
 canonical Hub registry (via `tools/registry.py`) into `games/`, and prunes mirrored modules that
 left the registry. There is no hand-maintained file list.
 
-For mirrored Luau: load Potassium's required skills, edit canonical source, pass `ship-luau`, then run `tools/sync-from-potassium.ps1`. Never fix only the mirror.
+For mirrored Luau: load RoDev's required skills, edit canonical source, pass `ship-luau`, then run `tools/sync-from-rodev.ps1`. Never fix only the mirror.
 
 ## 2. Loader invariants
 
@@ -31,7 +31,7 @@ For mirrored Luau: load Potassium's required skills, edit canonical source, pass
 
 ## 3. Telemetry gate
 
-`r3st_errors.lua` (synced from Potassium) is the Hub error log. Its intake address is
+`r3st_errors.lua` (synced from RoDev) is the Hub error log. Its intake address is
 the one approved public endpoint and `gate.ps1` allows that exact line only. It is an
 optional file: a missing or broken copy never blocks the Hub. The rules below cover
 `telemetry.lua`.
@@ -70,4 +70,4 @@ secrets before pushing. Never set `manifest.revision` to the manifest commit.
 
 ## 5. Done
 
-`tools/gate.ps1` passes; staged secret review is clean; immutable files/hashes match; commits are pushed; raw URLs respond; loader is tested in Potassium. If in-client testing is unavailable, say so—do not claim runtime success.
+`tools/gate.ps1` passes; staged secret review is clean; immutable files/hashes match; commits are pushed; raw URLs respond; loader is tested in Potassium or Wave. If in-client testing is unavailable, say so—do not claim runtime success.

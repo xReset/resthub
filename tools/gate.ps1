@@ -1,7 +1,7 @@
 param([switch]$CheckRemote)
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
-$Compiler = Join-Path $PSScriptRoot "..\..\Potassium\tools\luau-compile.exe"
+$Compiler = Join-Path $PSScriptRoot "..\..\RoDev\tools\luau-compile.exe"
 $manifestPath = Join-Path $Root "manifest.json"
 if (!(Test-Path $manifestPath -PathType Leaf)) { throw "GATE FAIL missing manifest.json" }
 $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
@@ -50,7 +50,7 @@ if ($hits) {
     throw "GATE FAIL possible secret"
 }
 Write-Host "SECRET_SCAN_OK"
-$PrivacyGate = Join-Path $PSScriptRoot "..\..\Potassium\tools\audit_public_release.py"
+$PrivacyGate = Join-Path $PSScriptRoot "..\..\RoDev\tools\audit_public_release.py"
 & python $PrivacyGate --root $Root --manifest
 if ($LASTEXITCODE -ne 0) { throw "GATE FAIL public privacy patterns" }
 & python (Join-Path $PSScriptRoot "verify_revision.py")

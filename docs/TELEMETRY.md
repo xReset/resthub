@@ -1,7 +1,7 @@
 # R3ST telemetry contract
 
 **Error logs use `r3st_errors.lua`, not this client.** It asks once, sends cleaned
-errors to the write-only intake after Allow, and is synced from Potassium, where
+errors to the write-only intake after Allow, and is synced from RoDev, where
 `hub` distribution §10b owns its contract. The rest of this file covers only the
 older `telemetry.lua`, which stays inert without a local config.
 
