@@ -1,4 +1,7 @@
--- R3ST Hub v2026-12-29.3 (2026-12-29)
+-- R3ST Hub v2026-12-29.6 (2026-12-29)
+-- 2026-12-29.6: Faster start: game covers are built when Home is opened, the theme is painted once, modules start one a frame.
+-- 2026-12-29.5: register Jailbreak robberies, markers, vehicle tuning, movement and silent aim.
+-- 2026-12-29.4: Voxel Wars description names auto shoot.
 -- 2026-12-29.3: Voxel Wars gains chams, silent aim, recoil reduction and 1:1 scope sensitivity; no type warnings in editors.
 -- 2026-12-29.2: register Voxel Wars enemy, vehicle and mine markers and soft aim.
 -- 2026-12-29.1: Works in Wave: local Reload, and Admin waits for the game module instead of failing.
@@ -33,7 +36,7 @@
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
 --!nocheck
-local BUILD_VERSION = "2026-12-29.3"
+local BUILD_VERSION = "2026-12-29.6"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -69,7 +72,6 @@ local UIS = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
 local CoreGui = game:GetService("CoreGui")
 local Lighting = game:GetService("Lighting")
-local MarketplaceService = game:GetService("MarketplaceService")
 local G = getgenv()
 local alive = true
 local connections = {}
@@ -78,7 +80,7 @@ local destroy
 local saveQueued, saveGeneration = false, 0
 local shared = { fallbacks = {} }
 local favoritesMigrated = false
-local rowRefresh = {} -- page name -> function, called when favorites change
+local painters, stale = {}, {} -- page name -> builds its game list; a hidden page waits until it is shown
 local toggleShown -- show/hide the whole hub, with motion (RightShift)
 local launchToast
 local Log
@@ -191,44 +193,8 @@ do
 	hubLog(shownArt and "info" or "warn", shownArt and ("art " .. tostring(pack.VERSION))
 		or ("art off, drawn icons used: " .. tostring(why)))
 end
-C = (UIKit and UIKit.COL)
-	or {
-		bg = Color3.fromRGB(7, 7, 9), panel = Color3.fromRGB(13, 13, 16),
-		raised = Color3.fromRGB(17, 17, 21), hover = Color3.fromRGB(24, 24, 29),
-		line = Color3.fromRGB(42, 42, 50), text = Color3.fromRGB(240, 240, 245),
-		dim = Color3.fromRGB(146, 146, 158), green = Color3.fromRGB(72, 205, 57),
-		white = Color3.fromRGB(255, 255, 255), bad = Color3.fromRGB(255, 120, 120),
-		faint = Color3.fromRGB(104, 104, 116), rowHover = Color3.fromRGB(31, 31, 37),
-		card = Color3.fromRGB(17, 17, 21), row = Color3.fromRGB(24, 24, 29),
-		lineSoft = Color3.fromRGB(30, 30, 36), lineStrong = Color3.fromRGB(80, 80, 96),
-		good = Color3.fromRGB(72, 205, 57), warn = Color3.fromRGB(251, 191, 36),
-		accent = Color3.fromRGB(84, 66, 196), accentHover = Color3.fromRGB(102, 84, 218),
-		accentSoft = Color3.fromRGB(30, 24, 58), accentText = Color3.fromRGB(168, 152, 250),
-	}
--- Older kits predate the accent tokens; derive them so the shell never indexes nil.
-C.accent = C.accent or Color3.fromRGB(84, 66, 196)
-C.accentHover = C.accentHover or Color3.fromRGB(102, 84, 218)
-C.accentSoft = C.accentSoft or Color3.fromRGB(30, 24, 58)
-C.accentText = C.accentText or Color3.fromRGB(168, 152, 250)
-C.lineStrong = C.lineStrong or C.dim
-C.warn = C.warn or Color3.fromRGB(251, 191, 36)
-C.dawn = C.dawn or Color3.fromRGB(242, 170, 108)
-C.moon = C.moon or Color3.fromRGB(233, 235, 242)
-C.onMoon = C.onMoon or Color3.fromRGB(18, 18, 24)
-local FONT = (UIKit and UIKit.FONT) or {
-	bold = Enum.Font.GothamBold, semi = Enum.Font.GothamMedium, body = Enum.Font.Gotham,
-	heavy = Enum.Font.GothamBlack, mono = Enum.Font.Code,
-}
-local SPACE = (UIKit and UIKit.SPACE) or { xs = 4, sm = 8, md = 12, lg = 16, xl = 24, xxl = 32 }
-local MOTION = (UIKit and UIKit.MOTION)
-	or { fast = 0.18, base = 0.30, slow = 0.42, spring = 0.48, exit = 0.16 }
-local function tween(obj, props, dur, style)
-	if UIKit and UIKit.tween then return UIKit.tween(obj, props, dur, style) end
-	for k, v in pairs(props) do
-		pcall(function() obj[k] = v end)
-	end
-	return nil
-end
+C = UIKit.COL
+local FONT, SPACE, MOTION, tween = UIKit.FONT, UIKit.SPACE, UIKit.MOTION, UIKit.tween
 -- Floating notification: one reused black card with a purple edge that fades up
 -- at the bottom of the window. Runtime.notice owns its single replaceable timer.
 local toastLabel, toastMark, toastEdge -- built with the window below
@@ -259,7 +225,7 @@ local function paintToast(shown, dur, text, isError)
 end
 local toast = Runtime.notice({
 	alive = function() return alive and launchToast ~= nil and launchToast.Parent ~= nil and toastLabel ~= nil end,
-	still = function() return state.reduceMotion or (UIKit and UIKit.reduceMotion) end,
+	still = function() return state.reduceMotion or UIKit.reduceMotion end,
 	delay = task.delay, cancel = task.cancel, enter = MOTION.fast, exit = MOTION.exit,
 	paint = paintToast, done = function() launchToast.Visible = false end,
 })
@@ -268,9 +234,8 @@ local function setLaunchToast(text, isError)
 	return toast.show(text, isError)
 end
 state = {
-	favorites = {}, recent = {}, page = "Home", selectedGame = "Ghost Driver", windowX = 0,
+	favorites = {}, recent = {}, page = "Home", windowX = 0,
 	windowY = 0, windowW = 1180, windowH = 700, theme = "Midnight", blur = 5, autosave = true,
-	autoOpen = true,
 	autoAdmin = true, -- rejoin is automatic, so the ] bar comes back with the hub
 	reduceMotion = false,
 	teleportRecovery = false, -- opt-in: queue one Hub reload for match/server transfers
@@ -430,7 +395,12 @@ local REGISTRY = {
 	},
 	{ id = "voxel-wars", moduleKey = "VoxelWars", name = "Voxel Wars", cat = "Shooter",
 		placeId = 78884249003161, gameId = 10773416193, file = "voxel_wars_hub.lua", embed = true,
-		gkey = "__VOXEL_WARS_HUB", desc = "See enemies, vehicles and mines. Soft aim, silent aim and less recoil.",
+		gkey = "__VOXEL_WARS_HUB", desc = "See enemies, vehicles and mines. Soft aim, silent aim and auto shoot.",
+	},
+	{ id = "jailbreak", moduleKey = "Jailbreak", name = "Jailbreak", cat = "Adventure",
+		placeId = 606849621, gameId = 245662005, file = "jailbreak_hub.lua", embed = true,
+		gkey = "__JAILBREAK_HUB",
+		desc = "See players and open robberies. Faster vehicles, no fall damage, auto grab, silent aim.",
 	},
 	{ id = "parkour-reborn", moduleKey = "ParkourReborn", name = "PARKOUR Reborn", cat = "Adventure",
 		placeId = 11639495622, gameId = 4126908979, file = "parkour_reborn_hub.lua", embed = true,
@@ -607,7 +577,6 @@ local function loadConfig()
 		end
 	end
 	if type(saved.page) == "string" then state.page = saved.page end
-	if type(saved.selectedGame) == "string" then state.selectedGame = saved.selectedGame end
 	if type(saved.windowX) == "number" then state.windowX = saved.windowX end
 	if type(saved.windowY) == "number" then state.windowY = saved.windowY end
 	if saved.theme == "Midnight" or saved.theme == "Slate" or saved.theme == "Carbon" then
@@ -673,9 +642,26 @@ local function saveConfig(force)
 	end)
 end
 loadConfig()
+-- RGB ladders in the order of themeKeys. Midnight is the kit's own graphite; Slate leans blue;
+-- Carbon is neutral. Painted here, before anything is built, so no window needs recolouring.
+shared.themeKeys = { "bg", "panel", "raised", "row", "line", "rowHover", "lineSoft", "lineStrong" }
+function shared.paintPalette(name)
+	local ladders = {
+		Midnight = { { 12, 12, 16 }, { 20, 20, 26 }, { 29, 29, 37 }, { 42, 42, 53 }, { 48, 48, 60 },
+			{ 55, 55, 69 }, { 38, 38, 48 }, { 94, 95, 114 } },
+		Slate = { { 16, 19, 26 }, { 24, 28, 38 }, { 33, 38, 51 }, { 44, 50, 66 }, { 60, 68, 88 },
+			{ 56, 64, 83 }, { 42, 48, 63 }, { 98, 108, 136 } },
+		Carbon = { { 10, 10, 10 }, { 19, 19, 19 }, { 28, 28, 28 }, { 39, 39, 39 }, { 54, 54, 54 },
+			{ 51, 51, 51 }, { 37, 37, 37 }, { 92, 92, 92 } },
+	}
+	if not ladders[name] then name = "Midnight" end
+	for i, key in ipairs(shared.themeKeys) do C[key] = Color3.fromRGB(table.unpack(ladders[name][i])) end
+	C.card, C.hover = C.raised, C.row
+	return name
+end
+state.theme = shared.paintPalette(state.theme)
 if favoritesMigrated then saveConfig(true) end
-if UIKit then UIKit.reduceMotion = state.reduceMotion == true end
-state.autoOpen = true
+UIKit.reduceMotion = state.reduceMotion == true
 -- Set only by the queued teleport loader while it runs this file.
 local handoffBoot = G.__R3ST_HANDOFF_BOOT ~= nil
 local handoff = Runtime.handoff({
@@ -692,6 +678,7 @@ for _, entry in ipairs(REGISTRY) do
 	entryById[entry.id] = entry
 end
 local function noteRecent(entry)
+	if state.recent[1] == entry.id then return end
 	local out = { entry.id }
 	for _, id in ipairs(state.recent) do
 		if id ~= entry.id and #out < 8 then out[#out + 1] = id end
@@ -743,18 +730,6 @@ local function interactive(hit, surface, base, opts)
 				or (inside and (rest == C.line and C.lineStrong or rest) or rest) }, MOTION.fast)
 		end
 	end
-	connect(hit.MouseEnter, function()
-		inside = true
-		paint()
-	end)
-	connect(hit.MouseLeave, function()
-		inside = false
-		down = false
-		paint()
-	end)
-	-- Native keyboard/gamepad selection receives the same feedback as hover.
-	connect(hit.SelectionGained, function() focused = true; paint() end)
-	connect(hit.SelectionLost, function() focused = false; down = false; paint() end)
 	-- Keep the existing small press feedback within the kit's motion contract.
 	local function press(on)
 		if surface.AbsoluteSize.X > 240 or surface.AbsoluteSize.Y > 80 then return end
@@ -767,6 +742,18 @@ local function interactive(hit, surface, base, opts)
 			tween(s, { Scale = 1 }, MOTION.base)
 		end
 	end
+	connect(hit.MouseEnter, function()
+		inside = true
+		paint()
+	end)
+	connect(hit.MouseLeave, function()
+		inside, down = false, false
+		paint()
+		press(false)
+	end)
+	-- Native keyboard/gamepad selection receives the same feedback as hover.
+	connect(hit.SelectionGained, function() focused = true; paint() end)
+	connect(hit.SelectionLost, function() focused = false; down = false; paint() end)
 	connect(hit.MouseButton1Down, function()
 		down = true
 		paint()
@@ -777,7 +764,6 @@ local function interactive(hit, surface, base, opts)
 		paint()
 		press(false)
 	end)
-	connect(hit.MouseLeave, function() press(false) end)
 end
 local function button(parent, text, size, pos)
 	local b = mk("TextButton", {
@@ -843,18 +829,9 @@ local function pageHeader(parent, title, subtitle, compact)
 	return desc
 end
 local function icon(parent, name, size, col, pos, anchor)
-	if not (UIKit and UIKit.icon) then return nil end
-	return UIKit.icon(
-		parent, name,
-		{ size = size, color = col or C.dim, pos = pos, anchor = anchor }
-	)
+	return UIKit.icon(parent, name, { size = size, color = col or C.dim, pos = pos, anchor = anchor })
 end
-local function iconColor(box, col)
-	if box and UIKit and UIKit.iconColor then UIKit.iconColor(box, col) end
-end
-local function iconSet(box, name, col)
-	if box and UIKit and UIKit.iconSet then UIKit.iconSet(box, name, col) end
-end
+local iconColor, iconSet = UIKit.iconColor, UIKit.iconSet -- both ignore a missing icon
 local function iconButton(parent, iconName, size, pos, col)
 	local b = button(parent, "", size, pos)
 	local px = math.max(12, math.min(size.X.Offset, size.Y.Offset) - 14)
@@ -959,10 +936,7 @@ shared.versionLabel = label(header, "", UDim2.fromOffset(400, 18), UDim2.fromOff
 shared.versionLabel.Name = "R3ST_BuildLabel"
 shared.versionLabel.Font = FONT.body
 shared.versionLabel.TextTruncate = Enum.TextTruncate.AtEnd
-shared.buildLabel = function()
-	shared.versionLabel.Text = "Hub v" .. BUILD_VERSION
-end
-shared.buildLabel()
+shared.versionLabel.Text = "Hub v" .. BUILD_VERSION
 -- Game identity belongs to the sidebar and module header, not a second pill.
 -- Window controls sit on the ground itself and only show a surface under the pointer.
 local function bareButton(name, pos)
@@ -1000,8 +974,8 @@ content = mk("Frame", {
 }, contentViewport)
 round(content, 12)
 do
-	local radius = (UIKit and UIKit.RADIUS) or { small = 6, card = 12 }
-	local textSize = ((UIKit and UIKit.TYPE) or { body = 14 }).body
+	local radius = UIKit.RADIUS
+	local textSize = UIKit.TYPE.body
 	launchToast = mk("Frame", {
 		Name = "R3ST_Toast", AnchorPoint = Vector2.new(0.5, 1),
 		Position = UDim2.new(0.5, 0, 1, -SPACE.md), Size = UDim2.fromOffset(0, 40),
@@ -1035,10 +1009,14 @@ do
 	mk("UISizeConstraint", { MaxSize = Vector2.new(MIN_W - 80, math.huge) }, toastLabel)
 	scope.own(toast.cancel)
 end
+-- A list is built when its page is first shown, and again only after something changed.
+local function refreshPage(name)
+	if state.page == name and pages[name].Visible then painters[name]() else stale[name] = true end
+end
 setPage = function(name)
 	if not pages[name] then name = "Home" end
 	local changed = state.page ~= name
-	if name == "Home" and rowRefresh.Home then rowRefresh.Home() end
+	if stale[name] then stale[name] = nil; painters[name]() end
 	-- Pages enter from the side of the nav they come from: down the list rises up.
 	local from, to = navButtons[state.page], navButtons[name]
 	local dir = (from and to and to.Position.Y.Offset < from.Position.Y.Offset) and -1 or 1
@@ -1046,7 +1024,7 @@ setPage = function(name)
 	state.page = name
 	for k, p in pairs(pages) do
 		local on = (k == name)
-		if on and changed and UIKit and UIKit.pageIn then
+		if on and changed then
 			UIKit.pageIn(p, dir)
 			-- One page motion keeps text sharp and avoids per-row layout callbacks.
 		else
@@ -1082,39 +1060,8 @@ setPage = function(name)
 	end
 	saveConfig()
 end
-local thumbCache = {}
-local thumbInFlight = {}
 local function applyThumbnail(imageObj, entry)
-	if entry.gameId then
-		imageObj.Image = "rbxthumb://type=GameIcon&id=" .. tostring(entry.gameId) .. "&w=256&h=256"
-		return
-	end
-	local id = entry.placeId
-	if not id then return end
-	local cached = thumbCache[id]
-	if cached then
-		imageObj.Image = cached
-		return
-	end
-	if cached == false then return end -- looked up already, nothing usable
-	local waiters = thumbInFlight[id]
-	if waiters then
-		waiters[#waiters + 1] = imageObj
-		return
-	end
-	thumbInFlight[id] = { imageObj }
-	task.spawn(function()
-		local ok, info = pcall(MarketplaceService.GetProductInfo, MarketplaceService, id)
-		local asset = ok and type(info) == "table" and tonumber(info.IconImageAssetId)
-		local value = (asset and asset > 0) and ("rbxassetid://" .. tostring(asset)) or false
-		thumbCache[id] = value
-		local list = thumbInFlight[id]
-		thumbInFlight[id] = nil
-		if not value or not list then return end
-		for _, obj in ipairs(list) do
-			if obj.Parent then obj.Image = value end
-		end
-	end)
+	imageObj.Image = "rbxthumb://type=GameIcon&id=" .. tostring(entry.gameId) .. "&w=256&h=256"
 end
 local function unmountModule(id)
 	local record = mountedModules[id]
@@ -1167,16 +1114,14 @@ local function runModule(entry, host, fresh)
 		} or nil })
 	if not ok then
 		if touched and not recovered and entry.id then mountedModules[entry.id] = nil end
-		if shared.buildLabel then shared.buildLabel() end
 		hubLog("error", entry.file .. " did not start: " .. tostring(err)); return false, err
 	end
 	if host and entry.gkey then
 		lastMounted = { gkey = entry.gkey, name = entry.name, id = entry.id }
 		mountedModules[entry.id] = lastMounted
 	end
-	if shared.buildLabel then shared.buildLabel() end
 	hubLog("info", "module mounted " .. entry.file .. "; gameplay outcomes not verified")
-	if entry.placeId then noteRecent(entry) end
+	if entry.placeId then noteRecent(entry); refreshPage("Recent") end
 	return true
 end
 local function openGame(entry)
@@ -1194,38 +1139,8 @@ local function openGame(entry)
 			or ("Join " .. entry.name .. " first, then load the Hub."), not copied)
 		return false
 	end
-	if entry.embed and pages[entry.name] then
-		setPage(entry.name)
-		return true
-	end
-	setLaunchToast("Loading " .. entry.name .. "...", false)
-	local ok, err = runModule(entry, nil)
-	if not ok then
-		setLaunchToast(entry.name .. ": " .. tostring(err), true)
-		return false
-	end
-	setLaunchToast(entry.name .. " opened in its own window — RightShift hides the hub", false)
-	if rowRefresh.Recent then rowRefresh.Recent() end
+	setPage(entry.name)
 	return true
-end
-local function tryLaunch(entry, feedbackBtn, feedbackIcon)
-	state.selectedGame = entry.name
-	saveConfig()
-	if openGame(entry) or not entryMatches(entry) then return end
-	if feedbackIcon and feedbackIcon.Parent then
-		iconColor(feedbackIcon, C.bad)
-		task.delay(0.8, function()
-			if alive and feedbackIcon.Parent then
-				iconColor(feedbackIcon, entryMatches(entry) and C.accentText or C.dim)
-			end
-		end)
-	elseif feedbackBtn and feedbackBtn:IsA("GuiButton") then
-		local old = feedbackBtn.Text
-		feedbackBtn.Text = "Unavailable"
-		task.delay(0.8, function()
-			if alive and feedbackBtn.Parent then feedbackBtn.Text = old end
-		end)
-	end
 end
 -- A game is a cover first: art, name, what it does. A grid of them is scannable at a glance.
 local TILE_MIN, TILE_GAP, TILE_TEXT = 184, 14, 82
@@ -1263,7 +1178,7 @@ local function makeGameTile(parent, entry)
 		UDim2.new(1, -40, 0, 10), starred and C.warn or C.text)
 	fav.BackgroundTransparency = 0.25
 	UIKit.raise(fav, 3)
-	local play, playIcon = iconButton(tile, ready and "play" or "copy", UDim2.fromOffset(30, 30),
+	local play = iconButton(tile, ready and "play" or "copy", UDim2.fromOffset(30, 30),
 		UDim2.new(1, -76, 0, 10), C.text)
 	play.BackgroundTransparency = 0.25
 	UIKit.raise(play, 3)
@@ -1274,10 +1189,10 @@ local function makeGameTile(parent, entry)
 		iconSet(favIcon, on and "starOn" or "star", on and C.warn or C.text)
 		if favIcon then UIKit.raise(favIcon, 3) end
 		saveConfig(true)
-		if rowRefresh.Favorites then rowRefresh.Favorites() end
-		if rowRefresh.Home then rowRefresh.Home() end
+		refreshPage("Favorites")
+		refreshPage("Home")
 	end)
-	local function launch() tryLaunch(entry, play, playIcon) end
+	local function launch() openGame(entry) end
 	connect(play.Activated, launch)
 	interactive(tileHit, tile, "raised", ready and { edge = function() return C.moon end } or nil)
 	connect(tileHit.Activated, launch)
@@ -1468,10 +1383,7 @@ local resultCount = label(
 	true
 )
 local allList = scrollList(home, UDim2.fromOffset(24, 396), UDim2.new(1, -48, 1, -420))
-local gameTiles = {}
-for _, entry in ipairs(REGISTRY) do
-	gameTiles[entry.name] = makeGameTile(allList, entry)
-end
+local gameTiles = {} -- filled when Home is first shown: most sessions open on the game's own page
 -- Playable here first, then starred games, then registry order.
 local function homeOrder()
 	local out = {}
@@ -1495,7 +1407,11 @@ local function refreshHomeList()
 	local shown = {}
 	homeFilter.first = nil
 	for _, entry in ipairs(homeOrder()) do
-		local tile = gameTiles[entry.name]
+		local tile = gameTiles[entry.id]
+		if not tile then
+			tile = makeGameTile(allList, entry)
+			gameTiles[entry.id] = tile
+		end
 		local hit = (homeFilter.cat == "All" or entry.cat == homeFilter.cat) and (q == ""
 			or string.find(string.lower(entry.name), q, 1, true) ~= nil
 			or string.find(string.lower(entry.cat or ""), q, 1, true) ~= nil
@@ -1562,85 +1478,56 @@ do
 	end
 	paintChips()
 end
-refreshHomeList()
-rowRefresh.Home = refreshHomeList
-connect(allList:GetPropertyChangedSignal("AbsoluteSize"), refreshHomeList)
+painters.Home, stale.Home = refreshHomeList, true
+connect(allList:GetPropertyChangedSignal("AbsoluteSize"), function() refreshPage("Home") end)
 connect(search:GetPropertyChangedSignal("Text"), refreshHomeList)
 -- Enter launches the top match, so search works as a quick launcher.
 connect(search.FocusLost, function(enter)
 	if enter and search.Text ~= "" and homeFilter.first then
-		tryLaunch(homeFilter.first)
+		openGame(homeFilter.first)
 	end
 end)
-local favPage = newPage("Favorites")
-pageHeader(favPage, "Favorites", "Starred games, saved in the hub config.")
-local favList = scrollList(favPage, UDim2.fromOffset(24, 96), UDim2.new(1, -48, 1, -120))
-rowRefresh.Favorites = function()
-	for _, child in ipairs(favList:GetChildren()) do
-		child:Destroy()
-	end
-	pruneConnections()
+-- Favorites and Recent: a page of tiles, or one next step while there are none.
+local function tilePage(name, subtitle, footer, entries, emptyTitle, emptyBody, emptyIcon)
+	local page = newPage(name)
+	pageHeader(page, name, subtitle)
+	local list = scrollList(page, UDim2.fromOffset(24, 96), UDim2.new(1, -48, 1, -120 - footer))
 	local tiles = {}
+	painters[name], stale[name] = function()
+		for _, child in ipairs(list:GetChildren()) do child:Destroy() end
+		pruneConnections()
+		tiles = {}
+		for _, entry in ipairs(entries()) do tiles[#tiles + 1] = makeGameTile(list, entry) end
+		if #tiles > 0 then layoutTiles(list, tiles); return end
+		emptyState(list, emptyTitle, emptyBody, emptyIcon,
+			{ label = "Browse games", run = function() setPage("Home") end })
+		list.CanvasSize = UDim2.fromOffset(0, 160)
+	end, true
+	connect(list:GetPropertyChangedSignal("AbsoluteSize"), function()
+		if #tiles > 0 then layoutTiles(list, tiles) end
+	end)
+	return page
+end
+tilePage("Favorites", "Starred games, saved in the hub config.", 0, function()
+	local out = {}
 	for _, entry in ipairs(REGISTRY) do
-		if state.favorites[entry.id] then
-			tiles[#tiles + 1] = makeGameTile(favList, entry)
-		end
+		if state.favorites[entry.id] then out[#out + 1] = entry end
 	end
-	if #tiles == 0 then
-		emptyState(
-			favList, "Nothing starred yet",
-			"Star games on Home to keep them close.",
-			"starOn", { label = "Browse games", run = function() setPage("Home") end }
-		)
-		favList.CanvasSize = UDim2.fromOffset(0, 160)
-	else
-		layoutTiles(favList, tiles)
-	end
-	shared.favTiles = tiles
+	return out
+end, "Nothing starred yet", "Star games on Home to keep them close.", "starOn")
+do
+	local page = tilePage("Recent", "Last 8 successfully loaded modules, newest first.", 40, function()
+		local out = {}
+		for _, id in ipairs(state.recent) do out[#out + 1] = entryById[id] end
+		return out
+	end, "No launches recorded", "Modules appear here after they load successfully.", "clock")
+	local clear = button(page, "Clear history", UDim2.fromOffset(160, 34), UDim2.new(0, 24, 1, -52))
+	connect(clear.Activated, function()
+		state.recent = {}
+		saveConfig(true)
+		refreshPage("Recent")
+	end)
 end
-rowRefresh.Favorites()
-connect(favList:GetPropertyChangedSignal("AbsoluteSize"), function()
-	if #shared.favTiles > 0 then layoutTiles(favList, shared.favTiles) end
-end)
-local recentPage = newPage("Recent")
-pageHeader(recentPage, "Recent", "Last 8 successfully loaded modules, newest first.")
-local recentList = scrollList(recentPage, UDim2.fromOffset(24, 96), UDim2.new(1, -48, 1, -160))
-local function refreshRecent()
-	for _, child in ipairs(recentList:GetChildren()) do
-		child:Destroy()
-	end
-	pruneConnections()
-	local tiles = {}
-	for _, id in ipairs(state.recent) do
-		local entry = entryById[id]
-		if entry then
-			tiles[#tiles + 1] = makeGameTile(recentList, entry)
-		end
-	end
-	if #tiles == 0 then
-		emptyState(
-			recentList, "No launches recorded",
-			"Modules appear here after they load successfully.",
-			"clock", { label = "Browse games", run = function() setPage("Home") end }
-		)
-		recentList.CanvasSize = UDim2.fromOffset(0, 160)
-	else
-		layoutTiles(recentList, tiles)
-	end
-	shared.recentTiles = tiles
-end
-refreshRecent()
-rowRefresh.Recent = refreshRecent
-connect(recentList:GetPropertyChangedSignal("AbsoluteSize"), function()
-	if #shared.recentTiles > 0 then layoutTiles(recentList, shared.recentTiles) end
-end)
-local clearRecent =
-	button(recentPage, "Clear history", UDim2.fromOffset(160, 34), UDim2.new(0, 24, 1, -52))
-connect(clearRecent.Activated, function()
-	state.recent = {}
-	saveConfig(true)
-	refreshRecent()
-end)
 -- Finder and setups for the mounted game module. Both read the kit's shell, so a
 -- module gets them without any code of its own.
 do
@@ -1725,7 +1612,7 @@ do
 		local function shell()
 			local record = hostPages[entry.id]
 			for _, child in ipairs(record and record.host and record.host:GetChildren() or {}) do
-				local found = UIKit.shells and UIKit.shells[child]
+				local found = UIKit.shells[child]
 				if found then return found end
 			end
 			return nil
@@ -1933,8 +1820,8 @@ local function makeHostPage(name, entry, subtitle)
 		-- Anims and Admin outlive the Hub. After an update the old copy must not be adopted again.
 		local resident = G[entry.gkey]
 		if not force and type(resident) == "table" and resident.build and type(resident.mount) == "function" then
-			local _, _, _, source = Runtime.resolve(entry.file, readfile, loadstring)
-			force = type(source) == "string" and not source:find(tostring(resident.build), 1, true)
+			local source = Runtime.source(entry.file, readfile)
+			force = source ~= nil and not source:find(tostring(resident.build), 1, true)
 		end
 		status.Text = "Loading " .. entry.name .. "…"
 		status.TextColor3 = C.dim
@@ -1950,7 +1837,6 @@ local function makeHostPage(name, entry, subtitle)
 		if ok then
 			status.Text = ""
 			status.Visible = false
-			if rowRefresh.Recent then rowRefresh.Recent() end
 		else
 			status.Text = tostring(err)
 			status.TextColor3 = C.bad
@@ -1977,39 +1863,12 @@ local function makeHostPage(name, entry, subtitle)
 	return p, mount, host
 end
 local mountActiveGame
-if activeEntry and activeEntry.embed then
+if activeEntry then
 	local _, mount = makeHostPage(
 		activeEntry.name, activeEntry,
 		"This place matches " .. activeEntry.name .. " — its controls render inside the hub."
 	)
 	mountActiveGame = mount
-elseif activeEntry then
-	local p = newPage(activeEntry.name)
-	pageHeader(p, activeEntry.name, activeEntry.desc)
-	local note = label(
-		p,
-		"Not yet ported to the hub host — "
-			.. activeEntry.file
-			.. " opens its own window. Closing the hub does not close it.",
-		UDim2.new(1, -48, 0, 40), UDim2.fromOffset(24, 92), 13,
-		C.dim
-	)
-	note.TextWrapped = true
-	local st = label(p, "", UDim2.new(1, -48, 0, 20), UDim2.fromOffset(24, 190), 13, C.dim)
-	local go =
-		button(p, "Open " .. activeEntry.name, UDim2.fromOffset(200, 38), UDim2.fromOffset(24, 142))
-	local reload = button(p, "Reload module", UDim2.fromOffset(130, 24), UDim2.new(1, -146, 0, 10))
-	reload.Name = "R3ST_Reload_" .. tostring(activeEntry.id)
-	reload:SetAttribute("R3ST_Reload", tostring(activeEntry.id))
-	reload.Text = "Reload"
-	local function launch()
-		local ok, err = runModule(activeEntry, nil)
-		st.Text = ok and (activeEntry.file .. " loaded") or tostring(err)
-		st.TextColor3 = ok and C.good or C.bad
-		if ok and rowRefresh.Recent then rowRefresh.Recent() end
-	end
-	connect(go.Activated, launch)
-	connect(reload.Activated, function() shared.reloadPressed(reload, activeEntry) end)
 end
 local animsEntry = GENERAL[1]
 local _, mountAnims = makeHostPage(
@@ -2033,61 +1892,33 @@ local settings = newPage("Settings")
 pageHeader(settings, "Settings", "How the Hub looks, starts and responds to keys.")
 local settingsScroll =
 	scrollList(settings, UDim2.fromOffset(SPACE.xl, 96), UDim2.new(1, -2 * SPACE.xl, 1, -120))
+-- Which colour properties each class has; everything else in the window has none.
+local THEMED = {
+	Frame = { "BackgroundColor3" }, CanvasGroup = { "BackgroundColor3" },
+	ScrollingFrame = { "BackgroundColor3", "ScrollBarImageColor3" },
+	TextLabel = { "BackgroundColor3", "TextColor3" }, TextButton = { "BackgroundColor3", "TextColor3" },
+	TextBox = { "BackgroundColor3", "TextColor3", "PlaceholderColor3" },
+	ImageLabel = { "BackgroundColor3", "ImageColor3" }, ImageButton = { "BackgroundColor3", "ImageColor3" },
+	UIStroke = { "Color" },
+}
 local function applyTheme(name)
-	-- RGB ladders: bg, panel, raised, row, line, rowHover, lineSoft, lineStrong.
-	-- Midnight is the kit's own graphite; Slate leans blue; Carbon is neutral.
-	local LADDERS = {
-		Midnight = { { 12, 12, 16 }, { 20, 20, 26 }, { 29, 29, 37 }, { 42, 42, 53 }, { 48, 48, 60 },
-			{ 55, 55, 69 }, { 38, 38, 48 }, { 94, 95, 114 } },
-		Slate = { { 16, 19, 26 }, { 24, 28, 38 }, { 33, 38, 51 }, { 44, 50, 66 }, { 60, 68, 88 },
-			{ 56, 64, 83 }, { 42, 48, 63 }, { 98, 108, 136 } },
-		Carbon = { { 10, 10, 10 }, { 19, 19, 19 }, { 28, 28, 28 }, { 39, 39, 39 }, { 54, 54, 54 },
-			{ 51, 51, 51 }, { 37, 37, 37 }, { 92, 92, 92 } },
-	}
-	local ladder = LADDERS[name]
-	if not ladder then
-		name = "Midnight"
-		ladder = LADDERS.Midnight
-	end
-	local function rgb(t) return Color3.fromRGB(t[1], t[2], t[3]) end
-	local old, nextPalette = {}, {}
-	for k, v in pairs(C) do
-		old[k] = v
-		nextPalette[k] = v
-	end
-	for i, k in ipairs({ "bg", "panel", "raised", "row", "line", "rowHover", "lineSoft",
-		"lineStrong" }) do
-		nextPalette[k] = rgb(ladder[i])
-	end
-	nextPalette.card = nextPalette.raised
-	nextPalette.hover = nextPalette.row
+	if name == state.theme then return end
+	local before = table.clone(C)
+	state.theme = shared.paintPalette(name)
 	for _, obj in ipairs(root:GetDescendants()) do
-		for _, prop in ipairs({
-			"BackgroundColor3", "TextColor3", "PlaceholderColor3", "ImageColor3",
-			"ScrollBarImageColor3",
-			"Color",
-		}) do
-			local ok, value = pcall(function() return obj[prop] end)
-			if ok and typeof(value) == "Color3" then
-				for _, key in ipairs({
-					"bg", "panel", "raised", "card", "row", "line", "lineSoft", "hover", "rowHover",
-					"lineStrong",
-				}) do
-					if old[key] == value then
-						obj[prop] = nextPalette[key]
-						break
-					end
+		for _, prop in ipairs(THEMED[obj.ClassName] or {}) do
+			local value = obj[prop]
+			for _, key in ipairs(shared.themeKeys) do
+				if before[key] == value then
+					obj[prop] = C[key]
+					break
 				end
 			end
 		end
 	end
-	for k, v in pairs(nextPalette) do
-		C[k] = v
-	end
 	root.BackgroundColor3 = C.bg
-	state.theme = name
 end
-if UIKit then
+do
 	local widgets = UIKit.bind({
 		conns = connections, live = {}, cfg = state,
 		isVisible = function() return UIKit.isVisible(settingsScroll) end,
@@ -2236,9 +2067,6 @@ if UIKit then
 		state.windowW, state.windowH = root.Size.X.Offset, root.Size.Y.Offset
 		saveConfig(true)
 	end, true)
-else
-	emptyState(settingsScroll, "UI kit unavailable", "Restore r3st_ui.lua to edit hub settings.")
-	settingsScroll.CanvasSize = UDim2.fromOffset(0, 100)
 end
 local about = newPage("About")
 pageHeader(about, "About")
@@ -2452,7 +2280,7 @@ function shared.logSettings()
 	for id, record in pairs(hostPages) do
 		local owner
 		for _, child in ipairs(record.host and record.host:GetChildren() or {}) do
-			owner = owner or (UIKit and UIKit.shells and UIKit.shells[child])
+			owner = owner or UIKit.shells[child]
 		end
 		if owner and owner.W and owner.W.setup then
 			local before = shared.loggedSettings[id]
@@ -2683,8 +2511,8 @@ local function hubInspect()
 		}
 	end
 	return {
-		contract = SHELL_CONTRACT, kitContract = UIKit and tostring(UIKit.SHELL_CONTRACT) or nil,
-		kitVersion = UIKit and tostring(UIKit.VERSION) or nil, build = BUILD_VERSION, alive = alive, session = sessionId,
+		contract = SHELL_CONTRACT, kitContract = tostring(UIKit.SHELL_CONTRACT),
+		kitVersion = tostring(UIKit.VERSION), build = BUILD_VERSION, alive = alive, session = sessionId,
 		page = state.page, screen = screen, root = root, targets = targets,
 	}
 end
@@ -2724,7 +2552,7 @@ local api = {
 		setLaunchToast("A new version is ready. Press Update on the game page.", false)
 	end, handoff = function() return handoff.status(state.teleportRecovery) end,
 }
-if UIKit and UIKit.resizeGrip then
+do
 	shared.resize, shared.resizeConns = UIKit.resizeGrip(root, {
 		min = Vector2.new(MIN_W, MIN_H),
 		onCommit = function()
@@ -2756,7 +2584,7 @@ do
 		screen.Enabled = true
 		root.Visible = true
 		blur.Enabled = state.blur > 0
-		local duration = (state.reduceMotion or (UIKit and UIKit.reduceMotion)) and 0
+		local duration = (state.reduceMotion or UIKit.reduceMotion) and 0
 			or (want and MOTION.base or MOTION.exit)
 		local targetBlur = (want and not root:GetAttribute("R3ST_Minimized")) and state.blur or 0
 		motionTween = tween(root, { Position = want and rest or rest + UDim2.fromOffset(0, 10) }, duration,
@@ -2791,12 +2619,12 @@ connect(minimize.Activated, function()
 	blur.Enabled = not minimized and state.blur > 0
 	-- Commit geometry once; resizing the root per frame reflows every game page.
 	root.Size = UDim2.fromOffset(root.Size.X.Offset, minimized and HEADER_H or restoreH)
-	if not minimized and UIKit then UIKit.pageIn(content, 1, UDim2.fromScale(1, 0)) end
+	if not minimized then UIKit.pageIn(content, 1, UDim2.fromScale(1, 0)) end
 end)
 local dragging, dragStart, startPos = false, nil, nil
 connect(header.InputBegan, function(i)
 	if i.UserInputType == Enum.UserInputType.MouseButton1 then
-		if UIKit then UIKit.cancelMotion(root, "Position") end
+		UIKit.cancelMotion(root, "Position")
 		dragging = true
 		dragStart = i.Position
 		startPos = root.Position
@@ -2960,8 +2788,8 @@ if not shared.allowed() then
 	end)
 	connect(leave.Activated, function() destroy() end)
 end
-applyTheme(state.theme)
-setPage(state.page)
+-- Straight to the game's page: Home and its covers are only built for people who open it.
+setPage(activeEntry and activeEntry.name or state.page)
 hubLog(
 	"info",
 	"boot place="
@@ -2984,24 +2812,6 @@ if not activeEntry then
 			.. " that entry is missing its gameId."
 	)
 end
-if state.autoOpen or handoffBoot then
-	shared.autoloading = os.clock()
-	shared.whenAllowed(function()
-		shared.autoloading = os.clock()
-		if not alive then return end
-		if activeEntry and activeEntry.embed and mountActiveGame then setPage(activeEntry.name) end
-		for id, mount in pairs(hostMounts) do
-			local ok, err = true, nil
-			if id ~= "admin" then ok, err = mount(false) end -- Admin has its own switch, below
-			if not ok then
-				hubLog("warn", "autoload " .. tostring(id) .. " failed: " .. tostring(err))
-			end
-		end
-		if activeEntry and not activeEntry.embed then runModule(activeEntry, nil) end
-		shared.autoloading = nil
-	end)
-end
-if handoffBoot and activeEntry then state.selectedGame = activeEntry.name end
 do
 	local resident = type(G.Admin) == "table" and G.Admin._ready == true
 	if handoffBoot then
@@ -3010,16 +2820,22 @@ do
 	elseif adminKicks and not resident then
 		hubLog("info", "admin autostart skipped: Critical Strike kicks for admin.lua")
 	end
-	-- A copy that already runs only gets its page back.
-	if resident or (not handoffBoot and state.autoAdmin ~= false and not adminKicks) then
-		shared.whenAllowed(function()
-			-- Wave compiles off-thread, so the module autoload above can still hold the lock.
-			while alive and shared.autoloading and os.clock() - shared.autoloading < 30 do task.wait(0.1) end
-			if not alive then return end
-			local ok, err = mountAdmin(false)
-			if not ok then hubLog("warn", "admin autostart failed: " .. tostring(err)) end
-		end)
+	-- The game first, then one module a frame, so no single frame pays for all of them.
+	-- One after the other also keeps them off each other's module lock.
+	local order = { "anims" }
+	if activeEntry then table.insert(order, 1, activeEntry.id) end
+	-- An Admin that already runs only gets its page back.
+	if resident or (not handoffBoot and state.autoAdmin ~= false and not adminKicks) then order[#order + 1] = "admin" end
+	local at = 0
+	local function step(i)
+		if not alive or i <= at or not order[i] then return end
+		at = i
+		task.delay(35, function() step(i + 1) end) -- one that never returns loses its lock after 30 s; then the others go on
+		local ran, ok, err = pcall(hostMounts[order[i]], false)
+		if not (ran and ok) then hubLog("warn", "autoload " .. order[i] .. " failed: " .. tostring(ran and err or ok)) end
+		task.delay(0, function() step(i + 1) end)
 	end
+	shared.whenAllowed(function() step(1) end)
 end
 if navButtons["Admin"] then
 	connect(navButtons["Admin"].Activated, openAdmin)
@@ -3027,7 +2843,7 @@ end
 if navButtons["Anims"] then
 	connect(navButtons["Anims"].Activated, function() mountAnims(false) end)
 end
-if activeEntry and activeEntry.embed and navButtons[activeEntry.name] and mountActiveGame then
+if mountActiveGame then
 	connect(navButtons[activeEntry.name].Activated, function() mountActiveGame(false) end)
 end
 handoff.watch(game:GetService("Players").LocalPlayer, game:GetService("TeleportService"), connect, function(failed)
@@ -3054,7 +2870,7 @@ function scope.endPrior(why)
 			end
 		end
 	end
-	if UIKit and UIKit.sweepHubGuis then pcall(UIKit.sweepHubGuis, screen) end
+	if UIKit.sweepHubGuis then pcall(UIKit.sweepHubGuis, screen) end
 end
 -- Runs after every takeover: an old Hub whose screen:Destroy() threw leaves an orphaned
 -- window. Hub screens are RBXH_<n> (pre-12-13 builds carry no tag); keep only ours.

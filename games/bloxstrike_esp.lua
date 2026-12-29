@@ -1,4 +1,4 @@
--- Shared Hub shell v2026-12-29.1 (2026-12-29)
+-- Shared Hub shell v2026-12-29.2 (2026-12-29)
 --------------------------------------------------------------------------
 -- bloxstrike_esp.lua -- BloxStrike ESP + soft aim, drawn with the R3ST kit.
 -- PlaceId 114234929420007  universe 7633926880  ([TRADEUPS] BloxStrike)
@@ -94,7 +94,9 @@
 --     object. It is skipped for player-sourced rigs and allowed to be nil.
 -- Cost of failing open: a teammate may be outlined for the sweep or two before
 -- @Team replicates. rodev S5.4b -- widen the net, never narrow one.
-local BUILD_VERSION = "2026-12-29.1"
+-- 2026-12-29.2 -- skins rebuilt: one click wears it, pictures are back, gloves work,
+-- SMGs and heavies are listed, knives sound right, taking a skin off is instant.
+local BUILD_VERSION = "2026-12-29.2"
 local GKEY = "__BX_ESP"
 local EXPECTED_PLACE = 114234929420007
 local EXPECTED_GAME = 7633926880
@@ -152,10 +154,7 @@ local defaults = {
 
 	-- skins page
 	wear = "Factory New",
-	showAll = false,
-	statTrak = false,
-	preset = "Best",        -- the preset loaded on inject
-	autoPreset = true,      -- reload it every inject / spawn
+	skinsV2 = false,       -- the old preset has been carried into picks
 
 	softAim = false,
 	aimFov = 8,
@@ -169,7 +168,7 @@ local defaults = {
 local cfg = table.clone(defaults)
 -- picks is a nested table, so it cannot ride the typeof() whitelist above.
 cfg.picks = {}     -- the LIVE set: ["AK-47"] = { skin = } ; ["#melee"] = { name =, skin = }
-cfg.presets = {}   -- name -> { wear = , picks = { ...same shape... } }
+cfg.presets = {}   -- old saved presets, kept on disk only
 do
 	local ok, raw = pcall(readfile, CONFIG_FILE)
 	if ok then
@@ -180,9 +179,17 @@ do
 			end
 			if type(saved.picks) == "table" then cfg.picks = saved.picks end
 			if type(saved.presets) == "table" then cfg.presets = saved.presets end
+			-- Presets are gone: the look you had loaded becomes your look, once.
+			local preset = cfg.presets[saved.preset]
+			if not cfg.skinsV2 and next(cfg.picks) == nil and type(preset) == "table"
+				and type(preset.picks) == "table" then
+				cfg.picks = preset.picks
+				if type(preset.wear) == "string" then cfg.wear = preset.wear end
+			end
 		end
 	end
 end
+cfg.skinsV2 = true
 if cfg.aimPart ~= "Closest" and cfg.aimPart ~= "Head" and cfg.aimPart ~= "Body" then
 	cfg.aimPart = "Closest"
 end
@@ -216,13 +223,7 @@ local S = {
 	blindLogAt = 0,
 	missedLogAt = 0,
 	schema = nil,      -- decoded AvaiableSkins catalog: [weapon][skin] = info
-	originals = {},    -- item._id -> the four fields before we touched them
-	applied = 0,
 	page = "ESP",
-	cat = "Knives",
-	weapon = nil,
-	sel = nil,
-	skinNote = "idle",
 	aimNote = "idle",
 	aimNoteKey = nil,
 	aimNoteAt = 0,
@@ -1088,59 +1089,40 @@ end
 -- panel -- R3ST shared kit only (hub S2b)
 --------------------------------------------------------------------------
 
+-- SKIN_ENGINE_BEGIN
 --------------------------------------------------------------------------
--- SKINS -- local cosmetics, same module, second page
+-- SKINS -- first-person cosmetics only you can see (rung 1, no hook, no remote)
 --
--- Rung 1. This writes to ONE client-side Lua table and creates nothing in the
--- game's instance tree. The server never sent the skin in the first place, so
--- there is nothing for it to disagree with. Others see your stock loadout.
---
--- The four dump facts this rests on:
---   1. Skins never cross the wire. 0720.lua:650 CreateGameLoadout sends only
---      { Generation, Inventory[{ _items[{ Identifier }] }] } -- an item id and
---      nothing else. The CLIENT decides what that id looks like.
---   2. The client resolves it from a MUTABLE cache. DataController holds its
---      store in upvalue u2 (0139.lua:15); Get walks it and returns the nested
---      table BY REFERENCE with no copy (0139.lua:202-227). Verified live
---      2026-09-03: a marker written through Get survived a second Get
---      (logs/bx_skins_probe.log, "LIVE REFERENCE ... = true").
---   3. No ownership check exists in the render path. GetCameraModel
---      (0322.lua:1209) needs a schema entry and the assets, nothing else.
---      IsSkinAvailable is called by marketplace UI only, never by a builder.
---   4. The schema is the GLOBAL catalog, already on the client:
---      ReplicatedStorage:GetAttribute("AvaiableSkins") (0322.lua:1459) -- 517
---      entries over 54 weapons, independent of what we own.
---
--- WHY A DATA WRITE AND NOT A HOOK: anticheat_deep.txt CLIENT INSPECTION = 2
--- and both hits are Shared.Raycast (1047:408, 1047:513) testing a caller env
--- for `getgenv or hookfunction`. Hooking Skins.* would put our env on a stack
--- the game already walks. Editing a table it owns touches none of it.
---
--- KNIVES ARE FREE: CT Knife (0674.lua) and Butterfly Knife (0671.lua) are
--- identical on every gameplay field -- FireRate 0.36, Range 3, ArmorPenetration
--- 0.9, WalkSpeed 20.2, DamagePerPart {41/48/31/28}. Only Team, icons and the
--- animation folder differ, so swapping the NAME on our own melee item changes
--- the model and animations and cannot desync damage. Animations follow
--- automatically: each def points at Assets.WeaponAnimations[<its name>] and
--- WeaponComponent.new passes the name to both CharacterAnimator.new and
--- Viewmodel.new (0058.lua:39-43).
+-- Evidence: dump 114234929420007/2026-12-29T07-41-46Z (BLOXSTRIKE.md S4).
+--   * Viewmodel:construct builds the first-person model from the viewmodel's
+--     OWN fields -- CameraModelWeapon, Skin, Float (0086.lua:1325-1332). So we
+--     write there and nowhere else. The WeaponComponent keeps its real Name,
+--     Skin and Properties, which makes it the original to restore from, and
+--     damage, sounds sent out and drop messages keep reading the truth.
+--   * Animations follow the model's name (0087.lua setModel). Sounds do not:
+--     they are bound in Viewmodel.new (0086.lua:2284), so a knife needs its own
+--     Sound object. Its SoundGroupName stays the REAL knife, because that is
+--     the string 0087.lua:126 sends to the server.
+--   * There is no Glove component. construct reads the character's
+--     @EquippedGloves (0086.lua:1370) and accepts { Name, Skin, Float } without
+--     an item id (0086.lua:1229). A client attribute write does not replicate.
+--   * A viewmodel is kept for 5 s after death and handed to the next life
+--     (0086.lua release/claim), so ours usually survives a respawn dressed.
 --------------------------------------------------------------------------
 
--- Wear bands copied from 0322.lua:22-36, not approximated: the float we write
--- must land inside the band or GetWearTextureFolder picks a different texture
--- set than the label promises.
+-- Bands from 0555.lua:22-30.
 local WEARS = {
-	{ name = "Factory New", mid = 0.02 },
-	{ name = "Minimal Wear", mid = 0.11 },
-	{ name = "Field-Tested", mid = 0.26 },
-	{ name = "Well-Worn", mid = 0.41 },
-	{ name = "Battle-Scarred", mid = 0.70 },
+	{ name = "Factory New", short = "FN", lo = 0, hi = 0.07 },
+	{ name = "Minimal Wear", short = "MW", lo = 0.07, hi = 0.15 },
+	{ name = "Field-Tested", short = "FT", lo = 0.15, hi = 0.38 },
+	{ name = "Well-Worn", short = "WW", lo = 0.38, hi = 0.45 },
+	{ name = "Battle-Scarred", short = "BS", lo = 0.45, hi = 1 },
 }
-local function floatForWear(name)
-	for _, entry in ipairs(WEARS) do
-		if entry.name == name then return entry.mid end
+local function wearIndex(name)
+	for i, wear in ipairs(WEARS) do
+		if wear.name == name then return i end
 	end
-	return 0.02
+	return 1
 end
 
 local RARITY_COL = {
@@ -1150,417 +1132,89 @@ local RARITY_COL = {
 	Purple = Color3.fromRGB(136, 71, 255),
 	Blue = Color3.fromRGB(75, 105, 255),
 	Special = Color3.fromRGB(255, 200, 80),
-	Stock = Color3.fromRGB(140, 140, 150),
 }
 local RARITY_RANK = { Forbidden = 6, Red = 5, Pink = 4, Special = 3, Purple = 2, Blue = 1, Stock = 0 }
 
--- High tier only, as asked. Blue is common (Mil-Spec) and Purple is epic
--- (Restricted), so both hide unless "Show every rarity" is on. Melee and Glove
--- have NO lower tier in this game -- every knife and glove finish in the
--- catalog is "Special" (183 and 40 of them) -- so for those types Special is
--- the high tier and always shows.
-local function isHighTier(info)
-	local r = info.rarity
-	if r == "Stock" then return false end
-	if info.type == "Melee" or info.type == "Glove" then
-		return r == "Special" or r == "Forbidden"
-	end
-	return r == "Forbidden" or r == "Red" or r == "Pink"
-end
+local Skin = {
+	rev = 1,                                    -- bumped by every change of choice
+	built = setmetatable({}, { __mode = "k" }), -- viewmodel -> what we built on it
+	off = false,                                -- unloading: everything wants its original
+	live = 0,
+}
 
 local function loadSchema()
-	local raw = ReplicatedStorage:GetAttribute("AvaiableSkins")
-	if type(raw) ~= "string" or raw == "" then return nil end
+	local raw = ReplicatedStorage:GetAttribute("AvaiableSkins")   -- the game's own typo
+	if type(raw) ~= "string" or raw == "" then return end
 	local ok, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
-	if ok and type(decoded) == "table" then return decoded end
-	return nil
+	if ok and type(decoded) == "table" then
+		S.schema = decoded
+		Skin.rev += 1
+	end
 end
-S.schema = loadSchema()
+loadSchema()
 connect(ReplicatedStorage:GetAttributeChangedSignal("AvaiableSkins"), function()
-	local fresh = loadSchema()
-	if fresh then S.schema = fresh end
+	loadSchema()
+	if Skin.catalogChanged then Skin.catalogChanged() end
 end)
 
-local DataController = nil
-local function dataController()
-	if DataController then return DataController end
-	local ok, mod = pcall(function()
-		return require(ReplicatedStorage.Controllers.DataController)
-	end)
-	if ok and type(mod) == "table" then DataController = mod end
-	return DataController
+function Skin.info(weapon, skin)
+	local skins = S.schema and S.schema[weapon]
+	return skins and skins[skin] or nil
 end
 
--- The live cache, by reference. The reference IS the seam -- never copy it.
-local function inventory()
-	local dc = dataController()
-	if not dc then return nil end
-	local ok, inv = pcall(dc.Get, LP, "Inventory")
-	if ok and type(inv) == "table" then return inv end
-	return nil
+-- A float inside both the chosen wear and what this finish allows; outside its
+-- range the nearest end, which is what the game's own clamp shows.
+function Skin.float(info)
+	local wear = WEARS[wearIndex(cfg.wear)]
+	local range = type(info) == "table" and info.floatRange or nil
+	local min = range and tonumber(range.min) or 0
+	local max = range and tonumber(range.max) or 1
+	local lo, hi = math.max(wear.lo, min), math.min(wear.hi, max)
+	if lo < hi then return lo + (hi - lo) * 0.25 end
+	return wear.lo >= max and math.max(min, max - 0.001) or min
 end
 
-local function findItem(pred)
-	local inv = inventory()
-	if not inv then return nil end
-	for _, item in ipairs(inv) do
-		if type(item) == "table" and pred(item) then return item end
-	end
-	return nil
-end
-
-local function rememberOriginal(item)
-	local id = tostring(item._id)
-	if S.originals[id] then return end
-	S.originals[id] = { Name = item.Name, Skin = item.Skin, Float = item.Float, StatTrack = item.StatTrack }
-end
-
--- The entire mutation surface of this feature: four fields on one cached table.
-local function writeItem(item, name, skin, float, statTrak)
-	rememberOriginal(item)
-	if name then item.Name = name end
-	item.Skin = skin
-	item.Float = float
-	item.StatTrack = statTrak and true or false
-end
-
-local function applyPicks()
-	local inv = inventory()
-	if not inv then return 0 end
-	local n = 0
-	local float = floatForWear(cfg.wear)
-
-	local melee = cfg.picks["#melee"]
-	if type(melee) == "table" and melee.name then
-		local item = findItem(function(it) return it.Type == "Melee" end)
-		if item then writeItem(item, melee.name, melee.skin or "Stock", float, cfg.statTrak); n += 1 end
-	end
-
-	local glove = cfg.picks["#glove"]
-	if type(glove) == "table" and glove.skin then
-		local item = findItem(function(it) return it.Type == "Glove" end)
-		if item then writeItem(item, nil, glove.skin, float, false); n += 1 end
-	end
-
-	for key, pick in pairs(cfg.picks) do
-		if string.sub(key, 1, 1) ~= "#" and type(pick) == "table" and pick.skin then
-			local item = findItem(function(it) return it.Name == key and it.Type == "Weapon" end)
-			if item then writeItem(item, nil, pick.skin, float, cfg.statTrak); n += 1 end
+-- The catalog carries one picture per wear (wearImages); imageAssetId is empty
+-- for every weapon since the December update.
+function Skin.image(info)
+	local want, best, distance = wearIndex(cfg.wear), nil, math.huge
+	for _, entry in ipairs(info.wearImages or {}) do
+		local away = math.abs(wearIndex(entry.wear) - want)
+		if away < distance and type(entry.assetId) == "string" and entry.assetId ~= "" then
+			best, distance = entry.assetId, away
 		end
 	end
-
-	S.applied = n
-	return n
+	if best then return best end
+	return type(info.imageAssetId) == "string" and info.imageAssetId or ""
 end
 
--- THE CACHE WRITE ABOVE IS NOT ENOUGH, AND HERE IS EXACTLY WHY.
--- Stock.CreateStockItem (0324.lua:117) returns a BRAND NEW table with
--- Skin = "Stock" and Float = 0 hardcoded, and InventoryController's
--- GetEquippedInventoryItem tests Stock.IsStockIdentifier FIRST -- every item we
--- own has the id "<Name>_Stock" (0324.lua:144), so the loadout is built from a
--- synthesised stock item and the inventory cache is never consulted for it.
--- Measured 2026-09-03 (logs/bx_render_probe.log): our write sat correctly in
--- the cache as Name=Butterfly Knife / Skin=Blackwidow while the live component
--- read Name=CT Knife / Skin=Stock. Only the one GUID-id item the user actually
--- owns (an MP9) carried a real skin, which is the same rule seen from the
--- other side.
---
--- So we write where the model is actually built from: the live WeaponComponent
--- and its Viewmodel, then call the game's own Viewmodel:construct(character,
--- weaponComponent) -- the exact call 0060.lua:983 makes. No hook, no remote:
--- these are field writes on client-owned tables plus one method the game calls
--- itself on every equip.
---
--- TWO THINGS THAT COST A ROUND EACH, both measured:
---   * construct takes (character, weaponComponent). Called with the wrong arity
---     it swaps the model and THEN throws at 0060.lua:780 on p59.Properties,
---     leaving the viewmodel half-built -- the arms never re-attach. That is a
---     visibly broken first-person view, so the call is pcall-ed and the
---     component is left alone if it throws.
---   * it requires game modules, which our thread cannot do at the executor's
---     default identity 8 ("Cannot require a non-RobloxScript module"). Identity
---     2 works and is restored immediately after. anticheat_deep.txt lists no
---     identity check in this game; the two CLIENT INSPECTION hits are the
---     Raycast getgenv/hookfunction stack tests, which we still never enter.
--- Declared above its call site on purpose: reskinLive() below reports through
--- it, and the panel replaces it once the Skins page is built.
-local setSkinNoteRef = function() end
-
-local GWP = nil
-local function weaponProps(name)
-	if not GWP then
-		local ok, mod = pcall(function()
-			return require(ReplicatedStorage.Components.Common.GetWeaponProperties)
-		end)
-		if ok then GWP = mod end
+function Skin.keyFor(weapon)
+	for _, info in pairs(S.schema and S.schema[weapon] or {}) do
+		if info.type == "Melee" then return "#melee" end
+		if info.type == "Glove" then return "#glove" end
 	end
-	if not GWP then return nil end
-	local ok, props = pcall(GWP, name)
-	return ok and props or nil
+	return weapon
 end
 
--- Live, non-destroyed WeaponComponents. Identified structurally (a .Viewmodel
--- and a .Name) rather than by a class name we would be guessing at.
--- DISCOVERY COSTS NOTHING NOW, AND THAT WAS THE WHOLE PROBLEM.
---
--- This used to walk getgc(true) -- the entire Lua heap -- to find the live
--- WeaponComponents. Measured: one 4266 ms frozen frame per scan. Caching it did
--- not help, because a cache keyed on "are all my entries still alive"
--- invalidates constantly (weapons are created and destroyed on every equip), so
--- it simply scanned again every few seconds: 63 FPS with 34 hitches over 100 ms
--- in a 30 s sample.
---
--- InventoryController.getCurrentInventory() returns the same components through
--- the game's own accessor. Measured 2026-09-03: 200 calls in 0.01 ms total --
--- roughly 20 ns each, versus seconds. There is no cache and no invalidation
--- because there is nothing left to amortise.
---
--- Note it must be getCurrentInventory and NOT getCurrentEquipped: the latter
--- walks the caller stack with getfenv looking for getgenv/hookfunction (its own
--- constants list them) and blanks its return for an env like ours.
--- getCurrentInventory carries no such check.
-local InvController = nil
-local function inventoryController()
-	if InvController then return InvController end
-	if type(setthreadidentity) ~= "function" then return nil end
-	local prev = (type(getthreadidentity) == "function") and getthreadidentity() or 8
-	pcall(setthreadidentity, 2)
-	local ok, mod = pcall(function()
-		return require(ReplicatedStorage.Controllers.InventoryController)
-	end)
-	pcall(setthreadidentity, prev)
-	if ok and type(mod) == "table" then InvController = mod end
-	return InvController
+-- Finish picked for this weapon, or nil. A finish an update removed counts as none.
+function Skin.picked(weapon)
+	local key = Skin.keyFor(weapon)
+	local pick = cfg.picks[key]
+	if type(pick) ~= "table" or type(pick.skin) ~= "string" then return nil end
+	if key ~= weapon and pick.name ~= weapon then return nil end
+	return Skin.info(weapon, pick.skin) and pick.skin or nil
 end
 
-local function liveComponents()
-	local list = {}
-	local ic = inventoryController()
-	if not ic or type(ic.getCurrentInventory) ~= "function" then return list end
-	local ok, inv = pcall(ic.getCurrentInventory)
-	if not ok or type(inv) ~= "table" then return list end
-	for _, container in pairs(inv) do
-		if type(container) == "table" then
-			local items = rawget(container, "_items")
-			if type(items) == "table" then
-				for _, wc in ipairs(items) do
-					if type(wc) == "table" and rawget(wc, "Viewmodel") ~= nil
-						and rawget(wc, "IsDestroyed") ~= true then
-						list[#list + 1] = wc
-					end
-				end
-			end
-		end
-	end
-	return list
-end
-
--- Which pick, if any, owns this component. Melee and Glove match on the CLASS
--- in the component's own Properties, because their Name is the thing we change.
-local function wantedFor(wc)
-	local props = rawget(wc, "Properties")
-	local class = type(props) == "table" and props.Class or nil
-	if class == "Melee" then
-		local pick = cfg.picks["#melee"]
-		if type(pick) == "table" and pick.name then return pick.name, pick.skin end
-	elseif class == "Glove" then
-		local pick = cfg.picks["#glove"]
-		if type(pick) == "table" then return pick.name, pick.skin end
-	else
-		local pick = cfg.picks[tostring(rawget(wc, "Name"))]
-		if type(pick) == "table" and pick.skin then return nil, pick.skin end
-	end
-	return nil, nil
-end
-
--- Idempotent: a component already wearing the pick is left alone, so this can
--- run on a timer without rebuilding a model every tick.
-local function reskinLive(force)
-	if not next(cfg.picks) then return 0 end
-	local char = LP.Character
-	if not char then return 0 end
-	if type(setthreadidentity) ~= "function" then return 0 end
-
-	local prev = (type(getthreadidentity) == "function") and getthreadidentity() or 8
-	pcall(setthreadidentity, 2)
-	local n = 0
-	for _, wc in ipairs(liveComponents()) do
-		local name, skin = wantedFor(wc)
-		local vm = rawget(wc, "Viewmodel")
-		if skin and type(vm) == "table" then
-			local needName = name and rawget(wc, "Name") ~= name
-			local needSkin = rawget(wc, "Skin") ~= skin
-			-- Deferred by design: a component that is not equipped is not on
-			-- screen, so rebuilding it now buys nothing and costs a model clone.
-			-- vm.IsEquipped is the game's own flag. At a round restart this turns
-			-- a burst of five to seven constructs into exactly one.
-			if not force and rawget(vm, "IsEquipped") == false then
-				needSkin = false
-				needName = false
-			end
-			if force or needName or needSkin then
-				local float = floatForWear(cfg.wear)
-				if name then
-					local props = weaponProps(name)
-					if props then
-						wc.Name = name
-						wc.Properties = props
-						vm.Weapon = name
-						if rawget(vm, "CameraModelWeapon") ~= nil then vm.CameraModelWeapon = name end
-					end
-				end
-				wc.Skin = skin
-				wc.Float = float
-				vm.Skin = skin
-				vm.Float = float
-				-- 0060.lua:983 -- the game's own call, arity included.
-				-- construct parents its Model into ReplicatedFirst, which is the
-				-- very signal we listen to for "a new component exists". Without
-				-- this guard our own rebuild invalidated the cache and bought a
-				-- heap scan -- a feedback loop that fired on every reskin.
-				local built = pcall(function() vm:construct(char, wc) end)
-				if built then n += 1 else setSkinNoteRef("construct refused on " .. tostring(rawget(wc, "Name"))) end
-			end
-		end
-	end
-	pcall(setthreadidentity, prev)
-	if n > 0 then S.applied = n end
-	return n
-end
-
---------------------------------------------------------------------------
--- Presets. A pick set is small and JSON-safe, so a preset is just a named
--- copy of it plus the wear. Every mutation calls saveConfig(), which is the
--- same debounced writer the ESP toggles use -- there is no separate "save"
--- step to forget (script-scaffold S0.1: persistence is not a follow-up task).
---------------------------------------------------------------------------
-
-local function copyPicks(src)
-	local out = {}
-	for key, pick in pairs(src or {}) do
-		if type(pick) == "table" then
-			out[key] = { name = pick.name, skin = pick.skin }
-		end
-	end
-	return out
-end
-
-local function presetSave(name)
-	if type(name) ~= "string" or name == "" then return false end
-	cfg.presets[name] = { wear = cfg.wear, picks = copyPicks(cfg.picks) }
-	cfg.preset = name
+function Skin.pick(weapon, skin)
+	local key = Skin.keyFor(weapon)
+	if not skin then cfg.picks[key] = nil
+	elseif key ~= weapon then cfg.picks[key] = { name = weapon, skin = skin }
+	else cfg.picks[key] = { skin = skin } end
+	Skin.rev += 1
 	saveConfig()
-	return true
 end
 
-local function presetLoad(name)
-	local preset = cfg.presets[name]
-	if type(preset) ~= "table" then return false end
-	cfg.picks = copyPicks(preset.picks)
-	if type(preset.wear) == "string" then cfg.wear = preset.wear end
-	cfg.preset = name
-	saveConfig()
-	return true
-end
-
-local function presetNames()
-	local out = {}
-	for name in pairs(cfg.presets) do out[#out + 1] = name end
-	table.sort(out)
-	return out
-end
-
--- The highest-rarity finish this weapon has, by the same ladder the grid sorts
--- on. Ties break alphabetically so the choice is deterministic across sessions
--- rather than whatever pairs() happened to yield first.
-local function bestSkinFor(weapon)
-	if not S.schema then return nil end
-	local bestName, bestRank = nil, -1
-	for skin, info in pairs(S.schema[weapon] or {}) do
-		if info.rarity ~= "Stock" then
-			local rank = RARITY_RANK[info.rarity] or 0
-			if rank > bestRank or (rank == bestRank and bestName and skin < bestName) then
-				bestName, bestRank = skin, rank
-			end
-		end
-	end
-	return bestName
-end
-
--- Every gun we hold gets its top finish; melee is pinned to the knife MODEL the
--- user asked for and then given that model's best finish.
-local function buildBestPicks(meleeModel)
-	local picks = {}
-	local inv = inventory()
-	if inv then
-		for _, item in ipairs(inv) do
-			if item.Type == "Weapon" and type(item.Name) == "string" then
-				local skin = bestSkinFor(item.Name)
-				if skin then picks[item.Name] = { skin = skin } end
-			elseif item.Type == "Glove" and type(item.Name) == "string" then
-				local skin = bestSkinFor(item.Name)
-				if skin then picks["#glove"] = { name = item.Name, skin = skin } end
-			end
-		end
-	end
-	local knife = meleeModel or "Butterfly Knife"
-	local kSkin = bestSkinFor(knife)
-	if kSkin then picks["#melee"] = { name = knife, skin = kSkin } end
-	return picks
-end
-
-local SPAWN_WRITES = { 0, 0.15, 0.35, 0.6, 1, 1.5, 2.5, 4, 6 }
-local function reapplyAcrossSpawn(tag)
-	if not next(cfg.picks) then return end
-	for _, delay in ipairs(SPAWN_WRITES) do
-		task.delay(delay, function()
-			if not S.alive then return end
-			applyPicks()
-		end)
-	end
-	-- One rebuild pass after the loadout has settled, not one per write.
-	task.delay(2, function()
-		if S.alive then reskinLive(false) end
-	end)
-	task.delay(SPAWN_WRITES[#SPAWN_WRITES] + 0.2, function()
-		if not S.alive then return end
-		reskinLive(false)
-		setSkinNoteRef(string.format("%d pick(s) held across %s", S.applied, tag))
-	end)
-end
-
-
-local function restoreOriginals()
-	local inv = inventory()
-	if inv then
-		for _, item in ipairs(inv) do
-			local was = S.originals[tostring(item._id)]
-			if was then
-				item.Name, item.Skin, item.Float, item.StatTrack = was.Name, was.Skin, was.Float, was.StatTrack
-			end
-		end
-	end
-	table.clear(S.originals)
-	S.applied = 0
-end
-
--- Knife and glove MODELS come from the catalog, so one added in an update
--- appears without a code change here.
-local function modelsOfType(kind)
-	local out = {}
-	if not S.schema then return out end
-	for weapon, skins in pairs(S.schema) do
-		for _, info in pairs(skins) do
-			if info.type == kind then out[#out + 1] = weapon; break end
-		end
-	end
-	table.sort(out)
-	return out
-end
-
--- Guns come from the INVENTORY, not the catalog: a skin can only be written
--- onto an item we actually hold, so listing a gun we do not own would be a
--- control that maps to nothing (hub S3).
+local CATEGORIES = { "Knives", "Gloves", "Rifles", "Pistols", "SMGs", "Heavy" }
 local CLASS_OF = {
 	["AK-47"] = "Rifles", ["M4A1-S"] = "Rifles", ["M4A4"] = "Rifles", ["AUG"] = "Rifles",
 	["SG 553"] = "Rifles", ["FAMAS"] = "Rifles", ["Galil AR"] = "Rifles",
@@ -1568,102 +1222,308 @@ local CLASS_OF = {
 	["USP-S"] = "Pistols", ["Glock-18"] = "Pistols", ["P250"] = "Pistols",
 	["Desert Eagle"] = "Pistols", ["Tec-9"] = "Pistols", ["CZ75-Auto"] = "Pistols",
 	["Five-SeveN"] = "Pistols", ["Dual Berettas"] = "Pistols", ["R8 Revolver"] = "Pistols",
+	["Zeus x27"] = "Pistols",
+	["MAC-10"] = "SMGs", ["MP9"] = "SMGs", ["MP7"] = "SMGs", ["MP5-SD"] = "SMGs",
+	["UMP-45"] = "SMGs", ["P90"] = "SMGs", ["PP-Bizon"] = "SMGs",
 }
-local function weaponsFor(cat)
-	if cat == "Knives" then return modelsOfType("Melee") end
-	if cat == "Gloves" then return modelsOfType("Glove") end
-	local out, seenName = {}, {}
-	local inv = inventory()
-	if not inv then return out end
-	for _, item in ipairs(inv) do
-		if item.Type == "Weapon" and type(item.Name) == "string"
-			and (CLASS_OF[item.Name] or "Other") == cat and not seenName[item.Name] then
-			seenName[item.Name] = true
-			out[#out + 1] = item.Name
+-- Everything comes from the catalog, not the inventory: a finish belongs on any
+-- gun you buy or pick up, and an item an update adds shows up by itself.
+function Skin.weapons(category)
+	local out = {}
+	for weapon, skins in pairs(S.schema or {}) do
+		for skin, info in pairs(skins) do
+			local kind = info.type
+			local home = kind == "Melee" and "Knives" or kind == "Glove" and "Gloves"
+				or (kind == "Weapon" or kind == "Zeus x27") and (CLASS_OF[weapon] or "Heavy") or nil
+			if not home then break end
+			if skin ~= "Stock" then
+				if home == category then out[#out + 1] = weapon end
+				break
+			end
 		end
 	end
 	table.sort(out)
 	return out
 end
 
-local function skinsFor(weapon)
-	local out = {}
-	if not S.schema or not weapon then return out end
-	for skin, info in pairs(S.schema[weapon] or {}) do
-		if info.rarity ~= "Stock" and (cfg.showAll or isHighTier(info)) then
-			out[#out + 1] = { skin = skin, info = info }
+-- Finishes of one weapon, best first. "Nebula_PATTERN_7" and its siblings are
+-- one entry with several variants, not eleven tiles.
+function Skin.finishes(weapon)
+	local byName, out = {}, {}
+	for skin, info in pairs(S.schema and S.schema[weapon] or {}) do
+		if skin ~= "Stock" and info.isEnabled ~= false then
+			local base, number = string.match(skin, "^(.-)_[Pp][Aa][Tt][Tt][Ee][Rr][Nn]_(%d+)$")
+			local label = base or skin
+			local entry = byName[label]
+			if not entry then
+				entry = { weapon = weapon, label = label, variants = {}, rank = 0 }
+				byName[label] = entry
+				out[#out + 1] = entry
+			end
+			table.insert(entry.variants, { skin = skin, info = info, number = tonumber(number) or 0 })
+			local rank = RARITY_RANK[info.rarity] or 0
+			if rank >= entry.rank then entry.rank, entry.rarity = rank, info.rarity end
 		end
 	end
+	for _, entry in ipairs(out) do
+		table.sort(entry.variants, function(a, b) return a.number < b.number end)
+	end
 	table.sort(out, function(a, b)
-		local ra, rb = RARITY_RANK[a.info.rarity] or 0, RARITY_RANK[b.info.rarity] or 0
-		if ra ~= rb then return ra > rb end
-		return a.skin < b.skin
+		if a.rank ~= b.rank then return a.rank > b.rank end
+		return a.label < b.label
 	end)
 	return out
 end
 
--- "Random legendary": not a random skin, a random one from the TOP band that
--- weapon actually owns. Ranks step down only when a band is empty, so a gun
--- with Reds never rolls a Blue, and a gun whose best is Blue (MAG-7, Nova) still
--- rolls rather than being skipped.
-local RANDOM_BANDS = { 5, 4, 2, 1 }   -- Red+ , Pink+ , Purple+ , anything
-local function randomSkinFor(weapon)
-	if not S.schema then return nil end
-	local byRank = {}
-	for skin, info in pairs(S.schema[weapon] or {}) do
-		if info.rarity ~= "Stock" then
-			local rank = RARITY_RANK[info.rarity] or 0
-			byRank[rank] = byRank[rank] or {}
-			table.insert(byRank[rank], skin)
-		end
-	end
-	-- Melee and Glove live at Special/Forbidden, so band them on their own ladder.
-	for _, floor in ipairs(RANDOM_BANDS) do
-		local pool = {}
-		for rank, skins in pairs(byRank) do
-			if rank >= floor then
-				for _, skin in ipairs(skins) do pool[#pool + 1] = skin end
-			end
-		end
-		if #pool > 0 then
-			table.sort(pool)   -- deterministic pool, random pick out of it
-			return pool[RNG:NextInteger(1, #pool)]
-		end
-	end
-	return nil
-end
-
--- Everything gets rolled, including WHICH knife and glove model you carry --
--- the model is as cosmetic as the finish (see the header: knife stats are
--- identical across all nine), so there is no reason to pin it.
-local function buildRandomPicks()
+-- One random finish for every gun, one knife, one pair of gloves. Guns roll from
+-- their two best rarities so a roll never dresses you in filler.
+function Skin.randomize()
 	local picks = {}
-	local inv = inventory()
-	if inv then
-		for _, item in ipairs(inv) do
-			if item.Type == "Weapon" and type(item.Name) == "string" then
-				local skin = randomSkinFor(item.Name)
-				if skin then picks[item.Name] = { skin = skin } end
+	local function roll(weapon)
+		local list = Skin.finishes(weapon)
+		if #list == 0 then return nil end
+		local floor, seen = list[1].rank, 0
+		for _, entry in ipairs(list) do
+			if entry.rank < floor then
+				seen += 1
+				if seen > 1 then break end
+				floor = entry.rank
+			end
+		end
+		local pool = {}
+		for _, entry in ipairs(list) do
+			if entry.rank >= floor then pool[#pool + 1] = entry end
+		end
+		local variants = pool[RNG:NextInteger(1, #pool)].variants
+		return variants[RNG:NextInteger(1, #variants)].skin
+	end
+	for _, category in ipairs(CATEGORIES) do
+		local weapons = Skin.weapons(category)
+		if category == "Knives" or category == "Gloves" then
+			if #weapons > 0 then weapons = { weapons[RNG:NextInteger(1, #weapons)] } end
+		end
+		for _, weapon in ipairs(weapons) do
+			local skin = roll(weapon)
+			if skin then
+				local key = Skin.keyFor(weapon)
+				picks[key] = { name = key ~= weapon and weapon or nil, skin = skin }
 			end
 		end
 	end
-	local knives = modelsOfType("Melee")
-	if #knives > 0 then
-		local knife = knives[RNG:NextInteger(1, #knives)]
-		local skin = randomSkinFor(knife)
-		if skin then picks["#melee"] = { name = knife, skin = skin } end
-	end
-	local gloves = modelsOfType("Glove")
-	if #gloves > 0 then
-		local glove = gloves[RNG:NextInteger(1, #gloves)]
-		local skin = randomSkinFor(glove)
-		if skin then picks["#glove"] = { name = glove, skin = skin } end
-	end
-	return picks
+	cfg.picks = picks
+	Skin.rev += 1
+	saveConfig()
 end
 
+-- Game modules refuse the executor's default identity ("Cannot require a
+-- non-RobloxScript module"); 2 works. Always put back.
+function Skin.asGame(fn, ...)
+	if type(setthreadidentity) ~= "function" then return false, "no setthreadidentity" end
+	local before = type(getthreadidentity) == "function" and getthreadidentity() or 8
+	pcall(setthreadidentity, 2)
+	local ok, result = pcall(fn, ...)
+	pcall(setthreadidentity, before)
+	return ok, result
+end
 
-local buildGridRef = nil
+-- The game's own list of what we carry. getCurrentInventory only: the sibling
+-- getCurrentEquipped walks the caller's stack for executor globals and breaks
+-- the controller when it finds them (0373.lua:456-475). Never getgc -- one scan
+-- froze a frame for 4.2 s.
+function Skin.components()
+	if not Skin.controller then
+		if os.clock() < (Skin.retryAt or 0) then return {} end
+		Skin.retryAt = os.clock() + 2
+		local ok, module = Skin.asGame(function()
+			return require(ReplicatedStorage.Controllers.InventoryController)
+		end)
+		if not ok or type(module) ~= "table" then return {} end
+		Skin.controller = module
+	end
+	local list = {}
+	local read = rawget(Skin.controller, "getCurrentInventory")
+	if type(read) ~= "function" then return list end
+	local ok, inventory = pcall(read)
+	if not ok or type(inventory) ~= "table" then return list end
+	for _, slot in pairs(inventory) do
+		local items = type(slot) == "table" and rawget(slot, "_items")
+		for _, wc in ipairs(type(items) == "table" and items or {}) do
+			local vm = type(wc) == "table" and rawget(wc, "Viewmodel")
+			if type(vm) == "table" and not rawget(wc, "IsDestroyed") and not rawget(vm, "IsDestroyed") then
+				list[#list + 1] = wc
+			end
+		end
+	end
+	return list
+end
+
+-- What this component should look like: weapon model, finish, float, and whether
+-- that is our choice rather than its own.
+function Skin.want(wc)
+	local base = rawget(wc, "ViewmodelCameraWeapon") or rawget(wc, "Name")
+	if not Skin.off then
+		local props = rawget(wc, "Properties")
+		if type(props) == "table" and props.Class == "Melee" then
+			local pick = cfg.picks["#melee"]
+			local info = type(pick) == "table" and pick.name and Skin.info(pick.name, pick.skin)
+			if info then return pick.name, pick.skin, Skin.float(info), true end
+		else
+			local pick = cfg.picks[base]
+			local info = type(pick) == "table" and Skin.info(base, pick.skin)
+			if info then return base, pick.skin, Skin.float(info), true end
+		end
+	end
+	return base, rawget(wc, "Skin"), rawget(wc, "Float"), false
+end
+
+-- Dress or undress the hands. Returns the attribute value we want, or "".
+function Skin.gloves(char)
+	local held = Skin.glove
+	if not held or held.char ~= char then
+		held = { char = char }
+		Skin.glove = held
+	end
+	if held.rev ~= Skin.rev then
+		held.rev, held.want = Skin.rev, nil
+		local pick = not Skin.off and cfg.picks["#glove"]
+		local info = type(pick) == "table" and pick.name and Skin.info(pick.name, pick.skin)
+		if info then
+			held.want = HttpService:JSONEncode({ Name = pick.name, Skin = pick.skin, Float = Skin.float(info) })
+		end
+	end
+	local now = char:GetAttribute("EquippedGloves")
+	if held.want then
+		if now ~= held.want then
+			if held.ours == nil or now ~= held.ours then held.original = now end
+			held.ours = held.want
+			char:SetAttribute("EquippedGloves", held.want)
+		end
+		return held.want
+	end
+	if held.ours ~= nil then
+		if now == held.ours then char:SetAttribute("EquippedGloves", held.original) end
+		held.ours, held.original = nil, nil
+	end
+	return ""
+end
+
+function Skin.voice(vm, record, wc, weapon)
+	local animation = rawget(vm, "Animation")
+	if not record.sound then record.sound = rawget(vm, "Sound") end
+	local original, current = record.sound, rawget(vm, "Sound")
+	if type(original) ~= "table" or type(animation) ~= "table" then return end
+	local real = rawget(wc, "ViewmodelCameraWeapon") or rawget(wc, "Name")
+	local nextSound = original
+	if weapon ~= real then
+		-- Sound.new waits up to 10 s for a missing folder, so look first.
+		local sounds = ReplicatedStorage:FindFirstChild("Sounds")
+		if sounds and sounds:FindFirstChild(weapon) then
+			local ok, made = pcall(function()
+				return require(ReplicatedStorage.Classes.Sound).new(weapon)
+			end)
+			if ok and type(made) == "table" then
+				made.SoundGroupName = original.SoundGroupName
+				nextSound = made
+			end
+		end
+	end
+	if nextSound == current then return end
+	vm.Sound, animation.Sound = nextSound, nextSound
+	if current ~= original and type(current) == "table" then
+		pcall(function() current:destroy() end)
+	end
+end
+
+function Skin.build(wc, vm, record, char, weapon, skin, float)
+	return Skin.asGame(function()
+		Skin.voice(vm, record, wc, weapon)
+		vm.Weapon, vm.CameraModelWeapon = weapon, weapon
+		vm.Skin, vm.Float = skin, float
+		vm:construct(char, wc)   -- the game's own call, arity included (0086.lua:2342)
+	end)
+end
+
+-- One pass. The weapon in hand is dressed at once; holstered ones follow one per
+-- frame, so nothing is ever drawn in its old finish and no frame carries a burst.
+function Skin.step(all)
+	if next(cfg.picks) == nil and next(Skin.built) == nil and not (Skin.glove and Skin.glove.ours) then
+		Skin.live = 0
+		return
+	end
+	local char = LP.Character
+	if not char or char:GetAttribute("Dead") == true then return end
+	local gloves = Skin.gloves(char)
+	local list = Skin.components()
+	for i, wc in ipairs(list) do
+		if i > 1 and rawget(wc.Viewmodel, "IsEquipped") then
+			table.remove(list, i)
+			table.insert(list, 1, wc)
+			break
+		end
+	end
+	local live, spent = 0, false
+	for _, wc in ipairs(list) do
+		local vm = wc.Viewmodel
+		local record = Skin.built[vm]
+		local model = rawget(vm, "Model")
+		if record and record.rev == Skin.rev and record.model == model and record.wc == wc
+			and record.gloves == gloves then
+			if record.ours then live += 1 end
+		else
+			local weapon, skin, float, ours = Skin.want(wc)
+			local look = table.concat({ tostring(weapon), tostring(skin), tostring(float), gloves }, "|")
+			if not record and not ours and gloves == "" then
+				-- never touched and nothing chosen
+			elseif record and record.look == look and record.model == model then
+				record.rev, record.wc, record.gloves = Skin.rev, wc, gloves
+				if record.ours then live += 1 end
+			else
+				local equipped = rawget(vm, "IsEquipped") == true
+				local bobble = rawget(vm, "Bobble")
+				-- A rebuild stops animations and un-hides a scoped gun: wait it out.
+				local busy = equipped and (rawget(wc, "IsReloading") == true
+					or (type(bobble) == "table" and rawget(bobble, "IsAiming") == true))
+				if all or (not busy and not spent) then
+					spent = true
+					record = record or {}
+					local ok, why = Skin.build(wc, vm, record, char, weapon, skin, float)
+					if not ok then
+						local base, stock, stockFloat = rawget(wc, "ViewmodelCameraWeapon") or rawget(wc, "Name"),
+							rawget(wc, "Skin"), rawget(wc, "Float")
+						Skin.build(wc, vm, record, char, base, stock, stockFloat)
+						Log.info(string.format("skins: %s | %s refused: %s", tostring(weapon), tostring(skin), tostring(why)))
+					end
+					if ok and not ours and gloves == "" then
+						Skin.built[vm] = nil   -- back to its own look
+					else
+						-- A refused look is remembered too, so it is not retried every frame.
+						record.rev, record.wc, record.gloves, record.look = Skin.rev, wc, gloves, look
+						record.model, record.ours = rawget(vm, "Model"), ok and ours
+						Skin.built[vm] = record
+						if record.ours then live += 1 end
+					end
+				end
+			end
+		end
+	end
+	Skin.live = live
+end
+
+-- Unload: undress what we carry, and drop dressed viewmodels the game is still
+-- keeping for the next life so none comes back after we are gone.
+function Skin.restore()
+	Skin.off = true
+	Skin.rev += 1
+	local ok, why = pcall(Skin.step, true)
+	if not ok then Log.info("skins: restore failed: " .. tostring(why)) end
+	for vm in pairs(Skin.built) do
+		if rawget(vm, "WeaponComponent") == nil and not rawget(vm, "IsDestroyed") then
+			Skin.asGame(function() vm:destroy() end)
+		end
+	end
+	table.clear(Skin.built)
+end
+-- SKIN_ENGINE_END
 
 -- HUB_UI_BEGIN
 local Kit = HOST and HOST.ui or loadfile("r3st_ui.lua")()
@@ -1706,13 +1566,6 @@ W.slider(body, { label = "Healthbar distance", key = "maxDist", min = 50, max = 
 W.slider(body, { label = "Refresh interval", key = "espHz", min = 0.1, max = 1, step = 0.02,
 	fmt = function(v) return string.format("%.2f s", v) end,
 	tradeoff = "Lower is more responsive; 0.28 s is the tested default." })
-
-W.toggle(body, { label = "Show every rarity", key = "showAll",
-	desc = "OFF: only high tier -- Covert, Classified, Contraband, and every knife/glove finish. ON: the common and epic ones too.",
-	set = function() if buildGridRef then task.defer(buildGridRef) end end })
-
-W.toggle(body, { label = "Autoload preset", key = "autoPreset",
-	desc = "Re-apply the saved preset every inject and every spawn. Off: picks stay as you left them this session only." })
 
 W.section(body, "Soft aim")
 W.toggle(body, { label = "Soft aim", key = "softAim",
@@ -1760,502 +1613,318 @@ W.note(body, "P disarms soft aim and hides every ESP instance. K unloads. Nothin
 body.CanvasSize = UDim2.fromOffset(0, W.height(body))
 
 --------------------------------------------------------------------------
--- Skins page -- kit tokens only. Every colour, radius, stroke and type size
--- below comes from Kit.COL / Kit.TYPE, and the cards are the same 10px radius
--- + COL.card + COL.line stroke that Kit.section draws, so this page reads as
--- the same product as the ESP page beside it (hub S2b, S9.3 "Sameness").
+-- Skins page. One rule: click a finish and you are wearing it. "Default" takes
+-- it off. Everything saves itself, so there is no Apply, Save or preset.
 --------------------------------------------------------------------------
 
 local KC = Kit.COL   -- kit palette; the module's own COL above is cham colours
 local skinPage = Shell.page("Skins")
-local function card(parent, x, y, w, h)
-	local f = Kit.new("Frame", {
-		BackgroundColor3 = KC.card,
-		BorderSizePixel = 0,
-		Position = UDim2.fromOffset(x, y),
-		Size = UDim2.new(w.Scale, w.Offset, h.Scale, h.Offset),
-	}, parent)
-	Kit.corner(f, 10)
-	Kit.stroke(f, KC.line)
-	return f
-end
-
-local COLW = 186
-local wepCard = card(skinPage, 0, 0, UDim.new(0, COLW), UDim.new(1, 0))
-local wepTitle = Kit.label(wepCard, "Weapon", 15, KC.text, 14, 8, 0, 22)
-wepTitle.Size = UDim2.new(1, -28, 0, 22)
-wepTitle.Font = Kit.FONT.bold
-
-local catRow = Kit.new("Frame", {
-	BackgroundTransparency = 1,
-	Position = UDim2.fromOffset(10, 36),
-	Size = UDim2.new(1, -20, 0, 26),
-}, wepCard)
-
-local wepPane = Kit.new("ScrollingFrame", {
-	BackgroundTransparency = 1,
-	BorderSizePixel = 0,
-	Position = UDim2.fromOffset(8, 70),
-	Size = UDim2.new(1, -16, 1, -80),
-	ScrollBarThickness = 3,
-	-- Active=true or the wheel never reaches it (check_hub R13).
-	Active = true, ScrollingDirection = Enum.ScrollingDirection.Y,
-	CanvasSize = UDim2.new(),
-}, wepCard)
-
-local right = Kit.new("Frame", {
-	BackgroundTransparency = 1,
-	Position = UDim2.fromOffset(COLW + 12, 0),
-	Size = UDim2.new(1, -COLW - 12, 1, 0),
-}, skinPage)
-
-local PREVIEW_H = 156
-local preview = card(right, 0, 0, UDim.new(1, 0), UDim.new(0, PREVIEW_H))
-
--- Every Melee entry in the catalog returns imageAssetId = nil (verified live,
--- logs/bx_skins_probe2.log), so knives -- the thing most people are here for --
--- have no icon at all. One rendered model is the honest preview; a grid of 38
--- ViewportFrames would not be.
-local viewport = Kit.new("ViewportFrame", {
-	BackgroundTransparency = 1,
-	Position = UDim2.fromOffset(14, 14),
-	Size = UDim2.fromOffset(190, PREVIEW_H - 28),
-	Ambient = Color3.fromRGB(180, 180, 190),
-	LightColor = Color3.fromRGB(255, 255, 255),
-}, preview)
-local vpCam = Instance.new("Camera")
-vpCam.Parent = viewport
-viewport.CurrentCamera = vpCam
-
-local pvName = Kit.label(preview, "Pick a finish", 15, KC.text, 218, 16, 0, 22)
-pvName.Size = UDim2.new(1, -232, 0, 22)
-pvName.Font = Kit.FONT.bold
-local pvRarity = Kit.label(preview, "", 11, KC.dim, 218, 40, 0, 16)
-pvRarity.Size = UDim2.new(1, -232, 0, 16)
-local pvDesc = Kit.label(preview, "", 11, KC.faint, 218, 62, 0, 54)
-pvDesc.Size = UDim2.new(1, -232, 0, 54)
-pvDesc.TextWrapped = true
-pvDesc.TextYAlignment = Enum.TextYAlignment.Top
-
--- Preset bar. Lives in the preview card because that is where the eye already
--- is after picking a finish, and it keeps the action row from overflowing.
-local presetLbl = Kit.label(preview, "", 11, KC.dim, 218, PREVIEW_H - 34, 0, 16)
-presetLbl.Size = UDim2.new(0, 150, 0, 16)
-
-local function refreshPresetLabel()
-	local n = 0
-	for _ in pairs(cfg.presets) do n += 1 end
-	presetLbl.Text = string.format("Preset: %s  (%d saved)", tostring(cfg.preset or "none"), n)
-end
-
-local function smallButton(parent, text, x, y, w, fn)
-	local b = Kit.new("TextButton", {
-		BackgroundColor3 = KC.row,
-		BorderSizePixel = 0,
-		AutoButtonColor = false,
-		Text = "",
-		Position = UDim2.fromOffset(x, y),
-		Size = UDim2.fromOffset(w, 24),
-	}, parent)
-	Kit.corner(b, 6)
-	local st = Kit.stroke(b, KC.line, 0.5)
-	Kit.interactive(b, st, KC.row)
-	local l = Kit.label(b, text, 11, KC.text, 0, 4, 0, 16)
-	l.Size = UDim2.new(1, 0, 0, 16)
-	l.TextXAlignment = Enum.TextXAlignment.Center
-	l.Font = Kit.FONT.bold
-	b.MouseButton1Click:Connect(fn)
-	return b, l
-end
-
-local rebuildSkinPage
-
-smallButton(preview, "Next preset", 290, PREVIEW_H - 38, 84, function()
-	local names = presetNames()
-	if #names == 0 then setSkinNoteRef("no presets saved yet"); return end
-	local idx = 1
-	for i, name in ipairs(names) do
-		if name == cfg.preset then idx = i; break end
-	end
-	local nextName = names[(idx % #names) + 1]
-	presetLoad(nextName)
-	local live = reskinLive(true)
-	setSkinNoteRef(string.format("loaded preset \"%s\" (%d live)", nextName, live))
-	refreshPresetLabel()
-	rebuildSkinPage()
-end)
-
-smallButton(preview, "Save preset", 378, PREVIEW_H - 38, 84, function()
-	presetSave(cfg.preset or "Best")
-	setSkinNoteRef(string.format("saved preset \"%s\"", tostring(cfg.preset)))
-	refreshPresetLabel()
-end)
-
-smallButton(preview, "Best for all", 466, PREVIEW_H - 38, 84, function()
-	local knife = (S.cat == "Knives" and S.weapon) or "Butterfly Knife"
-	cfg.picks = buildBestPicks(knife)
-	presetSave("Best")
-	local live = reskinLive(true)
-	local n = 0
-	for _ in pairs(cfg.picks) do n += 1 end
-	setSkinNoteRef(string.format("top rarity on %d item(s), saved as \"Best\" (%d live)", n, live))
-	refreshPresetLabel()
-	rebuildSkinPage()
-end)
-
-smallButton(preview, "Randomize", 554, PREVIEW_H - 38, 84, function()
-	cfg.picks = buildRandomPicks()
-	presetSave("Random")
-	local live = reskinLive(true)
-	local n = 0
-	for _ in pairs(cfg.picks) do n += 1 end
-	local melee = cfg.picks["#melee"]
-	setSkinNoteRef(string.format("rolled %d item(s) -- knife %s | %s (%d live)", n,
-		tostring(melee and melee.name), tostring(melee and melee.skin), live))
-	refreshPresetLabel()
-	rebuildSkinPage()
-end)
-
-local gridCard = card(right, 0, PREVIEW_H + 12, UDim.new(1, 0), UDim.new(1, -PREVIEW_H - 12 - 42))
-local gridTitle = Kit.label(gridCard, "Finishes", 15, KC.text, 14, 8, 0, 22)
-gridTitle.Size = UDim2.new(1, -28, 0, 22)
-gridTitle.Font = Kit.FONT.bold
-local grid = Kit.new("ScrollingFrame", {
-	BackgroundTransparency = 1,
-	BorderSizePixel = 0,
-	Position = UDim2.fromOffset(12, 36),
-	Size = UDim2.new(1, -24, 1, -46),
-	ScrollBarThickness = 3,
-	-- Active=true or the wheel never reaches it (check_hub R13).
-	Active = true, ScrollingDirection = Enum.ScrollingDirection.Y,
-	CanvasSize = UDim2.new(),
-}, gridCard)
-
-local actionRow = Kit.new("Frame", {
-	BackgroundTransparency = 1,
-	Position = UDim2.new(0, 0, 1, -32),
-	Size = UDim2.new(1, 0, 0, 30),
-}, right)
-
-local previewModel = nil
-local function clearPreviewModel()
-	if previewModel then pcall(function() previewModel:Destroy() end); previewModel = nil end
-end
-
--- Renders through the game's OWN builder: a read of ReplicatedStorage assets
--- plus a Clone into our ViewportFrame. Nothing is parented into the world.
--- GetCameraModel first -- GetWorldModel returns nil for knives (measured).
-local function renderPreview(weapon, skin)
-	clearPreviewModel()
-	if not weapon or not skin then return end
-	local ok, Skins = pcall(function()
-		return require(ReplicatedStorage.Database.Components.Libraries.Skins)
-	end)
-	if not ok or type(Skins) ~= "table" then return end
-	local built
-	pcall(function()
-		built = Skins.GetCameraModel(weapon, skin, floatForWear(cfg.wear))
-			or Skins.GetWorldModel(weapon, skin, floatForWear(cfg.wear))
-			or Skins.GetBaseWeaponModel(weapon, "Character")
-	end)
-	if not built then return end
-	built.Parent = viewport
-	previewModel = built
-	local cf, size
-	pcall(function() cf, size = built:GetBoundingBox() end)
-	if cf and size then
-		local dist = math.max(size.Magnitude * 0.85, 3)
-		vpCam.CFrame = CFrame.new(cf.Position + Vector3.new(dist * 0.55, dist * 0.4, dist * 0.75), cf.Position)
-	end
-end
-
-local function pickKeyFor(weapon)
-	if S.cat == "Knives" then return "#melee" end
-	if S.cat == "Gloves" then return "#glove" end
-	return weapon
-end
-
-local function currentPickSkin(weapon)
-	local pick = cfg.picks[pickKeyFor(weapon)]
-	if type(pick) ~= "table" then return nil end
-	if (S.cat == "Knives" or S.cat == "Gloves") and pick.name ~= weapon then return nil end
-	return pick.skin
-end
-
-local buildGrid, buildWeapons
-
-local function selectSkin(weapon, skin, info)
-	S.sel = { weapon = weapon, skin = skin, info = info }
-	pvName.Text = weapon .. "  |  " .. skin
-	pvRarity.Text = tostring(info.rarity) .. "  ·  " .. cfg.wear
-	pvRarity.TextColor3 = RARITY_COL[info.rarity] or KC.dim
-	pvDesc.Text = tostring(info.description or "")
-	renderPreview(weapon, skin)
-end
-
-local CARDW, CARDH = 136, 112
-function buildGrid()
-	for _, child in ipairs(grid:GetChildren()) do child:Destroy() end
-	local list = skinsFor(S.weapon)
-	if #list == 0 then
-		local msg = Kit.label(grid, S.weapon
-			and "No high-tier finishes here. Turn on \"Show every rarity\" on the ESP page."
-			or "Pick a weapon on the left.", 12, KC.faint, 4, 6, 0, 40)
-		msg.Size = UDim2.new(1, -8, 0, 40)
-		msg.TextWrapped = true
-		grid.CanvasSize = UDim2.fromOffset(0, 52)
-		return
-	end
-	local perRow = math.max(1, math.floor((grid.AbsoluteSize.X + 8) / (CARDW + 8)))
-	local equipped = currentPickSkin(S.weapon)
-	for i, entry in ipairs(list) do
-		local cx = ((i - 1) % perRow) * (CARDW + 8)
-		local cy = math.floor((i - 1) / perRow) * (CARDH + 8)
-		local rc = RARITY_COL[entry.info.rarity] or KC.line
-		local on = entry.skin == equipped
-		local tile = Kit.new("TextButton", {
-			BackgroundColor3 = on and KC.rowHover or KC.row,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = "",
-			Position = UDim2.fromOffset(cx, cy),
-			Size = UDim2.fromOffset(CARDW, CARDH),
-		}, grid)
-		Kit.corner(tile, 8)
-		local st = Kit.stroke(tile, on and KC.good or rc, on and 0.15 or 0.45)
-		Kit.interactive(tile, st, on and KC.rowHover or KC.row)
-
-		local img = entry.info.imageAssetId
-		if type(img) == "string" and img ~= "" then
-			Kit.new("ImageLabel", {
-				BackgroundTransparency = 1,
-				Image = img,
-				ScaleType = Enum.ScaleType.Fit,
-				Position = UDim2.fromOffset(8, 6),
-				Size = UDim2.fromOffset(CARDW - 16, 60),
-			}, tile)
-		else
-			local sw = Kit.new("Frame", {
-				BackgroundColor3 = rc,
-				BackgroundTransparency = 0.74,
-				BorderSizePixel = 0,
-				Position = UDim2.fromOffset(8, 6),
-				Size = UDim2.fromOffset(CARDW - 16, 60),
-			}, tile)
-			Kit.corner(sw, 6)
-			local hint = Kit.label(sw, "select to preview", 10, KC.dim, 0, 22, 0, 16)
-			hint.Size = UDim2.new(1, 0, 0, 16)
-			hint.TextXAlignment = Enum.TextXAlignment.Center
-		end
-
-		local nm = Kit.label(tile, entry.skin, 11, KC.text, 8, 70, 0, 15)
-		nm.Size = UDim2.new(1, -16, 0, 15)
-		nm.TextTruncate = Enum.TextTruncate.AtEnd
-		local rr = Kit.label(tile, on and "equipped" or tostring(entry.info.rarity), 10,
-			on and KC.good or rc, 8, 88, 0, 14)
-		rr.Size = UDim2.new(1, -16, 0, 14)
-
-		tile.MouseButton1Click:Connect(function()
-			selectSkin(S.weapon, entry.skin, entry.info)
-			buildGrid()
-		end)
-	end
-	grid.CanvasSize = UDim2.fromOffset(0, math.ceil(#list / perRow) * (CARDH + 8) + 4)
-end
-buildGridRef = buildGrid
-
-function rebuildSkinPage()
-	buildWeapons()
-	buildGrid()
-	local keep = S.weapon and currentPickSkin(S.weapon)
-	if keep and S.schema and S.schema[S.weapon] and S.schema[S.weapon][keep] then
-		selectSkin(S.weapon, keep, S.schema[S.weapon][keep])
-	end
-end
-refreshPresetLabel()
-
-function buildWeapons()
-	for _, child in ipairs(wepPane:GetChildren()) do child:Destroy() end
-	local y = 0
-	for _, weapon in ipairs(weaponsFor(S.cat)) do
-		local on = weapon == S.weapon
-		local btn = Kit.new("TextButton", {
-			BackgroundColor3 = on and KC.rowHover or KC.row,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = "",
-			Position = UDim2.fromOffset(0, y),
-			Size = UDim2.new(1, -4, 0, 28),
-		}, wepPane)
-		Kit.corner(btn, 6)
-		local st = Kit.stroke(btn, on and KC.white or KC.lineSoft, on and 0.35 or 0.7)
-		Kit.interactive(btn, st, on and KC.rowHover or KC.row)
-		local lbl = Kit.label(btn, weapon, 12, on and KC.text or KC.dim, 10, 6, 0, 16)
-		lbl.Size = UDim2.new(1, -34, 0, 16)
-		lbl.TextTruncate = Enum.TextTruncate.AtEnd
-		if currentPickSkin(weapon) then
-			local dot = Kit.new("Frame", {
-				BackgroundColor3 = KC.good,
-				BorderSizePixel = 0,
-				Position = UDim2.new(1, -20, 0, 11),
-				Size = UDim2.fromOffset(6, 6),
-			}, btn)
-			Kit.corner(dot, 3)
-		end
-		btn.MouseButton1Click:Connect(function()
-			S.weapon = weapon
-			buildWeapons()
-			buildGrid()
-			local keep = currentPickSkin(weapon)
-			local first = skinsFor(weapon)[1]
-			if keep and S.schema[weapon] and S.schema[weapon][keep] then
-				selectSkin(weapon, keep, S.schema[weapon][keep])
-			elseif first then
-				selectSkin(weapon, first.skin, first.info)
-			end
-		end)
-		y += 32
-	end
-	wepPane.CanvasSize = UDim2.fromOffset(0, y + 4)
-end
-
-local function chooseCategory(cat)
-	S.cat = cat
-	S.weapon = weaponsFor(cat)[1]
-	buildWeapons()
-	buildGrid()
-	local keep = S.weapon and currentPickSkin(S.weapon)
-	local first = S.weapon and skinsFor(S.weapon)[1]
-	if keep and S.schema[S.weapon] and S.schema[S.weapon][keep] then
-		selectSkin(S.weapon, keep, S.schema[S.weapon][keep])
-	elseif first then
-		selectSkin(S.weapon, first.skin, first.info)
-	end
-end
-
 do
-	local x = 0
-	local paints = {}
-	for _, cat in ipairs({ "Knives", "Rifles", "Pistols", "Gloves" }) do
-		local w = math.max(40, math.ceil(Kit.textWidth(cat, 11)) + 16)
+	local GAP, TILE_W, TILE_H, LIST_W = 8, 140, 128, 196
+	local category, weapon, query = "Knives", nil, ""
+	local tiles = {}
+	local buildList, buildGrid, repaint
+
+	local function pill(parent, text, x, w, fn, isOn)
 		local b = Kit.new("TextButton", {
-			BackgroundColor3 = KC.row,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = "",
-			Position = UDim2.fromOffset(x, 0),
-			Size = UDim2.fromOffset(w, 24),
-		}, catRow)
-		Kit.corner(b, 6)
-		local st = Kit.stroke(b, KC.lineSoft, 0.7)
-		local lbl = Kit.label(b, cat, 11, KC.dim, 0, 4, 0, 16)
-		lbl.Size = UDim2.new(1, 0, 0, 16)
-		lbl.TextXAlignment = Enum.TextXAlignment.Center
-		lbl.Font = Kit.FONT.bold
-		paints[#paints + 1] = function()
-			local on = S.cat == cat
-			b.BackgroundColor3 = on and KC.white or KC.row
-			lbl.TextColor3 = on and KC.bg or KC.dim
-			st.Color = on and KC.white or KC.lineSoft
+			BackgroundColor3 = KC.row, BorderSizePixel = 0, AutoButtonColor = false, Text = text,
+			TextColor3 = KC.text, Position = UDim2.fromOffset(x, 0), Size = UDim2.new(0, w, 1, 0),
+		}, parent)
+		Kit.role(b, "tab")
+		Kit.corner(b, Kit.RADIUS.control)
+		local paint = Kit.interactive(b, Kit.stroke(b, KC.line), KC.row, {
+			base = function() return isOn and isOn() and KC.moon or KC.row end,
+			hover = function() return isOn and isOn() and KC.moon or KC.rowHover end,
+		})
+		b.Activated:Connect(fn)
+		return b, function()
+			b.TextColor3 = isOn and isOn() and KC.onMoon or KC.text
+			paint()
 		end
-		b.MouseButton1Click:Connect(function()
-			chooseCategory(cat)
-			for _, fn in ipairs(paints) do fn() end
+	end
+
+	-- top row: what kind of item, and the two things that act on everything
+	local top = Kit.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 32) }, skinPage)
+	local chips, x = {}, 0
+	for _, name in ipairs(CATEGORIES) do
+		local w = math.ceil(Kit.textWidth(name, Kit.ROLE.tab.size)) + 24
+		local _, paint = pill(top, name, x, w, function()
+			category, weapon = name, nil
+			if Skin.clearSearch then Skin.clearSearch() end
+			buildList()
+			buildGrid()
+		end, function() return category == name and query == "" end)
+		chips[#chips + 1] = paint
+		x += w + 6
+	end
+	local actions = Kit.new("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 190, 1, 0) }, top)
+	pill(actions, "Randomize", 0, 98, function()
+		Skin.randomize()
+		buildList()
+		repaint()
+	end)
+	local resetArmed = 0
+	local resetBtn
+	resetBtn = pill(actions, "Reset all", 104, 86, function()
+		if os.clock() > resetArmed then
+			resetArmed = os.clock() + 3
+			resetBtn.Text = "Sure?"
+			task.delay(3, function() if resetBtn.Parent then resetBtn.Text = "Reset all" end end)
+			return
+		end
+		resetArmed = 0
+		resetBtn.Text = "Reset all"
+		table.clear(cfg.picks)
+		Skin.rev += 1
+		saveConfig()
+		buildList()
+		repaint()
+	end)
+
+	local function card(position, size)
+		local f = Kit.new("Frame", { BackgroundColor3 = KC.card, BorderSizePixel = 0, Position = position, Size = size }, skinPage)
+		Kit.corner(f, Kit.RADIUS.card)
+		Kit.stroke(f, KC.line)
+		return f
+	end
+	local function scroller(parent, y)
+		return Kit.new("ScrollingFrame", { BackgroundTransparency = 1, BorderSizePixel = 0,
+			Position = UDim2.fromOffset(8, y), Size = UDim2.new(1, -16, 1, -y - 8),
+			ScrollBarThickness = 3, ScrollBarImageColor3 = KC.lineStrong,
+			-- Active=true or the wheel never reaches it (check_hub R13).
+			Active = true, ScrollingDirection = Enum.ScrollingDirection.Y, CanvasSize = UDim2.new() }, parent)
+	end
+
+	-- left: every item of that kind and what it is wearing
+	local left = card(UDim2.fromOffset(0, 40), UDim2.new(0, LIST_W, 1, -40))
+	local list = scroller(left, 8)
+
+	-- right: its finishes
+	local right = card(UDim2.fromOffset(LIST_W + 12, 40), UDim2.new(1, -LIST_W - 12, 1, -40))
+	local title = Kit.label(right, "", Kit.ROLE.heading.size, KC.text, 14, 8, 0, 22)
+	title.Size, title.Font = UDim2.new(1, -28, 0, 22), Kit.FONT.bold
+	title.TextTruncate = Enum.TextTruncate.AtEnd
+	local status = Kit.label(right, "", Kit.ROLE.caption.size, KC.dim, 14, 30, 0, 18)
+	status.Size = UDim2.new(1, -28, 0, 18)
+	status.TextTruncate = Enum.TextTruncate.AtEnd
+	local tools = Kit.new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 54),
+		Size = UDim2.new(1, -24, 0, 30) }, right)
+	local searchBox, searchField = W.search(tools, { placeholder = "Search every skin", size = UDim2.new(1, -222, 1, 0),
+		changed = function(text)
+			local before = query
+			query = string.lower(text or ""):match("^%s*(.-)%s*$")
+			if query ~= before then buildList(); buildGrid() end
+		end })
+	Skin.clearSearch = function() query = ""; searchBox.Text = "" end
+	local wearRow = Kit.new("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 214, 1, 0) }, tools)
+	local wearPaints = {}
+	for i, wear in ipairs(WEARS) do
+		local _, paint = pill(wearRow, wear.short, (i - 1) * 43, 40, function()
+			cfg.wear = wear.name
+			Skin.rev += 1
+			saveConfig()
+			for _, fn in ipairs(wearPaints) do fn() end
+			repaint()
+		end, function() return cfg.wear == wear.name end)
+		wearPaints[i] = paint
+		paint()
+	end
+	local grid = scroller(right, 94)
+
+	local function layout()
+		local width = grid.AbsoluteSize.X - 8
+		if width < TILE_W then return end
+		local columns = math.max(1, math.floor((width + GAP) / (TILE_W + GAP)))
+		local w = math.floor((width - GAP * (columns - 1)) / columns)
+		for i, tile in ipairs(tiles) do
+			tile.frame.Position = UDim2.fromOffset(((i - 1) % columns) * (w + GAP) + 2,
+				math.floor((i - 1) / columns) * (TILE_H + GAP) + 2)
+			tile.frame.Size = UDim2.fromOffset(w, TILE_H)
+		end
+		grid.CanvasSize = UDim2.fromOffset(0, math.ceil(#tiles / columns) * (TILE_H + GAP) + 4)
+	end
+	connect(grid:GetPropertyChangedSignal("AbsoluteSize"), layout)
+
+	-- A narrow window gets the two actions on their own line, a slimmer list, and
+	-- the wear buttons under the search box.
+	local function arrange()
+		local width = skinPage.AbsoluteSize.X
+		if width < 100 then return end
+		local narrow, tight = width < x + 196, width < 700
+		local y, listW = narrow and 78 or 40, tight and 148 or LIST_W
+		actions.Position = narrow and UDim2.new(0, 190, 0, 38) or UDim2.fromScale(1, 0)
+		left.Position, left.Size = UDim2.fromOffset(0, y), UDim2.new(0, listW, 1, -y)
+		right.Position, right.Size = UDim2.fromOffset(listW + 12, y), UDim2.new(1, -listW - 12, 1, -y)
+		searchField.Size = UDim2.new(1, tight and 0 or -222, 0, 30)
+		wearRow.Position = tight and UDim2.new(1, 0, 0, 36) or UDim2.fromScale(1, 0)
+		local gridY = tight and 130 or 94
+		grid.Position, grid.Size = UDim2.fromOffset(8, gridY), UDim2.new(1, -16, 1, -gridY - 8)
+		layout()
+	end
+	connect(skinPage:GetPropertyChangedSignal("AbsoluteSize"), arrange)
+
+	-- The variant being worn, else the first one.
+	local function variantOf(entry)
+		local worn = Skin.picked(entry.weapon)
+		for i, variant in ipairs(entry.variants) do
+			if variant.skin == worn then return variant, i, true end
+		end
+		return entry.variants[1], 1, false
+	end
+
+	local function addTile(entry)
+		local stripe = entry.default and KC.lineStrong or RARITY_COL[entry.rarity] or KC.lineStrong
+		local frame = Kit.new("TextButton", { BackgroundColor3 = KC.row, BorderSizePixel = 0,
+			AutoButtonColor = false, Text = "" }, grid)
+		Kit.corner(frame, Kit.RADIUS.control)
+		local on = false
+		local edge = Kit.stroke(frame, KC.line)
+		local paint = Kit.interactive(frame, edge, KC.row, {
+			base = function() return on and KC.accentSoft or KC.row end,
+			edge = function() return on and KC.accent or KC.line end,
+		})
+		local picture = Kit.new("ImageLabel", { BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Fit,
+			Position = UDim2.fromOffset(8, 6), Size = UDim2.new(1, -16, 0, 74) }, frame)
+		local bar = Kit.new("Frame", { BackgroundColor3 = stripe, BorderSizePixel = 0,
+			Position = UDim2.fromOffset(10, 86), Size = UDim2.fromOffset(3, 32) }, frame)
+		Kit.corner(bar, 2)
+		local name = Kit.label(frame, entry.label, Kit.ROLE.caption.size, KC.text, 20, 84, 0, 18)
+		name.Size, name.Font = UDim2.new(1, -28, 0, 18), Kit.FONT.bold
+		name.TextTruncate = Enum.TextTruncate.AtEnd
+		local under = Kit.label(frame, "", Kit.ROLE.micro.size, KC.dim, 20, 102, 0, 16)
+		under.Size = UDim2.new(1, -28, 0, 16)
+		under.TextTruncate = Enum.TextTruncate.AtEnd
+		local tile = { frame = frame }
+		function tile.paint()
+			local variant, index, worn
+			if entry.default then
+				worn = Skin.picked(entry.weapon) == nil
+				-- Bought knives and gloves have no stock look of their own.
+				local key = Skin.keyFor(entry.weapon)
+				local stock = Skin.info(entry.weapon, "Stock")
+					or Skin.info(key == "#melee" and "CT Knife" or key == "#glove" and "CT Glove" or "", "Stock")
+				picture.Image = stock and Skin.image(stock) or ""
+			else
+				variant, index, worn = variantOf(entry)
+				picture.Image = Skin.image(variant.info)
+			end
+			on = worn
+			local more = not entry.default and #entry.variants > 1
+			if entry.default then under.Text = "As the game gives it"
+			elseif more and worn then under.Text = string.format("Pattern %d of %d, click for next", index, #entry.variants)
+			elseif query ~= "" then under.Text = entry.weapon
+			elseif more then under.Text = #entry.variants .. " patterns"
+			else under.Text = worn and "Wearing" or "" end
+			under.TextColor3 = worn and KC.accentText or KC.dim
+			paint()
+		end
+		frame.Activated:Connect(function()
+			if entry.default then
+				Skin.pick(entry.weapon, nil)
+			else
+				local variant, index, worn = variantOf(entry)
+				if worn then variant = entry.variants[index % #entry.variants + 1] end
+				Skin.pick(entry.weapon, variant.skin)
+			end
+			buildList()
+			repaint()
 		end)
-		x += w + 5
+		tiles[#tiles + 1] = tile
+		tile.paint()
 	end
-	for _, fn in ipairs(paints) do fn() end
-end
 
-local function skinButton(text, x, w, primary, fn)
-	local btn = Kit.new("TextButton", {
-		BackgroundColor3 = primary and KC.white or KC.row,
-		BorderSizePixel = 0,
-		AutoButtonColor = false,
-		Text = "",
-		Position = UDim2.new(1, x, 0, 0),
-		Size = UDim2.fromOffset(w, 30),
-	}, actionRow)
-	Kit.corner(btn, 6)
-	local st = Kit.stroke(btn, primary and KC.white or KC.line, primary and 0.2 or 0.5)
-	Kit.interactive(btn, st, primary and KC.white or KC.row)
-	local lbl = Kit.label(btn, text, 11, primary and KC.bg or KC.text, 0, 7, 0, 16)
-	lbl.Size = UDim2.new(1, 0, 0, 16)
-	lbl.TextXAlignment = Enum.TextXAlignment.Center
-	lbl.Font = Kit.FONT.bold
-	btn.MouseButton1Click:Connect(fn)
-	return btn, lbl
-end
-
-local skinStatus = Kit.label(actionRow, "", 11, KC.dim, 2, 8, 0, 16)
-skinStatus.Size = UDim2.new(1, -420, 0, 16)
-
-local function setSkinNote(text)
-	S.skinNote = text
-	Log.info("skins: " .. text)
-end
-setSkinNoteRef = setSkinNote
-
-local _wearBtn, wearLbl
-_wearBtn, wearLbl = skinButton("Wear: " .. cfg.wear, -414, 140, false, function()
-	local idx = 1
-	for i, entry in ipairs(WEARS) do
-		if entry.name == cfg.wear then idx = i; break end
+	function repaint()
+		for _, tile in ipairs(tiles) do tile.paint() end
 	end
-	cfg.wear = WEARS[(idx % #WEARS) + 1].name
-	saveConfig()
-	wearLbl.Text = "Wear: " .. cfg.wear
-	if S.sel then selectSkin(S.sel.weapon, S.sel.skin, S.sel.info) end
-	if next(cfg.picks) then applyPicks() end
-end)
 
-skinButton("Reset all", -268, 84, false, function()
-	table.clear(cfg.picks)
-	saveConfig()
-	restoreOriginals()
-	setSkinNote("all picks cleared, originals restored")
-	buildWeapons()
-	buildGrid()
-end)
-
-skinButton("Clear", -180, 76, false, function()
-	if not S.weapon then return end
-	cfg.picks[pickKeyFor(S.weapon)] = nil
-	saveConfig()
-	restoreOriginals()
-	applyPicks()
-	setSkinNote("cleared " .. tostring(S.weapon))
-	buildWeapons()
-	buildGrid()
-end)
-
-skinButton("Apply", -98, 94, true, function()
-	if not S.sel then setSkinNote("nothing selected"); return end
-	local key = pickKeyFor(S.sel.weapon)
-	if key == "#melee" or key == "#glove" then
-		cfg.picks[key] = { name = S.sel.weapon, skin = S.sel.skin }
-	else
-		cfg.picks[key] = { skin = S.sel.skin }
+	function buildGrid()
+		for _, tile in ipairs(tiles) do tile.frame:Destroy() end
+		table.clear(tiles)
+		grid.CanvasPosition = Vector2.zero
+		if query ~= "" then
+			for _, kind in ipairs(CATEGORIES) do
+				for _, item in ipairs(Skin.weapons(kind)) do
+					for _, entry in ipairs(Skin.finishes(item)) do
+						if #tiles < 80 and string.find(string.lower(item .. " " .. entry.label), query, 1, true) then
+							addTile(entry)
+						end
+					end
+				end
+			end
+		elseif weapon then
+			addTile({ default = true, weapon = weapon, label = "Default" })
+			-- What you wear comes first, so it is in view when the page opens.
+			local finishes = Skin.finishes(weapon)
+			for i, entry in ipairs(finishes) do
+				local _, _, worn = variantOf(entry)
+				if worn then table.insert(finishes, 1, table.remove(finishes, i)); break end
+			end
+			for _, entry in ipairs(finishes) do addTile(entry) end
+		end
+		layout()
 	end
-	saveConfig()
-	local n = applyPicks()
-	local live = reskinLive(true)
-	reapplyAcrossSpawn("apply")
-	setSkinNote(live > 0
-		and string.format("%s | %s applied to %d live weapon(s) now", S.sel.weapon, S.sel.skin, live)
-		or string.format("%s | %s saved -- lands when you next hold that weapon", S.sel.weapon, S.sel.skin))
-	buildWeapons()
-	buildGrid()
-end)
 
-local nextSkinStatus = 0
-S.live[#S.live + 1] = function()
-	if not Kit.isVisible(skinPage) or os.clock() < nextSkinStatus then return end
-	nextSkinStatus = os.clock() + 0.25
-	local total = 0
-	for _ in pairs(cfg.picks) do total += 1 end
-	local text = string.format("%d pick(s) · %d live · %s", total, S.applied, S.skinNote)
-	if skinStatus.Text ~= text then skinStatus.Text = text end
+	function buildList()
+		for _, child in ipairs(list:GetChildren()) do child:Destroy() end
+		local weapons = Skin.weapons(category)
+		if not weapon then
+			weapon = weapons[1]
+			for _, item in ipairs(weapons) do
+				if Skin.picked(item) then weapon = item; break end
+			end
+		end
+		for i, item in ipairs(weapons) do
+			local on = item == weapon and query == ""
+			local worn = Skin.picked(item)
+			local row = Kit.new("TextButton", { BackgroundColor3 = on and KC.accentSoft or KC.row, BorderSizePixel = 0,
+				AutoButtonColor = false, Text = "", Position = UDim2.fromOffset(2, (i - 1) * 46 + 2),
+				Size = UDim2.new(1, -10, 0, 42) }, list)
+			Kit.corner(row, Kit.RADIUS.control)
+			local rest = on and KC.accent or KC.lineSoft
+			Kit.interactive(row, Kit.stroke(row, rest), row.BackgroundColor3, { edge = function() return rest end })
+			local name = Kit.label(row, item, Kit.ROLE.caption.size, KC.text, 10, 4, 0, 18)
+			name.Size, name.Font = UDim2.new(1, -20, 0, 18), Kit.FONT.bold
+			name.TextTruncate = Enum.TextTruncate.AtEnd
+			local info = worn and Skin.info(item, worn)
+			local wearing = Kit.label(row, worn and (string.gsub(worn, "_[Pp][Aa][Tt][Tt][Ee][Rr][Nn]_", " ")) or "Default",
+				Kit.ROLE.micro.size, info and RARITY_COL[info.rarity] or KC.faint, 10, 21, 0, 16)
+			wearing.Size = UDim2.new(1, -20, 0, 16)
+			wearing.TextTruncate = Enum.TextTruncate.AtEnd
+			row.Activated:Connect(function()
+				weapon = item
+				Skin.clearSearch()
+				buildList()
+				buildGrid()
+			end)
+		end
+		list.CanvasSize = UDim2.fromOffset(0, #weapons * 46 + 4)
+		for _, paint in ipairs(chips) do paint() end
+	end
+
+	Skin.catalogChanged = function() weapon = nil; buildList(); buildGrid() end
+	buildList()
+	buildGrid()
+
+	local nextRead = 0
+	local function refreshStatus()
+		title.Text = query ~= "" and "Search" or weapon or "Skins"
+		local text
+		if not S.schema then text = "Waiting for the game's skin list"
+		elseif type(setthreadidentity) ~= "function" then text = "This executor cannot change skins"
+		elseif query ~= "" then text = #tiles == 0 and "No match" or #tiles .. " skins"
+		elseif next(cfg.picks) == nil then text = "Click a skin to wear it. Only you see it."
+		else text = string.format("%d of your carried weapons skinned. Only you see it.", Skin.live) end
+		if status.Text ~= text then status.Text = text end
+	end
+	arrange()
+	refreshStatus()
+	S.live[#S.live + 1] = function()
+		if os.clock() < nextRead or not Kit.isVisible(skinPage) then return end
+		nextRead = os.clock() + 0.25
+		refreshStatus()
+	end
 end
 
 --------------------------------------------------------------------------
@@ -2267,7 +1936,6 @@ Shell.show = function(name)
     local ok = nativeShow(name)
     if ok then
         S.page = name
-        if name == "Skins" and not S.weapon then chooseCategory(S.cat) end
     end
     return ok
 end
@@ -2302,8 +1970,7 @@ local function destroy()
 	for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
 	table.clear(S.conns)
 	wipeEsp()
-	restoreOriginals()
-	clearPreviewModel()
+	Skin.restore()
 	if S.fovDraw then pcall(function() S.fovDraw:Remove() end); S.fovDraw = nil end
 	pcall(function() screen:Destroy() end)
 	G[GKEY] = nil
@@ -2360,21 +2027,14 @@ do
 	connect(LP.CharacterAdded, watchOwnHealth)
 end
 
--- A WeaponComponent is created and destroyed per equip, so a pick cannot be a
--- one-shot: the melee component simply did not exist a few seconds after the
--- last one was torn down (measured -- logs/bx_swap2.log found only the USP-S).
--- reskinLive is idempotent, so this only rebuilds a model when a component is
--- actually wearing the wrong thing, and only when a pick exists at all.
-local reskinAcc = 0
-connect(RunService.Heartbeat, function(dt)
-	if not next(cfg.picks) then return end
-	reskinAcc += dt
-	if reskinAcc < 0.4 then return end
-	reskinAcc = 0
-	-- Cheap now: with the cache warm this is a loop over <=8 tables and no heap
-	-- scan, so it can run often. It has to: a weapon deferred while holstered
-	-- must swap the moment it is drawn, not two seconds later.
-	reskinLive(false)
+-- Every frame, but nearly free: once dressed it compares a few fields per carried
+-- weapon. A new weapon is caught in the frame it is made, before it is drawn.
+connect(RunService.Heartbeat, function()
+	local ok, why = pcall(Skin.step)
+	if not ok and Skin.lastError ~= why then
+		Skin.lastError = why
+		Log.info("skins: " .. tostring(why))
+	end
 end)
 
 local acc = 0
@@ -2387,22 +2047,10 @@ connect(RunService.Heartbeat, function(dt)
 	end
 	for _, fn in ipairs(S.live) do pcall(fn) end
 end)
--- The server rebuilds the client's inventory cache on spawn, so a saved pick
--- has to be re-written afterwards. This is a table write, not a re-arm: rung 1,
--- nothing replicates, so it resumes the user's last state (rodev S0.2b).
--- TIMING IS THE WHOLE FEATURE, and one delayed write is not enough.
--- Loadout.grantPlayerInventoryItem builds a WeaponComponent ONCE per spawn and
--- passes the skin into WeaponComponent.new -> Viewmodel.new (0058.lua:39-43).
--- After that the component is reused, so switching weapons re-equips the model
--- that was already built and a later cache write changes nothing you can see.
--- Measured 2026-09-03: a pick written mid-round sat correctly in the cache
--- (logs/bx_apply_test.log, all three fields changed) while the viewmodel still
--- showed stock -- because the component predated the write.
--- So the write has to be in place BEFORE the server's CreateGameLoadout lands.
--- We cannot know that instant, so we blanket the spawn window: writes are free
--- (one table assignment, rung 1, nothing replicates), and being early is the
--- only state that matters.
-connect(LP.CharacterAdded, function() reapplyAcrossSpawn("spawn") end)
+-- Gloves are read when the first model of a life is built, so set them at once.
+connect(LP.CharacterAdded, function(char)
+	if next(cfg.picks) then Skin.gloves(char) end
+end)
 
 connect(RunService.RenderStepped, aimStep)
 connect(UserInputService.InputBegan, function(input, processed)
@@ -2413,17 +2061,7 @@ end)
 -- Hosted: the hub owns RightShift, so this is inert (hub S6.1 r4).
 H.hideBind(function() panel.Visible = not panel.Visible end)
 
-task.defer(function()
-	-- Autoload: the saved preset is the state the user last chose, and this is
-	-- rung 1 client-local, so it resumes ON rather than booting OFF
-	-- (rodev S0.2b).
-	if cfg.autoPreset and cfg.preset and cfg.presets[cfg.preset] then
-		presetLoad(cfg.preset)
-	end
-	reapplyAcrossSpawn("inject")
-end)
-
-G[GKEY] = { flush = S.flush, destroy = destroy, build = BUILD_VERSION, cfg = cfg, applySkins = applyPicks }
+G[GKEY] = { flush = S.flush, destroy = destroy, build = BUILD_VERSION, cfg = cfg, skins = Skin }
 Log.info(string.format("boot %s hosted=%s chams=%s healthbars=%s softAim=%s cone=%ddeg strength=%d%% part=%s",
 	BUILD_VERSION, tostring(H.hosted), tostring(cfg.chams), tostring(cfg.healthbars),
 	tostring(cfg.softAim), cfg.aimFov, cfg.aimStrength, cfg.aimPart))

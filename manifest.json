@@ -1,15 +1,15 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-29.0226",
-    "revision":  "f5989c548a62e147d756c70369d784711ce6cbcb",
+    "release":  "2026-12-29.0430",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
-                                  "sha256":  "25053c3938dab415f990969fde59834c3c4f56ff3a861dd23d91122ed25f1926",
+                                  "sha256":  "7572267853404e54462c0b298c3be68486cc845829fe5bc3a0f492dc1febc8da",
                                   "localName":  "hub.lua"
                               },
                   "r3st_runtime.lua":  {
-                                           "sha256":  "bb3400e6b88e1fbd8f6d2666fb42baa535d1fbeb72a1e2971f4eaaf8350071ca",
+                                           "sha256":  "4d7001475136f29b071ece63312e10cd41998667835f06811edbac22d5ca5c10",
                                            "localName":  "r3st_runtime.lua"
                                        },
                   "r3st_ui.lua":  {
@@ -93,7 +93,7 @@
                                                  "localName":  "wideopen_hub.lua"
                                              },
                   "games/gd2.lua":  {
-                                        "sha256":  "05b7d2ac16336ad2b45156036a56059ccb3c44cfbc970cccc9ccd7c239c125b3",
+                                        "sha256":  "2e62a741cc3f85394ff587413d7714ad2ddb7692c004cd1a468fcd6e1e826bc1",
                                         "localName":  "gd2.lua"
                                     },
                   "games/blr_hub.lua":  {
@@ -141,9 +141,13 @@
                                                      "localName":  "bad_business_hub.lua"
                                                  },
                   "games/voxel_wars_hub.lua":  {
-                                                   "sha256":  "607f5f23f97a196714bcabb002fbee7ea5179b691fb8c2ec39e50f21e0fc9925",
+                                                   "sha256":  "0740e3b9c858a3d2bcb175855df842853e07c1ee401cc4a82b8eda547b836df1",
                                                    "localName":  "voxel_wars_hub.lua"
                                                },
+                  "games/jailbreak_hub.lua":  {
+                                                  "sha256":  "87c440ce28e052acf2838ea708d69d4415bfbc0a0592016e1430b0607f63c56e",
+                                                  "localName":  "jailbreak_hub.lua"
+                                              },
                   "games/parkour_reborn_hub.lua":  {
                                                        "sha256":  "8037847d666ffdaf0ad90de6f9165dd26c61915f080519b04f6bc9d255eec3b2",
                                                        "localName":  "parkour_reborn_hub.lua"
@@ -197,7 +201,7 @@
                                                 "localName":  "coldwar_esp.lua"
                                             },
                   "games/bloxstrike_esp.lua":  {
-                                                   "sha256":  "203af308512a4b1c571cea95ff7c33b6b5fa1764388f5b4e77ca37d1572037a3",
+                                                   "sha256":  "5516ff1930ff147cc9e0d6c2e203012dc332b4589d6471bc8307c6a402479c62",
                                                    "localName":  "bloxstrike_esp.lua"
                                                },
                   "games/operation_one_esp.lua":  {
@@ -233,7 +237,7 @@
                                                    "localName":  "link_start_hub.lua"
                                                },
                   "games/eleons_hub.lua":  {
-                                               "sha256":  "de60c1d098ef7ac3726fe3222ac2a1faa125ce750ca2a01536d51a2503d858ac",
+                                               "sha256":  "0582fdb3f3693f4a05eed910913f9dbdc404b254fc82ed351aa13a7ed70de3c6",
                                                "localName":  "eleons_hub.lua"
                                            },
                   "games/rt2_hub.lua":  {
@@ -411,6 +415,12 @@
                         "gameId":  10773416193,
                         "placeId":  78884249003161,
                         "path":  "games/voxel_wars_hub.lua"
+                    },
+                    {
+                        "id":  "jailbreak",
+                        "gameId":  245662005,
+                        "placeId":  606849621,
+                        "path":  "games/jailbreak_hub.lua"
                     },
                     {
                         "id":  "parkour-reborn",

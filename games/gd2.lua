@@ -1,5 +1,12 @@
 --------------------------------------------------------------------------
--- gd2.lua -- R3ST Hub / Ghost Driver v2026-12-29.gd2.53 (2026-10-28)   PlaceId 137228775845999
+-- gd2.lua -- R3ST Hub / Ghost Driver v2026-12-29.gd2.54 (2026-12-29)   PlaceId 137228775845999
+-- .54: brought up to the 2026-12-25 game update. Speeds use the game's new
+-- 0.49 MPH per stud; aero finds the moved force parts and uses the new math;
+-- power goes through Drive's own curve rebuild, which also ends a false tune
+-- ERROR. Audio: first-person and engine-swap sounds follow the rev range,
+-- shifts and pops keep their pitch, idle is left alone, and car sounds use
+-- SoundGroups so no game script reads our level back. Road prefetch now calls
+-- a function that exists. New: handbrake stage and two-step launch RPM.
 -- .50: pass-through clears CanQuery with CanCollide -- driving inside another
 -- player's car left ~67 queryable parts, A-Chassis raycasts the ground, and the
 -- ray hit their floor instead of the road, so a wheel and the lip sank through
@@ -82,9 +89,9 @@
 --   Rung 3 (local SetAttribute the game's own client code reacts to) for the
 --   whole tune path, rung 2 (writes to client-owned instances) for audio,
 --   forces and hitboxes, and rung 5 for click-teleport of the network-owned car.
---   No remote is called directly by click-teleport. Cash magnet
---   makes the stock TrafficClientHitbox send normal TrafficSwerveEvent calls,
---   so it boots OFF every inject and is armed only by its panel button.
+--   No remote is called directly by click-teleport. Cash magnet makes the
+--   stock TrafficClientHitbox send its normal swerve events; its default is OFF
+--   and, like every toggle here, a saved ON resumes on inject.
 --   * A client SetAttribute on a replicated attribute does NOT replicate, but
 --     it DOES raise the local AttributeChanged that TuningApplier listens on
 --     (0562.lua:1112). The game's own applier then does the physics.
@@ -101,16 +108,14 @@
 --     TrafficCollision* parts EXIST, 0481.lua:186-203). The crash guard
 --     therefore RESIZES those parts instead of removing them - the audit only
 --     tests FindFirstChild, so a resized part still reports present.
---   * CarSpeedLimits (0277.lua) is required by no client script. Its inferred
---     ratedMph * 1.6 * upgradeScale value remains an exposure readout only;
---     no dump-backed client force enforces it, so it is not used to shorten
---     the gearbox. The proven AeroDrag wall is still planned around while ON.
+--   * CarSpeedLimits is a readout only; no client force enforces it.
+--   * TrafficClientHitbox is VM-obfuscated since the December 2026 build, so
+--     the crash guard and cash magnet can no longer be confirmed from source.
 --
--- POWER LEVER: Drive builds RPM-indexed power tables ONCE at car load and
---   Engine() reads them by [gear+2][floor(rpm/100)] (0026.lua:742-871,
---   1218-1245); RefreshTuneCache rebuilds the scalar cache only, so a live
---   Horsepower write moves the HUD and nothing else. DriveHook rebuilds those
---   tables in place through Drive's own GetNCurve/GetTCurve/GetSCurve.
+-- POWER LEVER: Drive builds RPM-indexed power tables and, since December 2026,
+--   rebuilds them itself whenever Horsepower, Redline, PeakRPM or a ratio
+--   changes (2026-12-29 dump 1084.lua:933, 1021-1209). DriveHook asks for that
+--   rebuild and keeps a handle on the tables for the nitrous surge.
 --
 -- GEARBOX: Drive upshifts on SPEED, not RPM (0026.lua:913), so the shift point
 --   is capped at 88% of redline (Tune.resolve) and the whole box is scaled to
@@ -139,7 +144,7 @@ local SoundService = game:GetService("SoundService")
 local HttpService = game:GetService("HttpService")
 
 local LP = Players.LocalPlayer
-local BUILD_VERSION = "2026-12-29.gd2.53"
+local BUILD_VERSION = "2026-12-29.gd2.54"
 local LOG_FILE = "logs/gd2.log"
 local CFG_FILE = "gd2_config.json"
 local OLD_CFG_FILE = "gd_config.json"
@@ -243,9 +248,14 @@ function U.round(v, places)
 	return math.floor(v * m + 0.5) / m
 end
 
--- studs/s -> mph. CarSpeedLimits.studsFor is mph/0.35 (0225.lua:52).
+-- ReplicatedStorage.Shared.SpeedUnits, 2026-12-29 dump 0782.lua:
+-- MphPerStud = 0.49, KmhPerMph = 1.609. (0.35 was the pre-December scale.)
+-- Constants, not a require: requiring a game module here costs the thread its
+-- executor identity (see resolveSpeedMod).
+U.MPH_PER_STUD = 0.49
+U.KMH_PER_STUD = 0.49 * 1.609
 function U.mph(studs)
-	return studs * 0.35
+	return studs * U.MPH_PER_STUD
 end
 
 -- The seated car, resolved from the character. THE one copy: CarBinder, the
@@ -275,16 +285,16 @@ end
 --==========================================================================
 -- Limits -- the two speed ceilings the gearbox has to fit under
 --
---   * AeroDrag brakes hard once seat speed * 0.56315 passes 400 km/h
---     (0483.lua:58-64). That is the wall the car hits in practice.
---   * CarSpeedLimits.ceilingFor is the server's cap: ratedMph / 0.35 *
---     HEADROOM(1.6) * upgradeScale, in studs/s (0225.lua:52,96).
+--   * AeroDrag brakes above 560 km/h (2026-12-29 dump 0021.lua:46). The
+--     game currently ships that script DISABLED (live read 2026-12-29), so
+--     the wall only exists while the script is actually enabled.
+--   * CarSpeedLimits.ceilingFor is a rated-speed table (0259.lua), in studs/s.
 --
 -- Declared this early because TransmissionPlanner needs it and Aero, which
 -- owns whether the brake is live, is defined much further down.
 --==========================================================================
 local Limits = {}
-Limits.AERO_WALL_MPH = U.mph(400 / 0.56315)   -- ~248.6 mph
+Limits.AERO_WALL_MPH = 560 / 1.609   -- ~348 mph
 Limits.limiterActive = true                   -- Aero.setLimiter keeps this true
 
 local speedMod, speedRetryAt, speedResolving = nil, 0, false
@@ -416,15 +426,16 @@ Config.PROFILE_DEFAULT = {
 	shiftBias = 0.0,   -- -1 shift early .. +1 shift late
 	tireStage = 3,     -- 1..5  grip (drives TireGripMult, 0562.lua:696)
 	gripOverride = nil, -- nil = follow tireStage; number = pin TireGripMult directly (0309.lua:202 reads it live every Heartbeat)
-	brakeStage = 3,    -- 1..5  BrakeForce 2500..6500
+	brakeStage = 3,    -- 1..5  BaseBrakeForce x 1 / 1.15 / 1.3 / 1.45 / 1.6
+	handbrake = 0,     -- 0 = the car's own; 1..5 = PBrakeStage
 	drivetrain = 1,    -- 1 STOCK, 2 FWD, 3 RWD, 4 AWD
 	weightStage = 2,   -- 1..5  -100 lb per stage, floor 0.5x
 	fuelStage = 1,     -- 1..3
 	dragPct = 1.0,     -- x chassis quadratic drag
 	downPct = 1.0,     -- x front/rear downforce
-	limiter = true,    -- game's 400 km/h AeroDrag brake left enabled
+	limiter = true,    -- game's 560 km/h AeroDrag brake left as shipped
 	stance = { fRide = nil, rRide = nil, fCamber = nil, rCamber = nil, fOff = 0, rOff = 0, link = true },
-	exhaust = { low = 0, mid = 0, high = 0, muffler = 1, backfire = 1 },
+	exhaust = { low = 0, mid = 0, high = 0, muffler = 1, backfire = 1, launchRpm = 0 },
 }
 
 Config.PRESETS = {
@@ -915,6 +926,14 @@ local function driveAttachOnce(sess)
 		end
 	end
 	if #curves ~= 4 then
+		if type(env.BuildCurveCache) == "function" then
+			-- Power still applies: the game rebuilds these itself. Only the
+			-- nitrous surge needs direct access to the tables.
+			sess.drv = { env = env }
+			sess.drvErr = nil
+			log(("drive: game rebuild available, %d power tables found; nitrous off"):format(#curves))
+			return true
+		end
 		sess.drvErr = ("expected 4 power tables in Drive, found %d"):format(#curves)
 		return false
 	end
@@ -964,6 +983,22 @@ function DriveHook.rebuild(sess)
 	end
 	local tune = sess.tune
 	local env = d.env
+	-- December 2026: Drive owns a signature-checked rebuild (1084.lua:933,
+	-- 1021-1209). RefreshTuneCache runs it on every Heartbeat after a change;
+	-- calling it directly just does it now.
+	if type(env.BuildCurveCache) == "function" then
+		local ok, err = pcall(function()
+			env.RefreshTuneCache()
+			env.BuildCurveCache()
+		end)
+		if not ok then
+			log("drive.rebuild (game) failed: " .. tostring(err))
+			return false, tostring(err)
+		end
+		log(("drive: game rebuilt curves (redline=%d hp=%.0f gears=%d)")
+			:format(tune.Redline or 0, tune.Horsepower or 0, #tune.Ratios - 2))
+		return true
+	end
 	local ok, err = pcall(function()
 		env.RefreshTuneCache()
 		local nRatios = #tune.Ratios
@@ -1131,7 +1166,7 @@ local NITRO_FIELDS = { "Horsepower", "Torque", "HpSlope", "TqSlope" }
 -- Multiply every entry of the four prebuilt curve tables by k, in place.
 local function nitroScale(sess, k)
 	local d = sess and sess.drv
-	if not d or k == 1 then
+	if not (d and d.N) or k == 1 then
 		return false
 	end
 	local ok, err = pcall(function()
@@ -1181,8 +1216,21 @@ function Nitro.cfg()
 	}
 end
 
+-- The game rebuilds the tables itself when a tune input changes, which wipes
+-- our factor. Dividing it out afterwards would leave the engine weak, so the
+-- factor only counts while the build it was applied to is still live.
+local function nitroSync(sess)
+	local env = sess.drv and sess.drv.env
+	local sig = env and rawget(env, "_CurveSig")
+	if sig ~= Nitro.sig then
+		Nitro.applied = 1
+		Nitro.sig = sig
+	end
+end
+
 -- Bring the live tables to `want`, whatever they are at now.
 local function nitroSet(sess, want)
+	nitroSync(sess)
 	if math.abs(want - Nitro.applied) < 0.001 then
 		return true
 	end
@@ -1203,7 +1251,7 @@ function Nitro.engage()
 		Nitro.status = "no car"
 		return
 	end
-	if not DriveHook.ensure(sess, 0) then
+	if not DriveHook.ensure(sess, 0) or not sess.drv.N then
 		Nitro.status = "engine tables not hooked yet"
 		return
 	end
@@ -1248,6 +1296,8 @@ end
 function Nitro.tick()
 	if Nitro.active and (os.clock() >= Nitro.until_ or not Nitro.held) then
 		Nitro.release(Nitro.held and "burn spent" or "key released")
+	elseif Nitro.active and Binder.session then
+		nitroSet(Binder.session, Nitro.cfg().mult) -- survives a mid-surge rebuild
 	elseif not Nitro.active and Nitro.held then
 		Nitro.engage()
 	end
@@ -1305,7 +1355,9 @@ function Trans.plan(sess, prof)
 	if last >= first then
 		last = first * 0.35
 	end
-	last = math.max(last, 0.03)
+	-- TuningApplier ignores a GearRatio outside 0.05..8 (0112.lua)
+	first = U.clamp(first, 0.06, 8)
+	last = math.max(last, 0.05)
 
 	local out, ratio = {}, (last / first) ^ (1 / (n - 1))
 	for i = 1, n do
@@ -1314,7 +1366,7 @@ function Trans.plan(sess, prof)
 	-- guarantee strict monotonic decrease after rounding
 	for i = 2, n do
 		if out[i] >= out[i - 1] then
-			out[i] = U.round(out[i - 1] * 0.97, 3)
+			out[i] = math.max(U.round(out[i - 1] * 0.97, 3), 0.05)
 		end
 	end
 	return out
@@ -1328,7 +1380,7 @@ end
 -- the ceiling, the box parks in gear n-1 and every gear above it is dead
 -- weight. That is exactly what a high rpmMult plus tall top gearing produced:
 -- a 7-speed that never left 4th because leaving it wanted more speed than the
--- 400 km/h brake allows.
+-- game's speed brake allows.
 --
 -- Scaling every ratio by the same factor divides every shift speed by that
 -- factor and leaves the spacing the planner chose untouched.
@@ -1359,7 +1411,7 @@ function Trans.fit(sess, r)
 	end
 	local scale = U.clamp(need / target, 1, 6)
 	for i = 1, n do
-		r.ratios[i] = U.round(r.ratios[i] * scale, 3)
+		r.ratios[i] = U.clamp(U.round(r.ratios[i] * scale, 3), 0.05, 8)
 	end
 	r.gearScale = scale
 	log(("trans: box shortened x%.2f -- gear %d upshift wanted %.0f mph, ceiling %.0f mph")
@@ -1397,10 +1449,10 @@ local TRIGGER_ATTR = "GDApplyStage" -- contains "Stage" -> matches 0562.lua:1004
 -- stages, not a hard-coded 1.
 local OWNED_ATTRS = {
 	"StockHorsepower", "StockWeight", "BaseRedline", "BasePeakRPM",
-	"TireStage", "BrakeStage", "WeightStage", "FuelStage", "DrivetrainStage",
+	"TireStage", "BrakeStage", "PBrakeStage", "WeightStage", "FuelStage", "DrivetrainStage",
 	"FrontRideHeight", "RearRideHeight", "FrontCamber", "RearCamber",
 	"FrontWheelOffset", "RearWheelOffset",
-	"ExhaustLow", "ExhaustMid", "ExhaustHigh", "ExhaustMuffler", "BackfireStage",
+	"ExhaustLow", "ExhaustMid", "ExhaustHigh", "ExhaustMuffler", "BackfireStage", "LaunchRPM",
 }
 
 function Tune.snapshotAttrs(sess)
@@ -1430,7 +1482,11 @@ function Tune.captureStock(sess)
 	Config.data.stock = Config.data.stock or {}
 	local saved = Config.data.stock[sess.type]
 	local car, tune = sess.car, sess.tune
-	if type(saved) == "table" and saved.hp then
+	-- A model we have not applied to yet still carries the game's own numbers,
+	-- so it beats the saved copy: a game update can rebalance a car. Once our
+	-- trigger is on the model only the saved copy is stock.
+	local touched = car:GetAttribute(TRIGGER_ATTR) ~= nil
+	if type(saved) == "table" and saved.hp and (touched or sess.stock) then
 		sess.stock = U.copy(saved)
 		return
 	end
@@ -1447,15 +1503,57 @@ function Tune.captureStock(sess)
 		upThresh = tune.AutoUpThresh or -200,
 		dnThresh = tune.AutoDownThresh or 1400,
 		idleThrottle = tune.IdleThrottle or 3,
-		fRide = tune.FSusLength or 2,
-		rRide = tune.RSusLength or 2,
-		fCam = tonumber(car:GetAttribute("DefaultFCamber")) or tune.FCamber or 0,
-		rCam = tonumber(car:GetAttribute("DefaultRCamber")) or tune.RCamber or 0,
+		fRide = tonumber(car:GetAttribute("FrontRideHeight")) or tune.FSusLength or 2,
+		rRide = tonumber(car:GetAttribute("RearRideHeight")) or tune.RSusLength or 2,
+		fCam = tonumber(car:GetAttribute("FrontCamber")) or tonumber(car:GetAttribute("DefaultFCamber")) or tune.FCamber or 0,
+		rCam = tonumber(car:GetAttribute("RearCamber")) or tonumber(car:GetAttribute("DefaultRCamber")) or tune.RCamber or 0,
 	}
 	Config.data.stock[sess.type] = U.copy(sess.stock)
 	Config.save()
 	log(("tune: stock captured for %s hp=%.0f redline=%d peak=%d")
 		:format(sess.type, sess.stock.hp, sess.stock.redline, sess.stock.peak))
+end
+
+-- Same test as the game's TuningPowertrain.IsElectricOnly (0822.lua:7-14).
+-- TuningApplier leaves redline, weight and fuel alone on these cars.
+function Tune.electricOnly(tune)
+	if tune.Electric ~= true then
+		return false
+	end
+	local h = tune.Hybrid
+	return not (tune.Engine == true and type(h) == "table" and h.Enabled == true)
+end
+
+-- TuningApplier refuses a car until EngineStage, TurboStage and BrakeStage all
+-- exist (0112.lua:339-352). Limited cars arrive with none, so seed the stages
+-- the car was BUILT with. A flat 1 would strip a factory turbo: stage 1 means
+-- "no turbo" unless it equals StockTurboStage (0801.lua:107-125).
+function Tune.seedStages(sess)
+	local car, tune = sess.car, sess.tune
+	local seeded = false
+	local function seed(name, v)
+		if car:GetAttribute(name) == nil then
+			car:SetAttribute(name, v)
+			seeded = true
+		end
+	end
+	if car:GetAttribute("StockTurboStage") == nil then
+		local turbos, supers = tonumber(tune.Turbochargers) or 0, tonumber(tune.Superchargers) or 0
+		if Tune.electricOnly(tune) then
+			turbos, supers = 0, 0
+		end
+		seed("StockTurboStage", turbos >= 2.5 and 4 or turbos >= 1.5 and 3 or turbos > 0 and 2 or 1)
+		seed("StockSuperchargerStage", supers > 0 and (turbos > 0 and 3 or 2) or 1)
+		seed("StockTurbochargers", turbos)
+		seed("StockSuperchargers", supers)
+		seed("StockBoostPSI", (tonumber(tune.T_Boost) or 0) * turbos + (tonumber(tune.S_Boost) or 0) * supers)
+	end
+	seed("EngineStage", 1)
+	seed("TurboStage", car:GetAttribute("StockTurboStage") or 1)
+	seed("SuperchargerStage", car:GetAttribute("StockSuperchargerStage") or 1)
+	if seeded then
+		log("tune: seeded stock stage attributes for " .. sess.type)
+	end
 end
 
 -- Resolve a normalised profile into concrete attribute values for THIS car.
@@ -1476,12 +1574,17 @@ function Tune.resolve(sess, prof)
 	-- number sets how much of each gear has to be used before it will shift.
 	-- Stock is 6600 of 8000 = 82.5% of redline. shiftBias +1 used to push it
 	-- to ~96.5%, which means every gear must be run to within a whisker of
-	-- the limiter -- and in the tall gears that speed is past the 400 km/h
+	-- the limiter -- and in the tall gears that speed can be past the speed
 	-- brake, so the shift never comes. Cap it at 88% of redline.
 	local upThresh = st.upThresh + U.clamp(prof.shiftBias or 0, -1, 1) * math.max(redline - peak, 100) * 0.85
 	local maxShift = redline * 0.88
 	if peak + upThresh > maxShift then
 		upThresh = maxShift - peak
+	end
+	if Tune.electricOnly(sess.tune) then
+		redline = tonumber(sess.tune.Redline) or redline
+		peak = tonumber(sess.tune.PeakRPM) or peak
+		upThresh = st.upThresh
 	end
 
 	local r = {
@@ -1498,12 +1601,11 @@ function Tune.resolve(sess, prof)
 end
 
 -- Stage 6-8: pin TireGripMult past the applier's {1,1.2,1.4,1.6,1.8} stage
--- table (0255.lua:345). The applier's enforcePhysicalSuspension rewrites the
--- attribute to the stage value on every settle (0255.lua:614-618), so the pin
--- re-asserts on each of those writes. DynamicGrip multiplies the attribute
--- into wheel friction every Heartbeat (0309.lua:184-191) -- no per-frame work
--- of ours, nothing replicates. Client SetAttribute does not replicate.
-local GRIP_STAGES = { 1, 1.2, 1.4, 1.6, 1.8, 2.5, 3.0, 3.5 }
+-- table. The applier rewrites the attribute to the stage value on every
+-- suspension settle, so the pin re-asserts on each of those writes. DynamicGrip
+-- multiplies it into a constant wheel friction of 0.66 (0236.lua); the engine
+-- caps friction at 2, so anything past ~3.0x adds nothing.
+local GRIP_STAGES = { 1, 1.2, 1.4, 1.6, 1.8, 2.2, 2.6, 3.0 }
 
 local function gripMultFor(prof)
 	-- 0 = off (stage 1-5 path), 6..8 = override stages
@@ -1544,7 +1646,10 @@ function Tune.apply(sess, prof, why)
 	-- arrive with no stages at all, so prove the hook exists and seed stock stage
 	-- 1 inside the normal batched write. An unhooked car remains a hard stop.
 	local held = applierConnections(sess.car)
-	if sess.car:GetAttribute("EngineStage") == nil and #held == 0 then
+	-- No Connection.Script on some executors: an owned car is hooked anyway,
+	-- because TuningApplier hooks every owned car it sees added.
+	local mine = tonumber(sess.car:GetAttribute("OwnerUserId")) == LP.UserId
+	if sess.car:GetAttribute("EngineStage") == nil and #held == 0 and not mine then
 		Tune.setState("NO APPLIER",
 			"this car has no EngineStage attribute and no TuningApplier connection. Power, gearing, stance and exhaust cannot apply.")
 		return false
@@ -1555,6 +1660,7 @@ function Tune.apply(sess, prof, why)
 	end
 	Tune.captureStock(sess)
 	Tune.snapshotAttrs(sess)
+	sess.gears = math.max(#sess.tune.Ratios - 2, 1) -- an engine swap changes it
 	local r = Tune.resolve(sess, prof)
 	r.ratios = Trans.plan(sess, prof)
 	Trans.fit(sess, r)
@@ -1571,11 +1677,7 @@ function Tune.apply(sess, prof, why)
 	end
 
 	local writeOk, writeErr = pcall(function()
-		if car:GetAttribute("EngineStage") == nil then
-			car:SetAttribute("EngineStage", 1)
-			car:SetAttribute("TurboStage", 1)
-			log("tune: seeded stock stage attributes for " .. sess.type)
-		end
+		Tune.seedStages(sess)
 		-- non-trigger inputs (ignored by the applier's filter, 0562.lua:995)
 		car:SetAttribute("StockHorsepower", r.baseHP)
 		car:SetAttribute("StockWeight", r.weight)
@@ -1584,6 +1686,8 @@ function Tune.apply(sess, prof, why)
 		-- trigger inputs
 		car:SetAttribute("TireStage", math.floor(U.clamp(prof.tireStage or 3, 1, 5)))
 		car:SetAttribute("BrakeStage", math.floor(U.clamp(prof.brakeStage or 3, 1, 5)))
+		local hb = math.floor(U.clamp(tonumber(prof.handbrake) or 0, 0, 5))
+		car:SetAttribute("PBrakeStage", hb > 0 and hb or sess.origAttrs.PBrakeStage)
 		car:SetAttribute("WeightStage", math.floor(U.clamp(prof.weightStage or 1, 1, 5)))
 		car:SetAttribute("FuelStage", math.floor(U.clamp(prof.fuelStage or 1, 1, 3)))
 		car:SetAttribute("DrivetrainStage", math.floor(U.clamp(prof.drivetrain or 1, 1, 4)))
@@ -1601,6 +1705,10 @@ function Tune.apply(sess, prof, why)
 		car:SetAttribute("ExhaustMuffler", math.floor(U.clamp(tonumber(e.muffler) or 1, 1, 3)))
 		local backfireStage = math.floor(U.clamp(tonumber(e.backfire) or 1, 1, 5))
 		car:SetAttribute("BackfireStage", backfireStage)
+		-- two-step limiter speed; the applier clamps it to 2500..redline-500
+		-- and only uses it on backfire modes 2 and 4 (0112.lua:603-619)
+		local launchRpm = math.floor(tonumber(e.launchRpm) or 0)
+		car:SetAttribute("LaunchRPM", launchRpm > 0 and launchRpm or sess.origAttrs.LaunchRPM)
 		if backfireStage == 5 then
 			for _, descendant in ipairs(car:GetDescendants()) do
 				if descendant:IsA("ParticleEmitter") and descendant.Name:sub(1, 4) == "BFX_" then
@@ -1686,9 +1794,15 @@ function Tune.verify(sess, prof, r)
 	local tune = sess.tune
 	local liveHP = tonumber(tune.Horsepower) or 0
 	local liveRed = tonumber(tune.Redline) or 0
-	if r.baseHP > 0 then
-		sess.stageMult = liveHP / r.baseHP -- re-measure from live effect
+	-- An engine swap makes the applier start from the swap's own power and
+	-- ignore StockHorsepower (0112.lua ApplyEngineSwapClient), so the stage
+	-- product has to be measured against the base it really used.
+	local usedBase = tonumber(sess.car:GetAttribute("BaseHorsepower")) or r.baseHP
+	local swapped = r.baseHP > 0 and math.abs(usedBase - r.baseHP) / r.baseHP > 0.02
+	if usedBase > 0 then
+		sess.stageMult = liveHP / usedBase -- re-measure from live effect
 	end
+	sess.hpBase = swapped and usedBase or sess.stock.hp
 	sess.liveHP = liveHP
 
 	if liveRed < r.redline - 1 or liveRed > r.redline + 500 then
@@ -1729,20 +1843,14 @@ function Tune.verify(sess, prof, r)
 	tune.AutoUpThresh = r.upThresh
 	tune.AutoDownThresh = r.dnThresh
 
-	-- If the player owns an engine swap, applyEngineSwapClient forces
-	-- BaseHorsepower = swap.Power and ignores StockHorsepower entirely
-	-- (0562.lua:202), so the staged value lands short. Correct it once, here,
-	-- on the live Tune table: RefreshTuneCache re-reads Horsepower every
-	-- Heartbeat (0026.lua:648) and the curve rebuild below is what carries it
-	-- to the wheels. One write, from the one owner, never a loop.
-	local want = r.baseHP * (sess.stageMult or 1)
-	if want > 0 and math.abs(liveHP - want) / want > 0.02 then
-		log(("tune: horsepower %.0f -> %.0f (applier ignored StockHorsepower)"):format(liveHP, want))
+	-- With a swap the power slider has not landed yet. One write on the live
+	-- table; Drive rebuilds its curves from it on the next Heartbeat.
+	local want = swapped and liveHP * math.max(0.1, prof.powerMult or 1) or liveHP
+	sess.hpCorrected = swapped
+	if swapped then
+		log(("tune: engine swap base %.0f; horsepower %.0f -> %.0f"):format(usedBase, liveHP, want))
 		tune.Horsepower = want
 		liveHP = want
-		sess.hpCorrected = true
-	else
-		sess.hpCorrected = false
 	end
 
 	-- Idle creep has to be scaled back by the same factor the power went up.
@@ -1765,7 +1873,7 @@ function Tune.verify(sess, prof, r)
 		end
 	end
 	local powerK = 1
-	local stockLive = st.hp * (sess.stageMult or 1)
+	local stockLive = sess.hpBase * (sess.stageMult or 1)
 	if stockLive > 0 then
 		powerK = math.max(liveHP / stockLive, 1)
 	end
@@ -1781,24 +1889,23 @@ function Tune.verify(sess, prof, r)
 		Audio.applyRpmScale(liveRed / sess.stock.redline)
 	end
 
-	-- Live apply must hit Drive's precomputed tables. If bind raced Drive init,
-	-- sess.drv is nil and a rebuild would no-op the real power change.
-	if not DriveHook.ensure(sess, 1.5) then
-		Tune.setState("ERROR", "power tables not rebuilt: " .. tostring(sess.drvErr))
-		return
-	end
-
-	-- A rebuild writes clean stock curves, so any live surge is gone with it.
+	-- A rebuild writes clean curves, so any live surge is gone with it. The
+	-- game also rebuilds on its own, so a missing hook costs nitrous, not power.
 	Nitro.forget()
-	local rebuilt, rerr = DriveHook.rebuild(sess)
-	if not rebuilt then
-		Tune.setState("ERROR", "power tables not rebuilt: " .. tostring(rerr))
-		return
+	local hookNote = ""
+	if not DriveHook.ensure(sess, 1.5) then
+		hookNote = "  (nitrous unavailable: " .. tostring(sess.drvErr) .. ")"
+	else
+		local rebuilt, rerr = DriveHook.rebuild(sess)
+		if not rebuilt then
+			Tune.setState("ERROR", "power tables not rebuilt: " .. tostring(rerr))
+			return
+		end
 	end
 
 	sess.applied = U.copy(prof)
 	Config.setProfile(sess.type, prof)
-	Tune.setState("READY", ("%.0f HP @ %d rpm"):format(liveHP, liveRed))
+	Tune.setState("READY", ("%.0f HP @ %d rpm%s"):format(liveHP, liveRed, hookNote))
 end
 
 -- Restore Stock: put every value we touched back and let the game re-apply
@@ -1828,6 +1935,11 @@ function Tune.restore(sess, keepProfile)
 		for _, name in ipairs(OWNED_ATTRS) do
 			car:SetAttribute(name, snap[name])
 		end
+		-- a car that arrived without stages still needs these for the applier
+		-- to run at all, and a nil camber is read as 0 rather than as built
+		if snap.BrakeStage == nil then car:SetAttribute("BrakeStage", 1) end
+		if snap.FrontCamber == nil then car:SetAttribute("FrontCamber", st.fCam) end
+		if snap.RearCamber == nil then car:SetAttribute("RearCamber", st.rCam) end
 		for i = 1, sess.gears do
 			car:SetAttribute("GearRatio_" .. i, snap["GearRatio_" .. i])
 		end
@@ -1879,15 +1991,14 @@ end
 --==========================================================================
 -- AeroController -- single owner of drag and downforce
 --
--- Two independent client drag systems exist:
---   * A-Chassis Aerodynamics writes opposing drag at speed^2 * 0.018333
---     and world-down force transformed into each part's local frame every
---     Heartbeat (0030.lua:15-31).
---   * AeroDrag removes speed above 400 km/h (0133.lua:58-64).
--- Disabling Aerodynamics wholesale would remove downforce with the drag, so
--- instead its connection is disabled and this controller writes the same
--- three forces with a user multiplier on each. One writer, no pinning race,
--- identical math. Both connections are re-enabled on unload.
+-- Two client drag systems exist (2026-12-29 dumps):
+--   * A-Chassis Aerodynamics, per car: drag = speed^2 * coef/30 with coef from
+--     the PerformanceDragCoefficient attribute (default 2), downforce
+--     speed/300 * 200 front and 350 rear, all raw world-space forces.
+--   * AeroDrag removes speed above 560 km/h. The game ships it disabled.
+-- Normally the Aerodynamics connection is disabled and this controller writes
+-- the same three forces with a multiplier on each: one writer. If that handler
+-- cannot be taken over, drag still works through the attribute it reads.
 --==========================================================================
 local Aero = {}
 Aero.dragMult = 1
@@ -1897,6 +2008,7 @@ Aero.limiter = true
 Aero.held = {}
 Aero.conn = nil
 Aero.parts = nil
+Aero.downErr = nil
 
 local function grabConnections(pred)
 	if type(getconnections) ~= "function" then
@@ -1917,14 +2029,8 @@ local function grabConnections(pred)
 	return out
 end
 
--- The 400 km/h brake is StarterPlayerScripts.AeroDrag, a LocalScript whose
--- only job is that brake (0483.lua:29-66), so disabling the script is rung 4
--- of the ladder: a purely local limiter, nothing replicates.
---
--- The old path matched connections on Connection.Script, which Potassium
--- leaves nil for game-owned connections. It found nothing every time and
--- still logged "disabled", so the brake was live while the panel said it was
--- off -- and the gearbox was planned against a ceiling that did not exist.
+-- The speed brake is StarterPlayerScripts.AeroDrag, a LocalScript whose only
+-- job is that brake, so disabling the script is a purely local change.
 local function aeroDragScript()
 	local ps = LP:FindFirstChild("PlayerScripts")
 	local s = ps and ps:FindFirstChild("AeroDrag")
@@ -1958,105 +2064,132 @@ function Aero.setLimiter(on)
 	end
 	Aero.held.limiter = nil
 
+	-- What the game shipped decides whether there is a brake to speak of. We
+	-- never switch on a script the game itself has disabled.
+	local scr = aeroDragScript()
+	Aero.shippedOff = scr == nil or scr.Disabled == true
+	if Aero.shippedOff then
+		Limits.limiterActive = false
+		log("aero: the game's speed brake is switched off by the game")
+		return
+	end
 	if Aero.limiter then
 		Limits.limiterActive = true
-		log("aero: 400 km/h limiter left enabled")
+		log("aero: 560 km/h speed brake left enabled")
 		return
 	end
 
 	local killed = false
-	local scr = aeroDragScript()
-	if scr and setScriptDisabled(scr, true) then
+	if setScriptDisabled(scr, true) then
 		Aero.held.limiterScript = scr
 		killed = true
-		log("aero: 400 km/h limiter disabled (AeroDrag LocalScript)")
+		log("aero: 560 km/h speed brake disabled (AeroDrag LocalScript)")
 	end
 	if not killed then
 		-- fallback for executors that do populate Connection.Script
-		local found = grabConnections(function(s)
-			return s.Name == "AeroDrag"
+		local found = grabConnections(function(c)
+			return c.Name == "AeroDrag"
 		end)
 		for _, c in ipairs(found) do
 			pcall(function() c:Disable() end)
 		end
 		Aero.held.limiter = found
 		killed = #found > 0
-		if killed then
-			log(("aero: 400 km/h limiter disabled (%d connection(s))"):format(#found))
-		end
 	end
 	if not killed then
-		log("aero: 400 km/h limiter NOT disabled -- no handle; gearing stays under the wall")
+		log("aero: speed brake NOT disabled -- no handle; gearing stays under the wall")
 	end
 	Limits.limiterActive = not killed
 end
 
+-- The force parts sit in Body["Hinge (Body)"] on current cars and directly in
+-- Body on the older layout.
+local function aeroHolder(car)
+	local body = car:FindFirstChild("Body")
+	if not body then
+		return nil
+	end
+	local front = body:FindFirstChild("DownforceF", true)
+	local holder = front and front.Parent
+	if not holder then
+		return nil
+	end
+	for _, name in ipairs({ "Drag", "DownforceF", "DownforceR" }) do
+		local part = holder:FindFirstChild(name)
+		local force = part and part:FindFirstChild("T")
+		if not (force and force:IsA("VectorForce")) then
+			return nil
+		end
+	end
+	return holder
+end
+
+local DRAG_ATTR = "PerformanceDragCoefficient"
+local DRAG_DEFAULT = 2
+
+-- Attribute path, used only while the game's own handler keeps running.
+function Aero.refresh()
+	local h = Aero.held.coef
+	if h and h.car.Parent then
+		h.car:SetAttribute(DRAG_ATTR, h.base * Aero.dragMult)
+	end
+end
+
 function Aero.bind(sess)
 	Aero.unbind()
-	local body = sess.car:FindFirstChild("Body")
-	if not body then
-		Aero.err = "car has no Body part"
-		return false
-	end
-	local drag = body:FindFirstChild("Drag")
-	local dF = body:FindFirstChild("DownforceF")
-	local dR = body:FindFirstChild("DownforceR")
-	if not (drag and drag:FindFirstChild("T") and dF and dF:FindFirstChild("T")
-		and dR and dR:FindFirstChild("T")) then
+	Aero.err, Aero.downErr = nil, nil
+	local car = sess.car
+	local holder = aeroHolder(car)
+	if not holder then
 		Aero.err = "aero force objects missing on this car"
+		Aero.downErr = Aero.err
 		log("aero: " .. Aero.err)
 		return false
 	end
-	Aero.parts = {
-		sess = sess,
-		seat = sess.car:FindFirstChild("DriveSeat") or sess.seat,
-		dragPart = drag,
-		dfPart = dF,
-		drPart = dR,
-		dragT = drag.T,
-		dfT = dF.T,
-		drT = dR.T,
-		wind = drag:FindFirstChild("Wind"),
-		body = drag:FindFirstChild("Body"),
-	}
-	Aero.err = nil
 
 	-- take ownership: disable the game's Aerodynamics handler for THIS car
-	local found = grabConnections(function(s)
-		return s.Name == "Aerodynamics" and s:IsDescendantOf(sess.gui)
+	local found = grabConnections(function(c)
+		return c.Name == "Aerodynamics" and c:IsDescendantOf(sess.gui)
 	end)
+	if #found == 0 then
+		Aero.held.coef = { car = car, base = tonumber(car:GetAttribute(DRAG_ATTR)) or DRAG_DEFAULT }
+		Aero.downErr = "the game's downforce handler could not be taken over"
+		Aero.refresh()
+		log("aero: drag through " .. DRAG_ATTR .. "; " .. Aero.downErr)
+		return true
+	end
 	for _, c in ipairs(found) do
 		pcall(function() c:Disable() end)
 	end
 	Aero.held.aero = found
-	if #found == 0 then
-		Aero.err = "could not take over Aerodynamics; drag controls inactive"
-		log("aero: " .. Aero.err)
-		Aero.parts = nil
-		return false
-	end
+	Aero.parts = {
+		car = car,
+		seat = car:FindFirstChild("DriveSeat") or sess.seat,
+		dragT = holder.Drag.T,
+		dfT = holder.DownforceF.T,
+		drT = holder.DownforceR.T,
+		wind = holder.Drag:FindFirstChild("Wind"),
+		body = holder.Drag:FindFirstChild("Body"),
+	}
 
 	Aero.conn = RunService.Heartbeat:Connect(function()
 		local p = Aero.parts
 		if not p or not p.seat or not p.seat.Parent then
 			return
 		end
-		-- Aerodynamics drives the wind and body-drag sounds at speed/500
-		-- (0010.lua:16-17), which is volume 1.0 at ~500 studs/s and gets
-		-- brutal once EchoZone switches AmbientReverb to ParkingLot in a
-		-- tunnel (0492.lua:34-60). We own this handler now, so these two are
-		-- scaled by the vehicle/engine level instead of running wide open.
-		local spd = p.seat.Velocity.Magnitude
+		local velocity = p.seat.AssemblyLinearVelocity
+		local spd = velocity.Magnitude
+		-- The game runs the wind and body sounds at speed/500. We own the
+		-- handler now, so they follow the vehicle level.
 		local vol = spd / 500 * Aero.windLevel
 		if p.wind then p.wind.Volume = vol end
 		if p.body then p.body.Volume = vol end
-		local velocity = p.seat.AssemblyLinearVelocity
-		local worldDown = Vector3.new(0, spd / -300 * Aero.downMult, 0)
-		p.dfT.Force = p.dfPart.CFrame:VectorToObjectSpace(worldDown * 125)
-		p.drT.Force = p.drPart.CFrame:VectorToObjectSpace(worldDown * 150)
+		local down = -(spd / 300) * Aero.downMult
+		p.dfT.Force = Vector3.new(0, down * 200, 0)
+		p.drT.Force = Vector3.new(0, down * 350, 0)
 		if spd > 0.5 then
-			local worldDrag = -velocity.Unit * spd * spd * 0.018333333333333333 * Aero.dragMult
-			p.dragT.Force = p.dragPart.CFrame:VectorToObjectSpace(worldDrag)
+			local coef = tonumber(p.car:GetAttribute(DRAG_ATTR)) or DRAG_DEFAULT
+			p.dragT.Force = -velocity.Unit * spd * spd * (coef / 30) * Aero.dragMult
 		else
 			p.dragT.Force = Vector3.zero
 		end
@@ -2070,19 +2203,13 @@ function Aero.unbind()
 		pcall(function() Aero.conn:Disconnect() end)
 		Aero.conn = nil
 	end
-	local p = Aero.parts
+	-- The game's handler rewrites all three forces on its next Heartbeat.
 	Aero.parts = nil
-	-- hand the forces back exactly as the game would next frame
-	if p then
-		pcall(function()
-			local spd = p.seat and p.seat.Parent and p.seat.Velocity.Magnitude or 0
-			local velocity = p.seat and p.seat.Parent and p.seat.AssemblyLinearVelocity or Vector3.zero
-			p.dfT.Force = p.dfPart.CFrame:VectorToObjectSpace(Vector3.new(0, spd / -300 * 125, 0))
-			p.drT.Force = p.drPart.CFrame:VectorToObjectSpace(Vector3.new(0, spd / -300 * 150, 0))
-			p.dragT.Force = spd > 0.5
-				and p.dragPart.CFrame:VectorToObjectSpace(-velocity.Unit * spd * spd * 0.018333333333333333)
-				or Vector3.zero
-		end)
+	local h = Aero.held.coef
+	Aero.held.coef = nil
+	if h and h.car.Parent then
+		-- the game keeps its last non-nil value, so restore a number, not nil
+		pcall(function() h.car:SetAttribute(DRAG_ATTR, h.base) end)
 	end
 	for _, c in ipairs(Aero.held.aero or {}) do
 		pcall(function() c:Enable() end)
@@ -2100,7 +2227,8 @@ function Aero.restoreAll()
 		pcall(function() c:Enable() end)
 	end
 	Aero.held.limiter = nil
-	Limits.limiterActive = true
+	local scr = aeroDragScript()
+	Limits.limiterActive = scr ~= nil and not scr.Disabled
 end
 
 --==========================================================================
@@ -2140,6 +2268,7 @@ Guard.rescues = 0
 Guard.status = "off"
 Guard.conns = {}
 Guard.suppressed = {}
+Guard.ghosted = {}   -- traffic model -> true while WE hold its RaceGhost flag
 Guard.crashLocal = nil
 Guard.NAMES = { "TrafficCollisionFront", "TrafficCollisionRear", "TrafficCollisionLeft", "TrafficCollisionRight" }
 
@@ -2147,7 +2276,7 @@ local G_MARGIN = 4.0
 local G_LEAD_TIME = 0.18
 local G_CLEAR_DIST = 130
 local G_MIN_KMH = 62             -- the game only tests above 70 (0481.lua:279)
-local KMH_PER_STUD = 0.5631499999999999
+local KMH_PER_STUD = U.KMH_PER_STUD
 local CRASH_FACTOR = 0.15        -- 0481.lua:281
 local CRASH_TOL = 0.025
 
@@ -2160,7 +2289,32 @@ local function aabbExtent(rel, halfSize)
 	)
 end
 
+-- TrafficImpactController (0356.lua:241, England map) shoves the car by plain
+-- box math on CoreHitbox and never looks at CanQuery. It skips a model whose
+-- RaceGhost attribute is true, the game's own flag for ghosted race traffic.
+-- A client attribute write is local. A flag the game set is never touched.
+local function ghostHold(model)
+	if Guard.ghosted[model] or model:GetAttribute("RaceGhost") ~= nil then
+		return
+	end
+	Guard.ghosted[model] = true
+	pcall(function() model:SetAttribute("RaceGhost", true) end)
+end
+
+local function ghostDrop(model)
+	if not Guard.ghosted[model] then
+		return
+	end
+	Guard.ghosted[model] = nil
+	if model.Parent then
+		pcall(function() model:SetAttribute("RaceGhost", nil) end)
+	end
+end
+
 local function guardRestoreAll()
+	for model in pairs(Guard.ghosted) do
+		ghostDrop(model)
+	end
 	for part, originalCanQuery in pairs(Guard.suppressed) do
 		if typeof(part) == "Instance" and part.Parent then
 			pcall(function() part.CanQuery = originalCanQuery end)
@@ -2472,6 +2626,12 @@ function Guard.applyTo()
 		-- distance-based restore: a suppressed part is invisible to queries,
 		-- so it is tracked by position, never by a timer that can expire
 		-- while still in contact
+		for model in pairs(Guard.ghosted) do
+			local hb = model:FindFirstChild("CoreHitbox")
+			if not (model.Parent and hb) or (hb.Position - pos).Magnitude > G_CLEAR_DIST then
+				ghostDrop(model)
+			end
+		end
 		for part, orig in pairs(Guard.suppressed) do
 			if not (typeof(part) == "Instance" and part.Parent) then
 				Guard.suppressed[part] = nil
@@ -2514,6 +2674,7 @@ function Guard.applyTo()
 				end
 				-- inside the guarded volume?
 				if dx <= hx + ext.X and dy <= hy + ext.Y and dz <= hz + ext.Z then
+					ghostHold(m)
 					if Guard.suppressed[hb] == nil then
 						Guard.suppressed[hb] = hb.CanQuery
 						pcall(function() hb.CanQuery = false end)
@@ -2841,20 +3002,14 @@ end
 --==========================================================================
 -- StreamAhead -- keep the road in front of us loaded
 --
--- Workspace.StreamingEnabled = true, StreamingMinRadius 512,
--- FallenPartsDestroyHeight = -2000 (properties.txt), and no script in this
--- game ever calls RequestStreamingAroundPosition. Above ~200 MPH the car
--- crosses the guaranteed radius in under a second and arrives on road that has
--- not streamed in: the wheels find no ground and every part that passes -2000
--- studs is destroyed. The game's 400 km/h AeroDrag brake (0483.lua:58-64) is
--- what normally prevents that and the fast presets disable it. Full write-up:
--- GHOST_DRIVER.md, "Falling out of the map at a highway race start".
+-- Workspace.StreamingEnabled = true, StreamingMinRadius 512 (live read
+-- 2026-12-29). At speed the car reaches road that has not streamed in, the
+-- wheels find no ground and the car drops out of the map.
 --
--- Player:RequestStreamingAroundPosition is the first-party client API for
--- exactly this case. It asks for the same radii around a point we are about
--- to reach instead of the point we are at. Rung 1 of the ladder: no game
--- remote, no game code touched, nothing to restore on unload -- the client
--- already requests streaming implicitly every time it moves.
+-- Player:RequestStreamAroundAsync is the first-party call, and the game uses
+-- it itself (StreamingSafety, 0110.lua). Builds up to .53 called
+-- "RequestStreamingAroundPosition", which is not a member of Player: every
+-- request failed inside its pcall and no road was ever prefetched.
 --==========================================================================
 local Stream = {}
 Stream.last = 0
@@ -2863,17 +3018,36 @@ Stream.lastLog = 0
 Stream.retryAt = 0
 Stream.status = "idle"
 
-Stream.MIN_STUDS = 150     -- ~52 MPH; below this the stock radius is plenty
+Stream.MIN_STUDS = 150     -- ~74 MPH; below this the stock radius is plenty
 Stream.LEAD_TIME = 3.0     -- seconds of road requested as a corridor
 Stream.MAX_LEAD = 2000     -- enough for >300 MPH without targeting off-map
-Stream.RATE = 0.25         -- 4 Hz
+Stream.RATE = 0.5          -- 2 Hz
+Stream.TIMEOUT = 4         -- seconds each request may take
+Stream.MAX_INFLIGHT = 6
+Stream.inflight = 0
+
+-- The call yields until the area is in, so each one gets its own thread.
+local function streamRequest(pos)
+	if Stream.inflight >= Stream.MAX_INFLIGHT then
+		return
+	end
+	Stream.inflight = Stream.inflight + 1
+	Stream.requests = Stream.requests + 1
+	task.spawn(function()
+		local ok, err = pcall(function()
+			LP:RequestStreamAroundAsync(pos, Stream.TIMEOUT)
+		end)
+		Stream.inflight = Stream.inflight - 1
+		if not ok then
+			Stream.failed = tostring(err)
+		end
+	end)
+end
 
 function Stream.step()
-	-- With the 400 km/h brake gone, prefetch is not optional: the dump proves
-	-- only 512 guaranteed studs around the player. A saved OFF previously let
-	-- the car outrun the road while every other fast setting resumed ON.
-	if Config.data.streamAhead == false and Limits.limiterActive then
-		Stream.status = "off (speed brake on)"
+	-- Forced on only when WE removed the game's speed brake.
+	if Config.data.streamAhead == false and not Aero.held.limiterScript then
+		Stream.status = "off"
 		return
 	end
 	local now = os.clock()
@@ -2901,21 +3075,19 @@ function Stream.step()
 		return
 	end
 	local origin, direction = seat.Position, vel.Unit
-	local ok = pcall(function()
-		-- One far request can leave an unloaded gap between the stock radius and
-		-- its target radius. Three points overlap into a continuous road corridor.
-		LP:RequestStreamingAroundPosition(origin + direction * lead * 0.35)
-		LP:RequestStreamingAroundPosition(origin + direction * lead * 0.68)
-		LP:RequestStreamingAroundPosition(origin + direction * lead)
-	end)
-	if not ok then
+	if Stream.failed then
 		Stream.status = "request failed; retrying"
 		Stream.retryAt = now + 2
-		log("stream: RequestStreamingAroundPosition failed; retry in 2s")
+		log("stream: RequestStreamAroundAsync failed: " .. Stream.failed)
+		Stream.failed = nil
 		return
 	end
+	-- One far request can leave an unloaded gap between the stock radius and
+	-- its target. Three points overlap into a continuous road corridor.
+	streamRequest(origin + direction * lead * 0.35)
+	streamRequest(origin + direction * lead * 0.68)
+	streamRequest(origin + direction * lead)
 	Stream.retryAt = 0
-	Stream.requests = Stream.requests + 3
 	Stream.status = ("prefetching corridor %.0f studs ahead at %.0f MPH"):format(lead, U.mph(speed))
 	if now - Stream.lastLog > 30 then
 		Stream.lastLog = now
@@ -2926,103 +3098,349 @@ end
 --==========================================================================
 -- AudioController
 --
--- Engine audio is NOT mixed per-sound: EngineAudio.ApplyTelemetry rewrites
--- every layer Volume every frame (0207.lua:184-254), so any per-sound write
--- would be overwritten and any base-tracking would read our own value back --
--- exactly the feedback bug in the old gd.lua. Instead the car's sound config
--- table is edited: DriverAudio reads config.MasterVolume every frame
--- (0205.lua:459) and EngineAudio holds a direct reference to each layer's
--- config subtable as .Data (0207.lua:113-121), so editing the required table
--- is the supported single-writer path.
+-- (Every citation here is the 2026-12-29 dump.)
 --
--- Redline scaling: layer windows and PitchRef are authored for the stock rev
--- range (0204.lua:9-57 tops out at 8200 for a 8000 redline). Every window and
--- pitch reference is scaled by ONE factor k = newRedline / stockRedline, so
--- the engine keeps its authored shape at any redline instead of pinning
--- PlaybackSpeed against the 2.5 clamp (0207.lua:212).
+-- ENGINE. EngineAudio.ApplyTelemetry (0221.lua) rewrites every layer's Volume
+-- and PlaybackSpeed each frame from a config table, so those sounds are never
+-- written directly. The tables are edited instead:
+--   * CarConfigs.<name>: DriverAudio (0219.lua) multiplies by MasterVolume
+--     every frame, so that field carries the level.
+--   * CarConfigsInterior.<name>: the first-person set (0224.lua). Its loudness
+--     already follows the exterior MasterVolume; only its rev windows move.
+-- The live table can be the one named by the car's loader script, by
+-- AC6SoundConfig, or by PreviewSoundConfig (engine swap), and it can change
+-- while driving. All of them are bound, and re-bound when those change.
 --
--- Everything else is an ephemeral multiplier over the game's latest raw
--- write, never a persisted scaled value.
+-- REV RANGE. Layer windows are authored for the stock redline. They are
+-- stretched above idle and left alone at idle, so a raised redline keeps the
+-- engine's shape without dragging the idle sound down. PitchRef is an RPM only
+-- on rev layers; on shift, pop and startup sounds it is a playback speed and
+-- must not be touched.
+--
+-- EVERYTHING ELSE ON A CAR goes through a SoundGroup, not a Volume write: the
+-- tyre script rewrites its Volume all the time, and the exhaust and radio
+-- scripts read theirs back, so our number would end up in their next one.
 --==========================================================================
 Audio = {}
 Audio.bound = nil
-Audio.cfgTable = nil
 Audio.rpmK = 1
 Audio.tracked = {}   -- Sound -> { cat, base, expected, conn }
 Audio.levels = nil   -- points at Config.data.audio
 Audio.AMBIENCE = { Rain = true, Storm = true, DayAmbience = true, NightAmbience = true, RainInterior = true }
+Audio.EVENTS = { PoliceRadio = true, PoliceRadioAmbient = true, PoliceHeartbeat = true }
 Audio.danger = nil
-Audio.carSounds = {}
+Audio.car = nil       -- the car whose sounds sit in the vehicle group
 Audio.carConn = nil
-Audio.otherGroup = nil
-Audio.otherSounds = {} -- Sound -> original SoundGroup
+Audio.cfgConns = {}
+Audio.cfgGen = 0
+Audio.groups = {}     -- level key -> SoundGroup
+Audio.grouped = {}    -- Sound -> { key, original SoundGroup or false }
 
--- DriverAudio resolves its config from ReplicatedStorage.AC6Shared.CarConfigs
--- by the car's AC6SoundConfig attribute, and separately requires the
--- PreviewSoundConfig one when an engine-swap preview is active; ApplyTelemetry
--- is then handed whichever of the two is live (0205.lua:55-62, 200-205, 507).
--- CarConfigsInterior is a DIFFERENT folder used by InteriorAudio, so the
--- lookup is exact, never a recursive name search.
-local function cfgTables(car)
-	local shared = ReplicatedStorage:FindFirstChild("AC6Shared")
-	local folder = shared and shared:FindFirstChild("CarConfigs")
-	if not folder then
-		return {}
+local AUDIO_GROUP = {
+	music = "music",
+	engine = "vehicle",
+	whoosh = "driving", impact = "driving", event = "driving",
+	ui = "environment", ambience = "environment",
+}
+
+local function level(key)
+	return U.clamp(tonumber(Audio.levels[key]) or 0.35, 0, 1)
+end
+
+local function mult(cat)
+	return level(AUDIO_GROUP[cat] or cat)
+end
+
+-- --- engine config tables -------------------------------------------------
+
+-- A game module's first require runs its body on OUR thread and hands it back
+-- without executor identity, so each one gets a throwaway thread.
+local function requireAside(mod)
+	local done, result = false, nil
+	task.spawn(function()
+		local ok, t = pcall(require, mod)
+		result = ok and t or nil
+		done = true
+	end)
+	local deadline = os.clock() + 3
+	while not done and os.clock() < deadline do
+		task.wait()
 	end
-	local out, seen = {}, {}
-	for _, attr in ipairs({ "AC6SoundConfig", "PreviewSoundConfig" }) do
-		local name = car:GetAttribute(attr)
-		if type(name) == "string" and name ~= "" and not seen[name] then
-			seen[name] = true
-			local mod = folder:FindFirstChild(name)
-			if mod and mod:IsA("ModuleScript") then
-				local ok, t = pcall(require, mod)
-				if ok and type(t) == "table" then
-					out[#out + 1] = { name = name, t = t }
+	return type(result) == "table" and result or nil
+end
+
+-- The loader is `DriverAudio(script, "<ConfigName>")`; that name wins over the
+-- attributes for the main sound set. Read from the script's constants.
+local function loaderConfigName(gui, folder)
+	local closureOf = GENV.getscriptclosure
+	if type(closureOf) ~= "function" or not (debug and debug.getconstants) then
+		return nil
+	end
+	for _, scr in ipairs(gui:GetChildren()) do
+		if scr:IsA("LocalScript") and scr.Name:find("Sound", 1, true) then
+			local ok, consts = pcall(function()
+				return debug.getconstants(closureOf(scr))
+			end)
+			if ok and type(consts) == "table" then
+				for _, c in pairs(consts) do
+					if type(c) == "string" and folder:FindFirstChild(c) then
+						return c
+					end
 				end
 			end
 		end
+	end
+	return nil
+end
+
+local function configNames(sess, folder)
+	local out, seen = {}, {}
+	local function add(name)
+		if type(name) == "string" and name ~= "" and not seen[name] then
+			seen[name] = true
+			out[#out + 1] = name
+		end
+	end
+	if sess.soundLoader == nil then
+		sess.soundLoader = loaderConfigName(sess.gui, folder) or false
+	end
+	add(sess.soundLoader)
+	add(sess.car:GetAttribute("AC6SoundConfig"))
+	add(sess.car:GetAttribute("PreviewSoundConfig"))
+	return out
+end
+
+-- Every RPM-valued field of one sound config, as undoable entries.
+-- kind "at" is a point on the rev range, "span" a width, "pitch" a PitchRef.
+function Audio.collectRpm(cfg)
+	local out, seen = {}, {}
+	local function add(t, key, kind, peak)
+		if type(t[key]) == "number" then
+			out[#out + 1] = { t = t, key = key, orig = t[key], kind = kind, peak = peak }
+		end
+	end
+	for name, layer in pairs(cfg) do
+		if type(layer) == "table" and not seen[layer] then
+			seen[layer] = true
+			if name == "ShiftRevPoints" or name == "ShiftRevPointsDown" then
+				for i in ipairs(layer) do
+					add(layer, i, "at")
+				end
+			elseif name == "Backfire" then
+				add(layer, "MinRPM", "at")
+				add(layer, "SplitRPM", "at")
+			elseif name == "EngineDuck" then
+				add(layer, "FromRPM", "at")
+				add(layer, "ToRPM", "at")
+			elseif layer.SoundId then
+				-- All 89 dumped configs: rev layers use 800 and up, shift/pop/
+				-- startup speeds stay below 2. Nothing sits in between.
+				if (tonumber(layer.PitchRef) or 0) > 50 then
+					add(layer, "PitchRef", "pitch", tonumber(layer.PeakRPM))
+				end
+				for _, key in ipairs({ "MinRPM", "PeakRPM", "MaxRPM", "FadeStartRPM", "FadeFullRPM", "FadeFromRPM", "FadeToRPM" }) do
+					add(layer, key, "at")
+				end
+				local whine = layer.Whine
+				if type(whine) == "table" and not seen[whine] then
+					seen[whine] = true
+					add(whine, "RampDown", "at")
+					add(whine, "RampUpFrom", "at")
+					add(whine, "RampUpSpan", "span")
+				end
+			end
+		end
+	end
+	if not cfg.WhineSpeedRef then
+		add(cfg, "WhinePitchRef", "pitch")
 	end
 	return out
 end
 
-function Audio.unbindCar()
+local function restoreConfigs()
 	local bound = Audio.bound
 	Audio.bound = nil
-	Audio.cfgTable = nil
-	if Audio.carConn then
-		pcall(function() Audio.carConn:Disconnect() end)
-		Audio.carConn = nil
-	end
-	for sound in pairs(Audio.carSounds) do
-		Audio.carSounds[sound] = nil
-		Audio.untrack(sound)
-	end
 	for _, b in ipairs(bound or {}) do
 		pcall(function()
-			b.t.MasterVolume = b.saved.MasterVolume
-			for name, orig in pairs(b.saved.layers) do
-				local layer = b.t[name]
-				if type(layer) == "table" then
-					layer.PitchRef = orig.PitchRef
-					layer.MinRPM = orig.MinRPM
-					layer.PeakRPM = orig.PeakRPM
-					layer.MaxRPM = orig.MaxRPM
-				end
+			if b.exterior then b.t.MasterVolume = b.master end
+			for _, e in ipairs(b.rpm) do
+				e.t[e.key] = e.orig
 			end
 		end)
 	end
-	Audio.rpmK = 1
-	log("audio: car sound config restored")
+	return bound ~= nil
 end
 
-local function configDrivenCarSound(sound, car)
+function Audio.applyEngine()
+	local lvl = mult("engine")
+	for _, b in ipairs(Audio.bound or {}) do
+		if b.exterior then
+			b.t.MasterVolume = (b.master or 1) * lvl
+		end
+	end
+	-- the wind and body-drag sounds belong to the vehicle, not to ambience
+	Aero.windLevel = lvl
+end
+
+-- k = live redline / stock redline. Points above idle are stretched so the
+-- stock redline lands on the live one; idle and below stay where they were.
+function Audio.applyRpmScale(k)
+	k = tonumber(k) or 1
+	if k <= 0 then
+		k = 1
+	end
+	Audio.rpmK = k
+	local s = Binder.session
+	local red = s and s.stock and tonumber(s.stock.redline) or 8000
+	for _, b in ipairs(Audio.bound or {}) do
+		local rest = math.min(tonumber(b.t.RestingRPM) or 800, red * 0.5)
+		local slope = math.max((red * k - rest) / (red - rest), 0.1)
+		local function at(rpm)
+			return rpm <= rest and rpm or rest + (rpm - rest) * slope
+		end
+		for _, e in ipairs(b.rpm) do
+			if k == 1 then
+				e.t[e.key] = e.orig
+			elseif e.kind == "span" then
+				e.t[e.key] = e.orig * slope
+			elseif e.kind == "pitch" then
+				-- same playback speed at the layer's peak as before
+				local ref = (e.peak and e.peak > 0) and e.peak or e.orig
+				e.t[e.key] = ref > 0 and e.orig * at(ref) / ref or e.orig
+			else
+				e.t[e.key] = at(e.orig)
+			end
+		end
+	end
+	log(("audio: rev-range factor %.2f applied to layer windows"):format(k))
+end
+
+-- Bind (or re-bind) every config table the live car can be playing from.
+function Audio.bindConfig(sess)
+	Audio.cfgGen = Audio.cfgGen + 1
+	local gen = Audio.cfgGen
+	local shared = ReplicatedStorage:FindFirstChild("AC6Shared")
+	local outside = shared and shared:FindFirstChild("CarConfigs")
+	local inside = shared and shared:FindFirstChild("CarConfigsInterior")
+	local loaded, names = {}, {}
+	for _, name in ipairs(outside and configNames(sess, outside) or {}) do
+		for _, folder in ipairs({ outside, inside }) do
+			local mod = folder and folder:FindFirstChild(name)
+			local t = mod and mod:IsA("ModuleScript") and requireAside(mod)
+			if t and not (table.isfrozen and table.isfrozen(t)) then
+				loaded[#loaded + 1] = { t = t, exterior = folder == outside }
+				names[#names + 1] = name .. (folder == inside and " (interior)" or "")
+			end
+		end
+	end
+	if gen ~= Audio.cfgGen or Binder.session ~= sess then
+		return false -- a newer bind or an unbind won while we were loading
+	end
+	-- Restore first: a table we already hold must be read at its stock values.
+	restoreConfigs()
+	local bound, seen = {}, {}
+	for _, b in ipairs(loaded) do
+		if not seen[b.t] then
+			seen[b.t] = true
+			b.master = rawget(b.t, "MasterVolume")
+			b.rpm = Audio.collectRpm(b.t)
+			bound[#bound + 1] = b
+		end
+	end
+	if #bound == 0 then
+		Audio.cfgErr = "sound config for this car not found in AC6Shared.CarConfigs"
+		log("audio: " .. Audio.cfgErr)
+		return false
+	end
+	Audio.bound = bound
+	Audio.cfgErr = nil
+	Audio.applyEngine()
+	Audio.applyRpmScale(Audio.rpmK)
+	log("audio: bound sound config " .. table.concat(names, ", "))
+	return true
+end
+
+function Audio.bindCar(sess)
+	Audio.unbindCar()
+	Audio.adoptCar(sess.car)
+	-- An engine swap or a garage visit changes what the car plays from.
+	for _, attr in ipairs({ "AC6SoundConfig", "PreviewSoundConfig", "AudioRevision" }) do
+		Audio.cfgConns[#Audio.cfgConns + 1] = sess.car:GetAttributeChangedSignal(attr):Connect(function()
+			task.defer(function()
+				if Binder.session == sess then
+					U.guard("audio.rebind", Audio.bindConfig, sess)
+				end
+			end)
+		end)
+	end
+	return Audio.bindConfig(sess)
+end
+
+function Audio.unbindCar()
+	Audio.cfgGen = Audio.cfgGen + 1
+	for _, c in ipairs(Audio.cfgConns) do
+		pcall(function() c:Disconnect() end)
+	end
+	Audio.cfgConns = {}
+	Audio.releaseCar()
+	Audio.rpmK = 1
+	if restoreConfigs() then
+		log("audio: car sound config restored")
+	end
+end
+
+-- --- SoundGroups: everything on a car the engine code does not own --------
+
+local GROUP_NAMES = { vehicle = "GD2Vehicle", music = "GD2CarRadio", others = "GD2OtherCars" }
+
+function Audio.setGroup(sound, key)
+	local held = Audio.grouped[sound]
+	if held and held.key == key then
+		return
+	end
+	if held then
+		Audio.releaseGroup(sound)
+	end
+	if not sound.Parent then
+		return
+	end
+	-- The siren mixer balances its own SoundGroup; never pull a sound out of
+	-- a group the game chose.
+	if sound.SoundGroup then
+		return
+	end
+	local group = Audio.groups[key]
+	if not (group and group.Parent) then
+		group = Instance.new("SoundGroup")
+		group.Name = GROUP_NAMES[key]
+		group.Volume = level(key)
+		group.Parent = SoundService
+		Audio.groups[key] = group
+	end
+	Audio.grouped[sound] = { key = key }
+	sound.SoundGroup = group
+end
+
+function Audio.releaseGroup(sound, gone)
+	local held = Audio.grouped[sound]
+	if not held then
+		return
+	end
+	Audio.grouped[sound] = nil
+	if not gone and sound.Parent and sound.SoundGroup == Audio.groups[held.key] then
+		sound.SoundGroup = nil
+	end
+end
+
+-- Volume and pitch of these belong to EngineAudio, or to the aero writer.
+local function engineOwned(sound, car)
 	local p = sound.Parent
 	while p and p ~= car do
-		if p.Name == "AC6_EngineSounds" or p.Name == "AC6_DriverLocalSounds" then
+		if p.Name == "AC6_EngineSounds" or p.Name == "AC6_DriverLocalSounds"
+			or p.Name == "AC6_SwapPreviewSounds" then
 			return true
 		end
-		if p.Name == "Drag" and p.Parent and p.Parent.Name == "Body" then
+		if p.Name == "Drag" and p:FindFirstChild("T") then
 			return true
 		end
 		p = p.Parent
@@ -3030,169 +3448,66 @@ local function configDrivenCarSound(sound, car)
 	return false
 end
 
-local function carSoundCategory(sound, car)
-	local parts = { sound.Name }
-	local p = sound.Parent
-	while p and p ~= car do
-		parts[#parts + 1] = p.Name
-		p = p.Parent
-	end
-	local hay = table.concat(parts, " "):lower()
-	if hay:find("backfire", 1, true) or hay:find("exhaust", 1, true)
-		or hay:find("bfx_", 1, true) then
-		return "vehicleExhaust"
-	elseif hay:find("tire", 1, true) or hay:find("tyre", 1, true)
-		or hay:find("skid", 1, true) or hay:find("squeal", 1, true) then
-		return "vehicleTires"
-	elseif hay:find("brake", 1, true) then
-		return "vehicleBrakes"
-	elseif hay:find("horn", 1, true) or hay:find("siren", 1, true) then
-		return "vehicleHorn"
-	end
-	return "vehicleAccessories"
+-- RadioController (0393.lua) puts your own station on Body as "Sound"; a
+-- broadcast station is a "GlobalCarRadio" anywhere under the car.
+local function isRadio(sound, car)
+	return sound.Name == "GlobalCarRadio"
+		or (sound.Name == "Sound" and sound.Parent == car:FindFirstChild("Body"))
 end
 
-function Audio.bindCarSounds(car)
-	local function adopt(d)
-		if d:IsA("Sound") and not configDrivenCarSound(d, car) then
-			Audio.releaseOtherSound(d)
-			Audio.carSounds[d] = true
-			Audio.track(carSoundCategory(d, car), d)
+function Audio.releaseCar()
+	if Audio.carConn then
+		pcall(function() Audio.carConn:Disconnect() end)
+		Audio.carConn = nil
+	end
+	local car = Audio.car
+	Audio.car = nil
+	for sound in pairs(Audio.grouped) do
+		if car and sound:IsDescendantOf(car) then
+			Audio.releaseGroup(sound)
 		end
+	end
+end
+
+function Audio.adoptCar(car)
+	if Audio.car == car then
+		return
+	end
+	Audio.releaseCar()
+	Audio.car = car
+	local count = 0
+	local function adopt(d)
+		if not d:IsA("Sound") then
+			return
+		end
+		Audio.releaseGroup(d) -- it may still sit in the other-cars group
+		if engineOwned(d, car) then
+			return
+		end
+		Audio.setGroup(d, isRadio(d, car) and "music" or "vehicle")
+		count = count + 1
 	end
 	for _, d in ipairs(car:GetDescendants()) do adopt(d) end
-	Audio.carConn = car.DescendantAdded:Connect(adopt)
-	local count = 0
-	for _ in pairs(Audio.carSounds) do count = count + 1 end
+	Audio.carConn = car.DescendantAdded:Connect(function(d)
+		if d:IsA("Sound") then
+			-- parented before it is named by some game scripts
+			task.defer(function()
+				if Audio.car == car and d:IsDescendantOf(car) then
+					U.guard("audio.carAdded", adopt, d)
+				end
+			end)
+		end
+	end)
 	log(("audio: vehicle mixer adopted %d discrete car sound(s)"):format(count))
-end
-
-function Audio.bindCar(sess)
-	Audio.unbindCar()
-	Audio.bindCarSounds(sess.car)
-	local found = cfgTables(sess.car)
-	if #found == 0 then
-		Audio.cfgErr = "sound config for this car not found in AC6Shared.CarConfigs"
-		log("audio: " .. Audio.cfgErr)
-		return false
-	end
-	local bound = {}
-	for _, f in ipairs(found) do
-		local saved = { MasterVolume = rawget(f.t, "MasterVolume"), layers = {} }
-		-- Every RPM-referenced entry, discovered rather than listed. The live
-		-- sound set on a Shelly LZ1 carries RelA/RelB/RevA/RevB/Startup on top
-		-- of the seven documented layers, and a fixed list silently skipped
-		-- them, leaving part of the engine unscaled at a raised redline.
-		for name, layer in pairs(f.t) do
-			if type(layer) == "table" and (layer.PitchRef or layer.MinRPM) then
-				saved.layers[name] = {
-					PitchRef = layer.PitchRef,
-					MinRPM = layer.MinRPM,
-					PeakRPM = layer.PeakRPM,
-					MaxRPM = layer.MaxRPM,
-				}
-			end
-		end
-		bound[#bound + 1] = { name = f.name, t = f.t, saved = saved }
-	end
-	Audio.bound = bound
-	Audio.cfgTable = bound[1].t
-	Audio.cfgErr = nil
-	-- start from the authored range; the tune verify sets the real factor
-	Audio.rpmK = 1
-	Audio.applyEngine()
-	local names = {}
-	for _, b in ipairs(bound) do
-		names[#names + 1] = b.name
-	end
-	log("audio: bound sound config " .. table.concat(names, ", "))
-	return true
-end
-
-local AUDIO_GROUP = {
-	music = "music",
-	engine = "vehicle", vehicleEngine = "vehicle", vehicleExhaust = "vehicle",
-	vehicleTires = "vehicle", vehicleBrakes = "vehicle", vehicleHorn = "vehicle",
-	vehicleAccessories = "vehicle",
-	whoosh = "driving", impact = "driving",
-	ui = "environment", ambience = "environment",
-	otherCars = "others", radios = "others",
-}
-
-local function mult(cat)
-	return U.clamp(Audio.levels[AUDIO_GROUP[cat] or cat] or 0.35, 0, 1)
-end
-
-function Audio.applyEngine()
-	local lvl = mult("engine")
-	for _, b in ipairs(Audio.bound or {}) do
-		local base = b.saved.MasterVolume or 1
-		b.t.MasterVolume = base * lvl
-	end
-	-- the wind and body-drag sounds belong to the vehicle, not to ambience
-	Aero.windLevel = lvl
-end
-
--- ONE documented factor over the authored windows and pitch references, so a
--- longer rev range keeps the engine's authored shape instead of pinning
--- PlaybackSpeed against the 2.5 clamp (0207.lua:212).
-function Audio.applyRpmScale(k)
-	k = tonumber(k) or 1
-	if k <= 0 then
-		k = 1
-	end
-	Audio.rpmK = k
-	for _, b in ipairs(Audio.bound or {}) do
-		for name, orig in pairs(b.saved.layers) do
-			local layer = b.t[name]
-			if type(layer) == "table" then
-				if orig.PitchRef then layer.PitchRef = orig.PitchRef * k end
-				if orig.MinRPM then layer.MinRPM = orig.MinRPM * k end
-				if orig.PeakRPM then layer.PeakRPM = orig.PeakRPM * k end
-				if orig.MaxRPM then layer.MaxRPM = orig.MaxRPM * k end
-			end
-		end
-	end
-	log(("audio: rev-range factor %.2f applied to layer windows"):format(k))
 end
 
 -- --- per-sound mixer for the categories the game writes discretely ---
 
-function Audio.ensureOtherGroup()
-	if Audio.otherGroup and Audio.otherGroup.Parent then return Audio.otherGroup end
-	local group = Instance.new("SoundGroup")
-	group.Name = "GD2OtherCars"
-	group.Volume = mult("otherCars")
-	group.Parent = SoundService
-	Audio.otherGroup = group
-	return group
-end
-
-function Audio.trackOtherSound(sound)
-	if Audio.otherSounds[sound] ~= nil or not sound.Parent then return end
-	Audio.otherSounds[sound] = sound.SoundGroup or false
-	sound.SoundGroup = Audio.ensureOtherGroup()
-end
-
-function Audio.releaseOtherSound(sound, gone)
-	local original = Audio.otherSounds[sound]
-	if original == nil then return end
-	Audio.otherSounds[sound] = nil
-	if not gone and sound.Parent and sound.SoundGroup == Audio.otherGroup then
-		sound.SoundGroup = original or nil
-	end
-end
-
--- A base of 0 is unrecoverable by a multiplier: 0 * anything is 0, and base
--- only updates when the GAME writes a new volume. That is fine for sounds the
--- game authors every time it plays them (impact rewrites Volume before each
--- Play, 0488.lua:66; menu and showroom music are tweened), but the near-miss
--- whoosh is a persistent instance whose Volume the game NEVER writes --
--- 0481.lua:141-142 sets PlaybackSpeed and calls Play, nothing else. The old
--- gd.lua left it at 0, so it stayed 0 forever and the slider looked dead.
--- Only categories listed here get a floor, so a legitimately silent sound
--- (rain when it is not raining) is never forced audible.
-Audio.BASE_FLOOR = { whoosh = 1 }
+-- A base of 0 is unrecoverable by a multiplier, and the near-miss whoosh is a
+-- persistent instance an old build could leave at 0. Only categories listed
+-- here get a floor, so a legitimately silent sound (rain when it is not
+-- raining) is never forced audible.
+Audio.BASE_FLOOR = { whoosh = 0.9 }
 
 local function push(rec)
 	local base = rec.base
@@ -3239,8 +3554,7 @@ function Audio.untrack(sound, gone)
 	Audio.tracked[sound] = nil
 	-- World sounds hold a slot in the WORLD_CAP budget. Without giving it
 	-- back, a long session fills the cap with destroyed sounds and the mixer
-	-- silently stops adopting new ones -- the gas station radio you drive up
-	-- to an hour in never gets a level.
+	-- silently stops adopting new ones.
 	if rec.world then
 		Audio.worldCount = math.max(Audio.worldCount - 1, 0)
 	end
@@ -3251,32 +3565,17 @@ function Audio.untrack(sound, gone)
 	end
 end
 
-function Audio.applyCat(cat)
-	if cat == "otherCars" then
-		Audio.ensureOtherGroup().Volume = mult(cat)
-		return
-	end
-	for _, rec in pairs(Audio.tracked) do
-		if rec.cat == cat or (cat == "engine" and rec.cat:sub(1, 7) == "vehicle") then
-			push(rec)
-		end
-	end
-	if cat == "engine" or cat == "vehicleEngine" then
-		Audio.applyEngine()
-	end
-end
-
--- BuildComboUI creates a looped DangerHeartbeat and normally stops it when
--- AdrenalineFill leaves the danger range (0484.lua:484-548). If that update
--- branch is skipped, the loop survives after the bar or whole combo UI ends.
--- Mirror the game's exact danger test and stop only the stale local sound.
+-- ComboUIController (0365.lua) loops DangerHeartbeat while the adrenaline bar
+-- is between 0 and 20%, and normally stops it itself. This is the fail-safe
+-- for a loop that outlives the bar: same test, stop only.
 function Audio.bindDangerHeartbeat()
 	local pg = LP:FindFirstChildOfClass("PlayerGui")
-	local gui = pg and pg:FindFirstChild("ComboUI")
-	local box = gui and gui:FindFirstChild("ComboContainer")
+	local hud = pg and pg:FindFirstChild("InGameHUD")
+	local combo = hud and hud:FindFirstChild("ComboUI")
+	local box = combo and combo:FindFirstChild("Streak")
 	local sound = box and box:FindFirstChild("DangerHeartbeat")
-	local bg = box and box:FindFirstChild("AdrenalineBg")
-	local fill = bg and bg:FindFirstChild("AdrenalineFill")
+	local bar = box and box:FindFirstChild("Adrenaline")
+	local fill = bar and bar:FindFirstChild("Fill")
 	if not (sound and sound:IsA("Sound") and fill and fill:IsA("GuiObject")) then
 		return
 	end
@@ -3289,17 +3588,14 @@ function Audio.bindDangerHeartbeat()
 	local rec = { sound = sound, conns = {} }
 	Audio.danger = rec
 	local function stopStale()
-		local level = fill.Size.X.Scale
-		local active = gui.Enabled and box.Visible and level > 0 and level <= 0.2
-		if not active and sound.IsPlaying then
+		local bar01 = fill.Size.X.Scale
+		if (bar01 <= 0 or bar01 > 0.2) and sound.IsPlaying then
 			sound:Stop()
-			log(("audio: stopped stale swerve heartbeat (bar %.3f)"):format(level))
+			log(("audio: stopped stale swerve heartbeat (bar %.3f)"):format(bar01))
 		end
 	end
 	for _, signal in ipairs({
 		fill:GetPropertyChangedSignal("Size"),
-		box:GetPropertyChangedSignal("Visible"),
-		gui:GetPropertyChangedSignal("Enabled"),
 		sound:GetPropertyChangedSignal("Playing"),
 	}) do
 		rec.conns[#rec.conns + 1] = signal:Connect(stopStale)
@@ -3311,12 +3607,31 @@ function Audio.bindDangerHeartbeat()
 	log("audio: swerve heartbeat fail-safe bound")
 end
 
-function Audio.setLevel(group, v)
-	Audio.levels[group] = U.clamp(v, 0, 1)
-	for cat, mapped in pairs(AUDIO_GROUP) do
-		if mapped == group then Audio.applyCat(cat) end
+function Audio.setLevel(key, v)
+	Audio.levels[key] = U.clamp(v, 0, 1)
+	if Audio.groups[key] then
+		Audio.groups[key].Volume = level(key)
+	end
+	for _, rec in pairs(Audio.tracked) do
+		if AUDIO_GROUP[rec.cat] == key then
+			push(rec)
+		end
+	end
+	if key == "vehicle" then
+		Audio.applyEngine()
 	end
 	Config.save()
+end
+
+function Audio.count(key)
+	local n = 0
+	for _, rec in pairs(Audio.tracked) do
+		if AUDIO_GROUP[rec.cat] == key then n = n + 1 end
+	end
+	for sound, held in pairs(Audio.grouped) do
+		if held.key == key and sound.Parent then n = n + 1 end
+	end
+	return n
 end
 
 -- World-placed sounds: the gas station music, tunnel and area beds, anything
@@ -3356,7 +3671,8 @@ function Audio.trackWorldSound(s)
 		return
 	end
 	local hay = (s.Name .. " " .. (s.Parent and s.Parent.Name or "")):lower()
-	local cat = "ambience"
+	-- with no car Body to hang on, your radio plays from the camera
+	local cat = s.Parent and s.Parent:IsA("Camera") and "music" or "ambience"
 	for _, t in ipairs(Audio.MUSIC_TOKENS) do
 		if hay:find(t, 1, true) then
 			cat = "music"
@@ -3390,28 +3706,59 @@ function Audio.scanWorld()
 	end)
 end
 
--- Bounded discovery. Fixed roots only, never a workspace-wide descendant
--- walk, and only top-level workspace children for other players' radios.
-function Audio.discover()
+-- Menu, HUD and dash sounds. One scan, then DescendantAdded.
+local function trackGuiSound(s)
+	if not s:IsA("Sound") or not s.Parent then
+		return
+	end
+	local root = s
 	local pg = LP:FindFirstChildOfClass("PlayerGui")
-	Audio.bindDangerHeartbeat()
-	local menu = pg and pg:FindFirstChild("MainGameMenu")
-	if menu then
-		for _, n in ipairs({ "MenuMusic" }) do
-			local s = menu:FindFirstChild(n)
-			if s and s:IsA("Sound") then Audio.track("music", s) end
+	while root.Parent and root.Parent ~= pg do
+		root = root.Parent
+	end
+	if root.Name == "CosmeticLibrary" then
+		return -- parts templates, cloned onto cars before they play
+	end
+	if root.Name == "A-Chassis Interface" then
+		Audio.setGroup(s, "vehicle") -- indicators, light clicks, horn
+	elseif s.Name:find("Music", 1, true) then
+		Audio.track("music", s)
+	elseif s:FindFirstAncestor("ComboUI") then
+		Audio.track("event", s)
+	else
+		Audio.track("ui", s)
+	end
+end
+
+function Audio.scanGui()
+	local pg = LP:FindFirstChildOfClass("PlayerGui")
+	if not pg then
+		return
+	end
+	Audio.guiConn = pg.DescendantAdded:Connect(function(d)
+		if d:IsA("Sound") then
+			task.defer(function() U.guard("audio.guiAdded", trackGuiSound, d) end)
 		end
-		for _, n in ipairs({ "HoverSound", "ClickSound" }) do
-			local s = menu:FindFirstChild(n)
-			if s and s:IsA("Sound") then Audio.track("ui", s) end
+	end)
+	for _, d in ipairs(pg:GetDescendants()) do
+		if d:IsA("Sound") then
+			U.guard("audio.gui", trackGuiSound, d)
 		end
 	end
+end
+
+-- Bounded discovery. Fixed roots only, never a workspace-wide descendant
+-- walk, and only top-level workspace children for other players' cars.
+function Audio.discover()
+	Audio.bindDangerHeartbeat()
 	for _, s in ipairs(SoundService:GetChildren()) do
 		if s:IsA("Sound") then
-			if s.Name == "ShowroomMusic" then
+			if s.Name:find("Music", 1, true) then
 				Audio.track("music", s)
 			elseif Audio.AMBIENCE[s.Name] then
 				Audio.track("ambience", s)
+			elseif Audio.EVENTS[s.Name] then
+				Audio.track("event", s)
 			elseif s.Name == "PedalSound_Throttle" then
 				Audio.track("ui", s)
 			end
@@ -3424,61 +3771,40 @@ function Audio.discover()
 	end
 	local pool = workspace:FindFirstChild("ClientImpactFX_Pool")
 	if pool then
-		local s = pool:FindFirstChildOfClass("Sound")
+		local s = pool:FindFirstChildWhichIsA("Sound", true)
 		if s then Audio.track("impact", s) end
 	end
-	-- radios: NewRadioController parents the local sound to the car's Body
-	-- (0502.lua:518-520); other players' are replicated GlobalCarRadio sounds.
 	local sess = Binder.session
 	local myCar = (sess and sess.car) or U.seatedCar()
+	if myCar then
+		Audio.adoptCar(myCar)
+	elseif Audio.car then
+		Audio.releaseCar()
+	end
 	for _, model in ipairs(workspace:GetChildren()) do
-		if model:IsA("Model") then
-			local body = model:FindFirstChild("Body")
-			local driveSeat = model:FindFirstChild("DriveSeat", true)
-			if body and driveSeat then
-				if model ~= myCar then
-					for _, d in ipairs(model:GetDescendants()) do
-						local isRadio = d:IsA("Sound") and d.Parent == body
-							and (d.Name == "GlobalCarRadio" or d.Name == "Sound")
-						if d:IsA("Sound") and not isRadio then
-							Audio.trackOtherSound(d)
-						end
-					end
-				else
-					for _, d in ipairs(model:GetDescendants()) do
-						if d:IsA("Sound") then Audio.releaseOtherSound(d) end
-					end
-				end
-				for _, s in ipairs(body:GetChildren()) do
-					if s:IsA("Sound") and (s.Name == "GlobalCarRadio" or s.Name == "Sound") then
-						Audio.track(model == myCar and "music" or "radios", s)
-					end
+		if model ~= myCar and model:IsA("Model") and model:FindFirstChild("Body")
+			and model:FindFirstChild("DriveSeat", true) then
+			for _, d in ipairs(model:GetDescendants()) do
+				if d:IsA("Sound") then
+					Audio.setGroup(d, "others")
 				end
 			end
+		end
+	end
+	for sound in pairs(Audio.grouped) do
+		if not sound.Parent then
+			Audio.releaseGroup(sound, true)
 		end
 	end
 
 	-- Change-only census. A category that finds nothing is the difference
 	-- between "the slider does nothing" and "there was never a sound to move",
 	-- and without this line the mixer fails completely silently.
-	local tally, total = {}, 0
-	for _, rec in pairs(Audio.tracked) do
-		tally[rec.cat] = (tally[rec.cat] or 0) + 1
-		total = total + 1
-	end
-	local otherCount = 0
-	for sound in pairs(Audio.otherSounds) do
-		if sound.Parent then
-			otherCount = otherCount + 1
-		else
-			Audio.releaseOtherSound(sound, true)
-		end
-	end
-	tally.otherCars = otherCount
-	total = total + otherCount
-	local parts = {}
-	for _, cat in ipairs({ "music", "whoosh", "impact", "ui", "ambience", "otherCars", "radios" }) do
-		parts[#parts + 1] = ("%s=%d"):format(cat, tally[cat] or 0)
+	local parts, total = {}, 0
+	for _, key in ipairs({ "music", "vehicle", "driving", "environment", "others" }) do
+		local n = Audio.count(key)
+		total = total + n
+		parts[#parts + 1] = ("%s=%d"):format(key, n)
 	end
 	local census = table.concat(parts, " ")
 	if census ~= Audio.lastCensus then
@@ -3515,6 +3841,7 @@ end
 function Audio.start()
 	Audio.levels = Config.data.audio
 	task.spawn(function()
+		U.guard("audio.scanGui", Audio.scanGui)
 		U.guard("audio.scanWorld", Audio.scanWorld)
 	end)
 	-- First census now, then off the one tick in main() on Audio.tick's own
@@ -3523,9 +3850,11 @@ function Audio.start()
 end
 
 function Audio.stop()
-	if Audio.worldConn then
-		pcall(function() Audio.worldConn:Disconnect() end)
-		Audio.worldConn = nil
+	for _, key in ipairs({ "worldConn", "guiConn" }) do
+		if Audio[key] then
+			pcall(function() Audio[key]:Disconnect() end)
+			Audio[key] = nil
+		end
 	end
 	if Audio.danger then
 		for _, conn in ipairs(Audio.danger.conns) do pcall(function() conn:Disconnect() end) end
@@ -3534,10 +3863,14 @@ function Audio.stop()
 	for sound in pairs(Audio.tracked) do
 		Audio.untrack(sound)
 	end
-	for sound in pairs(Audio.otherSounds) do Audio.releaseOtherSound(sound) end
-	if Audio.otherGroup then pcall(function() Audio.otherGroup:Destroy() end) end
-	Audio.otherGroup = nil
 	Audio.unbindCar()
+	for sound in pairs(Audio.grouped) do
+		Audio.releaseGroup(sound)
+	end
+	for key, group in pairs(Audio.groups) do
+		pcall(function() group:Destroy() end)
+		Audio.groups[key] = nil
+	end
 end
 
 --==========================================================================
@@ -3932,6 +4265,7 @@ local function commitLocal()
 	local s = sess()
 	Aero.dragMult = UI.prof.dragPct or 1
 	Aero.downMult = UI.prof.downPct or 1
+	Aero.refresh()
 	Aero.setLimiter(UI.prof.limiter)
 	if s then
 		Config.setProfile(s.type, UI.prof)
@@ -4005,9 +4339,10 @@ local function buildSpeed(page)
 		live = function(v)
 			local s = sess()
 			if not s or not s.stock then return "sit in a car" end
-			local want = s.stock.hp * v * (s.stageMult or 1)
+			local base = s.hpBase or s.stock.hp
+			local want = base * v * (s.stageMult or 1)
 			return ("stock %.0f HP -> %.0f HP  |  live tune says %.0f HP")
-				:format(s.stock.hp * (s.stageMult or 1), want, s.tune.Horsepower or 0)
+				:format(base * (s.stageMult or 1), want, s.tune.Horsepower or 0)
 		end,
 		commit = function() commitTune("power") end,
 	})
@@ -4030,7 +4365,7 @@ local function buildSpeed(page)
 	section(page, "NITROUS")
 	toggle(page, {
 		label = "Nitrous",
-		desc = "Hold the bind for a torque surge. Off on load, every load.",
+		desc = "Hold the bind for a torque surge. Stays on across reloads once you set it.",
 		get = function() return Config.data.nitro.on end,
 		set = function(v)
 			Config.data.nitro.on = v
@@ -4086,7 +4421,7 @@ local function buildSpeed(page)
 		set = function(v) Config.data.nitro.cooldown = v end,
 		stock = function() return 6 end,
 		fmt = function(v) return v <= 0 and "none" or ("%.1fs"):format(v) end,
-		tradeoff = "Set to none for unlimited re-triggering. A constant surge is just the power slider, and it is the sustained speed the server cap watches.",
+		tradeoff = "Set to none for unlimited re-triggering. A constant surge is just the power slider.",
 		commit = function() Config.save() end,
 	})
 	statusRow(page, function() return "nitrous: " .. tostring(Nitro.status or "off") end)
@@ -4177,7 +4512,7 @@ local function buildHandling(page)
 		set = function(v) profile().tireStage = math.floor(v) end,
 		stock = function() return 1 end,
 		fmt = function(v) return ("stage %d  (%.1fx grip)"):format(v, GRIP_STAGES[math.floor(v)] or 1) end,
-		tradeoff = "Stages 6-8 override the game's 1.8x grip cap. At high speed the game drops wheel friction to near ice, which is what causes high-power spinouts.",
+		tradeoff = "Stages 6-8 go past the garage's 1.8x limit. Grip changes settle once the car is upright and nearly stopped.",
 		live = function()
 			local s = sess()
 			return s and ("live TireGripMult %.2f"):format(s.car:GetAttribute("TireGripMult") or 1) or ""
@@ -4189,13 +4524,30 @@ local function buildHandling(page)
 		get = function() return profile().brakeStage end,
 		set = function(v) profile().brakeStage = math.floor(v) end,
 		stock = function() return 1 end,
-		fmt = function(v) return ("stage %d  (%d force)"):format(v, ({ 2500, 3500, 4500, 5500, 6500 })[math.floor(v)] or 2500) end,
+		fmt = function(v) return ("stage %d  (x%.2f force)"):format(v, ({ 1, 1.15, 1.3, 1.45, 1.6 })[math.floor(v)] or 1) end,
 		tradeoff = "Shorter stops. Easier to lock up if grip cannot cope.",
 		live = function()
 			local s = sess()
 			return s and ("live BrakeForce %d"):format(s.tune.BrakeForce or 0) or ""
 		end,
 		commit = function() commitTune("brakes") end,
+	})
+	slider(page, {
+		label = "Handbrake", min = 0, max = 5, step = 1,
+		get = function() return profile().handbrake or 0 end,
+		set = function(v) profile().handbrake = math.floor(v) end,
+		stock = function() return 0 end,
+		fmt = function(v)
+			v = math.floor(v)
+			if v <= 0 then return "the car's own" end
+			return ("stage %d  (x%.1f force)"):format(v, ({ 1, 2, 2.6, 3.2, 4 })[v] or 1)
+		end,
+		tradeoff = "Locks the rear harder and kicks it out sooner. Good for drifting, easy to spin.",
+		live = function()
+			local s = sess()
+			return s and ("live handbrake %d"):format(s.tune.PBrakeForce or 0) or ""
+		end,
+		commit = function() commitTune("handbrake") end,
 	})
 
 	section(page, "DRIVETRAIN AND WEIGHT")
@@ -4260,12 +4612,14 @@ local function buildHandling(page)
 		stock = function() return 1 end,
 		fmt = function(v) return ("%d%%"):format(math.floor(v * 100)) end,
 		tradeoff = "More downforce plants the car at speed. It loads the tires but does not add drag here.",
-		live = function() return ("live downforce x%.2f"):format(Aero.downMult) end,
+		live = function()
+			return Aero.downErr and ("unavailable: " .. Aero.downErr) or ("live downforce x%.2f"):format(Aero.downMult)
+		end,
 		commit = commitLocal,
 	})
 	toggle(page, {
-		label = "Game speed brake (400 km/h)",
-		desc = "The game's own AeroDrag removes speed above 400 km/h. ON leaves it alone.",
+		label = "Game speed brake (560 km/h / 348 MPH)",
+		desc = "The game's own brake removes speed above 560 km/h. ON leaves it as the game has it, OFF removes it.",
 		get = function() return profile().limiter end,
 		set = function(v)
 			profile().limiter = v
@@ -4279,9 +4633,13 @@ local function buildHandling(page)
 			commitTune("speed brake")
 		end,
 	})
+	statusRow(page, function()
+		if Aero.shippedOff then return "speed brake: switched off by the game right now" end
+		return "speed brake: " .. (Limits.limiterActive and "active" or "removed")
+	end)
 	toggle(page, {
 		label = "Road prefetch",
-		desc = "Asks the map to load ahead of the car. The game only streams around where you already are, so above ~200 MPH the road has not loaded yet, the wheels find nothing and the car falls out of the world. Leave this on.",
+		desc = "Asks the map to load ahead of the car. The game only streams around where you already are, so at high speed the road has not loaded yet, the wheels find nothing and the car falls out of the world. Leave this on.",
 		get = function() return Config.data.streamAhead ~= false end,
 		set = function(v)
 			Config.data.streamAhead = v and true or false
@@ -4348,7 +4706,7 @@ end
 
 local function buildStance(page)
 	section(page, "RIDE HEIGHT")
-	note(page, "Suspension length in studs. Lower looks and handles tighter; too low bottoms out.")
+	note(page, "Suspension length in studs. Lower looks and handles tighter; too low bottoms out. The game applies it once the car is upright and nearly stopped.")
 	local function stance()
 		return profile().stance
 	end
@@ -4489,6 +4847,20 @@ local function buildExhaust(page)
 		commit = exCommit,
 	})
 	slider(page, {
+		label = "Two-step launch RPM", min = 0, max = 12000, step = 250,
+		get = function() return ex().launchRpm or 0 end,
+		set = function(v) ex().launchRpm = math.floor(v) end,
+		stock = function() return 0 end,
+		fmt = function(v) return v <= 0 and "auto" or ("%d rpm"):format(v) end,
+		tradeoff = "Rev limit while standing still. Works with TWO-STEP A and TWO-STEP C.",
+		live = function()
+			local s = sess()
+			local rpm = s and s.car:GetAttribute("TwoStepRPM")
+			return rpm and ("live two-step %d rpm"):format(rpm) or "two-step is off in this mode"
+		end,
+		commit = exCommit,
+	})
+	slider(page, {
 		label = "Muffler", min = 1, max = 3, step = 1,
 		get = function() return ex().muffler end,
 		set = function(v) ex().muffler = math.floor(v) end,
@@ -4541,15 +4913,11 @@ local function buildAudio(page)
 			tradeoff = c[3],
 			live = function()
 				if key == "vehicle" then
-					return Audio.cfgErr or ("engine bound, rev-range factor %.2f"):format(Audio.rpmK)
+					if Audio.cfgErr then return Audio.cfgErr end
+					return ("%s, rev range x%.2f, %d other car sounds"):format(
+						Audio.bound and "engine bound" or "no car", Audio.rpmK, Audio.count("vehicle"))
 				end
-				local n = 0
-				for _, rec in pairs(Audio.tracked) do
-					if AUDIO_GROUP[rec.cat] == key then n = n + 1 end
-				end
-				if key == "others" then
-					for sound in pairs(Audio.otherSounds) do if sound.Parent then n = n + 1 end end
-				end
+				local n = Audio.count(key)
 				return ("%d sound%s tracked"):format(n, n == 1 and "" or "s")
 			end,
 		})
@@ -4988,7 +5356,7 @@ function GD.onBound(ev, s)
 			return
 		end
 		-- stage multiplier measured, never assumed: Horsepower is exactly
-		-- BaseHorsepower x the stage product (0562.lua:490)
+		-- BaseHorsepower x the stage product
 		local baseHP = tonumber(s.car:GetAttribute("BaseHorsepower"))
 		if baseHP and baseHP > 0 and s.tune.Horsepower then
 			s.stageMult = s.tune.Horsepower / baseHP
@@ -5000,6 +5368,7 @@ function GD.onBound(ev, s)
 		Aero.bind(s)
 		Aero.setLimiter(UI.prof.limiter)
 		Audio.bindCar(s)
+		if not GD.running or Binder.session ~= s then return end -- it yields
 		-- "Inject once and immediately receive a saved speed boost."
 		Tune.apply(s, UI.prof, "auto on bind")
 		UI.refreshAll()

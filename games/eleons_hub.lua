@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-29.1 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-29.2 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-29.1"
+local BUILD_VERSION = "2026-12-29.2"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -8547,12 +8547,31 @@ end
 -- ---------------------------------------------------------------- loops
 local resumed, remembered = Trip.take(), false
 if not resumed and CFG.autoOn ~= "" and CFG.autoUser == tostring(LP.UserId) then resumed, remembered = string.split(CFG.autoOn, ","), true end
+-- A long frame, and how much of it was ours: the Hub's health line only knows that there was one.
+Story.frame = { n = 0, ours = 0, top = 0, who = "-" }
+function Story.hitch()
+	local frame, now = Story.frame, os.clock()
+	local took = now - (frame.at or now)
+	if took > 0.25 and due("hitch", 60) then
+		local at = current.session and string.format("%.1f s into a battle", now - (current.at or now))
+			or S.endedAt and now - S.endedAt < 60 and string.format("%.1f s after a battle", now - S.endedAt) or "in the world"
+		Log.info(string.format("hitch %d ms: ours %d ms (most: %s %d ms), %s, status: %s", took * 1000, frame.ours * 1000, frame.who, frame.top * 1000, at, tostring(S.status)))
+	end
+	frame.at, frame.n, frame.ours, frame.top, frame.who = now, frame.n + 1, 0, 0, "-"
+end
 local function loop(name, gap, fn, level)
 	task.spawn(function()
 		if resumed then Trip.waitForGame(remembered) end
 		while S.alive do
 			if level then identity(level) end
+			local frame, began = Story.frame.n, os.clock()
 			local ok, err = pcall(fn)
+			local took = os.clock() - began
+			-- One that waited in between ran in slices over several frames; its time is not this frame's.
+			if Story.frame.n == frame then
+				Story.frame.ours = Story.frame.ours + took
+				if took > Story.frame.top then Story.frame.top, Story.frame.who = took, name end
+			end
 			-- The same error once a minute is enough to diagnose it.
 			if not ok and due("err-" .. name .. tostring(err), 60) then Log.err(name, err) end
 			task.wait(gap)
@@ -8568,7 +8587,7 @@ loop("astral", 0.5, astralTick, 2)
 loop("rejoin", 5, Trip.rejoin)
 loop("esp", 0.5, espTick)
 
-S.conns[#S.conns + 1] = RunService.Stepped:Connect(function() pcall(Sweep.step) end)
+S.conns[#S.conns + 1] = RunService.Stepped:Connect(function() pcall(Sweep.step) pcall(Story.hitch) end)
 if LP.OnTeleport then
 	S.conns[#S.conns + 1] = LP.OnTeleport:Connect(function(state)
 		if state == Enum.TeleportState.Started then Trip.save()

@@ -1,4 +1,5 @@
--- R3ST runtime v2026-12-29.1 (2026-12-29)
+-- R3ST runtime v2026-12-29.2 (2026-12-29)
+-- 2026-12-29.2 Runtime.source reads a file without compiling it.
 -- 2026-12-13.2 scope.afterTakeover runs after a successful swap (orphaned window sweep).
 -- 2026-12-13.1 Busy locks expire; failed old teardown runs scope.endPrior instead of aborting.
 -- Pure lifecycle and bounded profiling helpers; no hooks, remotes or auto-start.
@@ -6,7 +7,7 @@
 -- 2026-10-29.1 Teleport handoff helpers: one guarded Hub loader per server.
 -- REINJECT_EXEMPT: dependency factory; owns resources only through returned handles.
 local Runtime = {}
-Runtime.VERSION = "2026-12-29.1"
+Runtime.VERSION = "2026-12-29.2"
 -- A lock older than this belongs to a mount/boot that hung (it never returned); reclaim it.
 local LOCK_STALE = 30
 local function busy(globals, key)
@@ -18,19 +19,24 @@ local function busy(globals, key)
 end
 local PATHS = { "../scripts/%s", "%s", "scripts/%s" }
 
-function Runtime.resolve(file, read, compile)
+-- The first copy that can be read, without compiling it.
+function Runtime.source(file, read)
 	for _, pattern in ipairs(PATHS) do
 		local path = pattern:format(file)
 		local ok, source = pcall(read, path)
-		if ok and type(source) == "string" then
-			local ran, chunk, err = pcall(compile, source, "=" .. file)
-			if not ran or type(chunk) ~= "function" then
-				return nil, "compile error in " .. path .. ": " .. tostring(ran and err or chunk)
-			end
-			return chunk, nil, path, source
-		end
+		if ok and type(source) == "string" then return source, path end
 	end
-	return nil, "not found in the executor's scripts or workspace folder (" .. file .. ")"
+	return nil
+end
+
+function Runtime.resolve(file, read, compile)
+	local source, path = Runtime.source(file, read)
+	if not source then return nil, "not found in the executor's scripts or workspace folder (" .. file .. ")" end
+	local ran, chunk, err = pcall(compile, source, "=" .. file)
+	if not ran or type(chunk) ~= "function" then
+		return nil, "compile error in " .. path .. ": " .. tostring(ran and err or chunk)
+	end
+	return chunk, nil, path, source
 end
 
 -- Build the replacement first. Only its resources are cleaned on prepare failure.
