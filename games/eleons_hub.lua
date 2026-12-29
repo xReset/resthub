@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-29.2 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-29.3 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-29.2"
+local BUILD_VERSION = "2026-12-29.3"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -342,6 +342,19 @@ do
 
 	function Brain.new(L)
 		local B = {}
+
+		-- Records and battle options name some moves by their sheet id: Mind Meld is "PS2" and Hold Back "BA17" in a friend's log. 3544: `name` is that id, `displayName` the name.
+		local called = {}
+		function B.called(name)
+			if type(name) ~= "string" then return name end
+			if not called[name] then
+				local info = L("Data").findSkill(name)
+				if not info then return name end
+				called[name] = info.displayName or info.name or name
+			end
+			return called[name]
+		end
+		B.HOLD = { ["Hold Back"] = true }
 
 		function B.skillRow(name)
 			local info = L("Data").findSkill(name)
@@ -694,12 +707,39 @@ do
 			if #req.options == 0 then return nil, "no move or swap" end
 			return B.finish(req), byKey
 		end
+		-- Hold Back never ends a fight, and the search does not know that: up to 16 turns in a row went at a foe with 1 health
+		-- (a friend's log, 2026-12-29). While another move can do damage the search does not see it; B.catch still does.
+		function B.finisher(req, i)
+			local mon, hold, other = req.me.mons[i], nil, false
+			local function hits(name) local row = req.skills[name] return row ~= nil and (tonumber(row.power) or 0) > 0 and not B.HOLD[B.called(name)] end
+			for n, name in ipairs(mon.skills) do
+				if B.HOLD[B.called(name)] then hold = n else other = other or hits(name) and (not mon.pp or (mon.pp[n] or 99) > 0) end
+			end
+			if not hold or not other then return end
+			local name, left = mon.skills[hold], {}
+			if i == (req.me.active or 0) + 1 and req.kind == "turn" then
+				other = false
+				for _, row in ipairs(req.options) do
+					other = other or row.skill ~= nil and hits(row.skill)
+					if row.skill ~= name then left[#left + 1] = row end
+				end
+				if not other then return end
+				req.options = left
+			end
+			mon = table.clone(mon)
+			mon.skills = table.clone(mon.skills)
+			table.remove(mon.skills, hold)
+			if mon.pp then mon.pp = table.clone(mon.pp); table.remove(mon.pp, hold) end
+			mon.known, mon.hold = #mon.skills, name
+			req.me.mons[i] = mon
+		end
 		function B.finish(req)
 			for _, team in ipairs({ req.me.mons, req.foe.mons }) do
 				for _, mon in ipairs(team) do
 					for _, name in ipairs(mon.skills) do req.skills[name] = req.skills[name] or B.skillRow(name) end
 				end
 			end
+			for i in ipairs(req.me.mons) do B.finisher(req, i) end
 			req.chart = L("Data").getEleonTypesData()
 			return req
 		end
@@ -1267,14 +1307,15 @@ do
 		end
 		B.SLEEP = { ["Drowsy Spell"] = true, ["Slumber Song"] = true, ["Runic Song"] = true }
 		B.MELD = { ["Mind Meld"] = true }
+		function B.keeps(name) local real = B.called(name) return (B.SLEEP[real] or B.MELD[real] or B.HOLD[real]) == true end
 		-- Puts a rare to sleep before anything else: the move itself, or the swap to the one that knows it.
 		function B.lull(req, options, target, foe, mood, swapped)
 			if mood == "sleep" or mood == "sleepy" then return nil end
 			return B.bring(req, options, target, foe, B.SLEEP, swapped)
 		end
-		function B.bring(req, options, target, foe, moves, swapped)
+		function B.bring(req, options, target, foe, moves, swapped, fits)
 			for _, option in ipairs(options) do
-				if option.Kind == "Skill" and moves[option.Skill] and (option.Target == nil or option.Target == target) then return option end
+				if option.Kind == "Skill" and moves[B.called(option.Skill)] and (option.Target == nil or option.Target == target) then return option end
 			end
 			if swapped then return nil end
 			for _, option in ipairs(options) do
@@ -1282,8 +1323,9 @@ do
 					for _, mon in ipairs(req.me.mons) do
 						if mon.id == tostring(option.Incoming) and mon.hp > 0 then
 							local knows, take = false, 0
-							for _, name in ipairs(mon.skills) do knows = knows or moves[name] == true end
-							if knows then
+							for n, name in ipairs(mon.skills) do knows = knows or moves[B.called(name)] == true and (not mon.pp or (mon.pp[n] or 99) > 0) end
+							if mon.hold and moves[B.called(mon.hold)] then knows = true end
+							if knows and (not fits or fits(mon)) then
 								for _, name in ipairs(foe.skills) do take = math.max(take, B.damage(req, foe, mon, name, 1)) end
 								if mon.hp > take * 1.2 then return option end
 							end
@@ -1355,10 +1397,16 @@ do
 			for _, option in ipairs(options) do
 				if option.Kind == "Skill" and (option.Target == nil or option.Target == target) and req.skills[option.Skill] then
 					local most = B.damage(req, me, foe, option.Skill, 1, true) * hitsOf(req.skills[option.Skill], true)
+					if B.HOLD[B.called(option.Skill)] then most = math.min(most, foe.hp - 1) end
 					if most > bestHit and most < foe.hp then best, bestHit = option, most end
 				end
 			end
 			if best and bestHit >= foe.max * 0.08 then return best, nil end
+			-- Every move here would knock it out: the one that knows Hold Back leaves it at 1 health.
+			if foe.hp > foe.max * 0.3 then
+				local hold = B.bring(req, options, target, foe, B.HOLD, rules.held, function(mon) return mon.hold ~= nil and B.damage(req, mon, foe, mon.hold, 0.85) >= foe.max * 0.3 end)
+				if hold and hold.Kind == "Swap" then return hold, nil, "hold" end
+			end
 			return plates[#plates].option, plates[#plates].chance
 		end
 
@@ -1465,8 +1513,8 @@ do
 			end
 			local forget, best = nil, total(known) * 1.05
 			for i, name in ipairs(known) do
-				-- The one move that makes rares catchable is never worth forgetting.
-				if B.SLEEP[name] then continue end
+				-- Moves for catching are never worth forgetting: Mind Meld went for Premeditate in the middle of a hunt that needed it.
+				if B.keeps(name) then continue end
 				local set = table.clone(known)
 				set[i] = learn
 				local value = total(set)
@@ -1768,8 +1816,9 @@ local function chooseFor(session, battle, options)
 			if not current.rare then current.rare = reason; Story.met(reason, battle.Eleons[target]) end
 			how.sleep, how.swapped = true, current.lulled
 		end
-		local pick, chance = B.catch(battle, req, options, target, how)
-		if pick and pick.Kind == "Swap" then current.lulled = true end
+		how.held = current.held
+		local pick, chance, hold = B.catch(battle, req, options, target, how)
+		if hold then current.held = true elseif pick and pick.Kind == "Swap" then current.lulled = true end
 		-- A nice-to-have is not worth 15 plates: live 20:13 five went at a Golem Lizard with 2.7 % each.
 		if pick and pick.Kind == "Capture" and reason == "a good fit for the team" and (tonumber(chance) or 100) < 8 then pick = nil end
 		if pick and pick.Kind == "Capture" and hunt and questOnly and string.sub(reason, 1, 4) == "New " and (tonumber(chance) or 100) < 8 then pick = nil end
@@ -3301,7 +3350,7 @@ local function findPatch(root)
 	local own = (run or album) and Story.route(Story.map())
 	level = album and not run and album.level or level
 	local top = own and own.MinMaxLevel and own.MinMaxLevel[2]
-	local seek = (not run or Story.sifting() and album) and (not album and Story.recruit and Story.recruitHere() and { [Story.recruit.species] = 1 } or Story.need and next(Story.need.seek) and Story.need.seek)
+	local seek = (not run or S.autoHunt and album) and (not album and Story.recruit and Story.recruitHere() and { [Story.recruit.species] = 1 } or Story.need and next(Story.need.seek) and Story.need.seek)
 	-- Looking for a species: only its chance counts, then the way. Lv 24-26 grass without a single Morfur beat the grass it lives in
 	-- for whole sessions, because higher levels scored more than its 3 to 18 % (a friend's log, 2026-12-28).
 	local hunted, loaded = album and seek, {}
@@ -4275,7 +4324,7 @@ function Story.moves()
 		local best, bestTotal, out
 		for name in type(id) == "string" and type(record.MemorizedSkillUses) == "table" and record.MemorizedSkillUses or {} do
 			local real = type(name) == "string" and plain(name)
-			if real and (B.SLEEP[real] or B.MELD[real] and Story.sifting()) and not has[real] and Story.hunting() and os.clock() > (badItem["skill" .. id .. name] or 0) then
+			if real and (B.SLEEP[B.called(name)] or B.MELD[B.called(name)] and Story.sifting()) and not has[real] and Story.hunting() and os.clock() > (badItem["skill" .. id .. name] or 0) then
 				best, out = name, #known < 4 and "" or Story.weakest(record, known)
 				break
 			end
@@ -5493,8 +5542,8 @@ function Story.knower(moves)
 	for id, record in inv and inv.EleonsData or {} do
 		if type(id) == "string" and type(record) == "table" and record.Name and lib("Available").canUse(record) then
 			local knows = false
-			for _, skill in record.Skills or {} do knows = knows or moves[skill.Name] == true end
-			for name in type(record.MemorizedSkillUses) == "table" and record.MemorizedSkillUses or {} do knows = knows or moves[name] == true end
+			for _, skill in record.Skills or {} do knows = knows or moves[B.called(skill.Name)] == true end
+			for name in type(record.MemorizedSkillUses) == "table" and record.MemorizedSkillUses or {} do knows = knows or moves[B.called(name)] == true end
 			if knows and record.Level > level then best, level = id, record.Level end
 		end
 	end
@@ -5505,7 +5554,7 @@ function Story.weakest(record, known)
 	for _, name in ipairs(known) do
 		local skill = lib("Data").findSkill(name)
 		local power = skill and tonumber(skill.power) or 0
-		if power < least then best, least = name, power end
+		if power < least and not B.keeps(name) then best, least = name, power end
 	end
 	return best
 end
@@ -5519,7 +5568,7 @@ function Story.sleepy(species, level)
 	for _, at in ipairs(levels) do
 		for _, name in ipairs(row.SkillUnlocks[at]) do
 			seen = seen + 1
-			if seen <= 4 and B.SLEEP[name] then return true end
+			if seen <= 4 and B.SLEEP[B.called(name)] then return true end
 		end
 		if seen >= 4 then return false end
 	end
@@ -7409,7 +7458,9 @@ function Story.study()
 		need = nil
 	end
 	Story.asked = need
-	if Story.hunting() and not Story.main and not Story.surviving() then need = Story.stage().need or need end
+	-- A run keeps the picked one too: without it the run went to the Lv 24-26 grass, where no Morfur lives (a friend's log, 2026-12-29).
+	local picked = S.autoHunt and Story.running() and Story.stage().kind == "Catch"
+	if Story.hunting() and not Story.main and (picked or not Story.surviving()) then need = Story.stage().need or need end
 	if Job.on() then need = Job.need end
 	local old = Story.need
 	Story.need = need
@@ -8865,6 +8916,15 @@ W.statusRow(hunt, function()
 	if CFG.huntFor == "" then return (S.huntSays and S.huntSays .. "  •  " or "") .. "Every rare Eleon, one after the other" end
 	return S.huntSays or not Trip.full() and "Switch on Autoplay to hunt " .. tostring(asGame(Story.nameOf, CFG.huntFor)) or "Starting"
 end)
+W.toggle(hunt, { label = "Legendary, Mythical: only catch shiny", desc = "Beats the others without a plate. The Eleon picked below and the names in Settings are still caught", key = "shinyOnly", fullRow = true, stateText = true,
+	get = function() return CFG.shinyOnly end,
+	set = function(value)
+		CFG.shinyOnly = value
+		-- What the hunt goes after next depends on it.
+		Story.stageAt, Story.stageNow, Story.need = 0, nil, nil
+		saveConfig()
+		Log.info("legendary and mythical only if shiny -> " .. tostring(value))
+	end })
 W.toggle(hunt, { label = "Only with its hidden passive", desc = "Looks with Mind Meld if you own one that knows it, else catches and checks until one has it", key = "huntHidden", fullRow = true, stateText = true,
 	get = function() return CFG.huntHidden end,
 	set = function(value)
@@ -8910,16 +8970,7 @@ W.toggle(settings, { label = "Fight for me", desc = "You walk, it battles and ca
 	get = function() return S.autoBattle and not Trip.full() and not S.autoHunt end,
 	set = function(value) S.fightOnly(value) end })
 W.section(settings, "Also catch")
-W.toggle(settings, { label = "Legendary, Mythical: shiny only", desc = "Beats the others without a plate. Your Hunt pick and the names below are still caught", key = "shinyOnly", fullRow = true, stateText = true,
-	get = function() return CFG.shinyOnly end,
-	set = function(value)
-		CFG.shinyOnly = value
-		-- What the hunt goes after next depends on it.
-		Story.stageAt, Story.stageNow, Story.need = 0, nil, nil
-		saveConfig()
-		Log.info("legendary and mythical only if shiny -> " .. tostring(value))
-	end })
-keep(settings, "catchRare", "Rare", "Shiny ones are always caught, Legendary and Mythical ones too unless the switch above is on")
+keep(settings, "catchRare", "Rare", "Shiny ones are always caught, Legendary and Mythical ones too unless the Hunt page says only shiny")
 keep(settings, "catchUncaught", "New species", "Species you never caught; good plates stay for rares")
 do
 	local row = W.row(settings, 44)
