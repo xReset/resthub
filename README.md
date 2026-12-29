@@ -8,7 +8,7 @@ Public, code-only distribution for R3ST Hub. The maintained sources are mirrored
 loadstring(httpget("https://raw.githubusercontent.com/xReset/resthub/main/loader.lua"), "=resthub")()
 ```
 
-The loader fetches a release manifest, downloads executable files from its immutable 40-character commit revision, verifies SHA-256 hashes, compiles the complete release before updating cache, and loads only the module matching the current Roblox universe/place. Every module in the canonical Hub registry ships with the shared runtime, UI, logger and Anims. The current release, game identities, files and hashes live in [`manifest.json`](manifest.json), generated from the canonical registry rather than a hand-maintained list.
+The loader fetches a release manifest, downloads executable files from its immutable 40-character commit revision, verifies SHA-256 hashes, compiles the complete release before updating cache, and loads only the module matching the current Roblox universe/place. Every module in the canonical Hub registry ships with the shared runtime, UI, logger, Anims, Admin and Shaders. The current release, game identities, files and hashes live in [`manifest.json`](manifest.json), generated from the canonical registry rather than a hand-maintained list.
 
 Offline tests and disk hashes do not prove gameplay or server acceptance. Publishing does not reload an already-running client; re-run the loadstring.
 

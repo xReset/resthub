@@ -16,6 +16,7 @@ $Copies = [ordered]@{
     "scripts\r3st_art.lua" = "r3st_art.lua"
     "scripts\anims.lua" = "anims.lua"
     "scripts\admin.lua" = "admin.lua"
+    "scripts\shaders.lua" = "shaders.lua"
     "lib\log.lua" = "log.lua"
 }
 $LocalNames = [ordered]@{
@@ -26,6 +27,7 @@ $LocalNames = [ordered]@{
     "r3st_art.lua" = "r3st_art.lua"
     "anims.lua" = "anims.lua"
     "admin.lua" = "admin.lua"
+    "shaders.lua" = "shaders.lua"
     "log.lua" = "log.lua"
     "telemetry.lua" = "resthub_telemetry.lua"
 }

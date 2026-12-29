@@ -275,11 +275,13 @@ g.__R3ST_HUB={}
 assert(coroutine.resume(watcher)); assert(coroutine.status(watcher)=="dead" and #offered==1)
 """)
 
-    def test_admin_is_downloaded_and_a_broken_copy_never_blocks_the_hub(self):
-        admin = ('manifest.files["admin.lua"]={sha256=string.rep("b",64),localName="admin.lua"}\n'
-                 'bodies["admin.lua"]="-- admin"; digests["-- admin"]=string.rep("b",64)\n')
-        self.run_loader(admin, 'assert(ok,err); assert(hubRan and cache["admin.lua"])')
-        self.run_loader(admin + 'bodies["admin.lua"]="corrupt"', 'assert(ok,err); assert(hubRan and not cache["admin.lua"])')
+    def test_optional_pages_are_downloaded_and_a_broken_copy_never_blocks_the_hub(self):
+        for name in ("admin.lua", "shaders.lua"):
+            with self.subTest(name=name):
+                page = (f'manifest.files["{name}"]={{sha256=string.rep("b",64),localName="{name}"}}\n'
+                        f'bodies["{name}"]="-- page"; digests["-- page"]=string.rep("b",64)\n')
+                self.run_loader(page, f'assert(ok,err); assert(hubRan and cache["{name}"])')
+                self.run_loader(page + f'bodies["{name}"]="corrupt"', f'assert(ok,err); assert(hubRan and not cache["{name}"])')
 
     def test_a_hub_that_refuses_to_start_is_reported(self):
         self.run_loader('hubSilent=true; cache["logs/r3st_reload.log"]="FAILED takeover blocked\\n"', '''

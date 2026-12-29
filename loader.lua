@@ -1,4 +1,5 @@
--- R3ST Hub remote loader v2026-12-24.3
+-- R3ST Hub remote loader v2026-12-29.1
+-- 2026-12-29.1: also downloads the Shaders page.
 -- 2026-12-24.3: a failure that was already sent says so instead of asking the person to pass it on.
 -- 2026-12-24.2: startup steps and failures reach the developer (asks once); a failed start retries when a fix is out.
 -- 2026-12-24.1: a Hub that does not start says so on screen; a stuck download ends and never blocks the next run.
@@ -7,7 +8,7 @@
 -- 2026-12-23.2: downloads only changed files, all at once; shows progress and failures; announces new releases.
 -- Rung 2: distribution/bootstrap only; no game state or Roblox remotes touched.
 
-local LOADER_VERSION = 10
+local LOADER_VERSION = 11
 local OWNER, REPO, CHANNEL = "xReset", "resthub", "main"
 local RAW_ROOT = ("https://raw.githubusercontent.com/%s/%s/"):format(OWNER, REPO)
 local MANIFEST_URL = RAW_ROOT .. CHANNEL .. "/manifest.json"
@@ -332,6 +333,7 @@ local optional = { "telemetry.lua" }
 if manifest.files["r3st_errors.lua"] then optional[#optional + 1] = "r3st_errors.lua" end
 if manifest.files["r3st_art.lua"] then optional[#optional + 1] = "r3st_art.lua" end
 if manifest.files["admin.lua"] then optional[#optional + 1] = "admin.lua" end
+if manifest.files["shaders.lua"] then optional[#optional + 1] = "shaders.lua" end
 local releaseRoot = RAW_ROOT .. manifest.revision .. "/"
 local staged = {}
 local specs = {}
