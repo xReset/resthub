@@ -1,5 +1,6 @@
--- PARKOUR Reborn Hub v2026-12-29.3 (2026-12-29)
--- Changelog: 2026-12-29.3 Use my Grappler: with any Grappler, Free grapple puts it on, its own key pulls just as
+-- PARKOUR Reborn Hub v2026-12-29.4 (2026-12-29)
+-- Changelog: 2026-12-29.4 Use my Grappler really equips it; .3 was refused every time.
+-- 2026-12-29.3 Use my Grappler: with any Grappler, Free grapple puts it on, its own key pulls just as
 --   strongly, and other players see the gear and the rope.
 -- 2026-12-29.1 Lighter on FPS: ESP labels change only when they have to, only the 6 closest players
 --   within 400 studs glow, and the movement worker reads its settings ten times a second instead of every frame.
@@ -28,7 +29,7 @@
 --   Natural speed raises the game's own speed curve. Optimal settings changes the game's saved settings.
 -- The game runs its framework inside ReplicatedFirst.GameActor, so the features run there
 -- through run_on_actor; this file owns the page, the saved settings and the bridge.
--- "Use my Grappler" equips one through the game's own toggleEquip and sends the Grappler's own rope messages.
+-- "Use my Grappler" sends the game's own equipGear message and sends the Grappler's own rope messages.
 -- Rungs 2/5: writes the client's own movement tables and velocity. Prints nothing. Rung 6 only when
 -- "Optimal settings" or "Restore my settings" is pressed: the settings menu's own updateSetting call
 -- (0318:378, 0508:3672), once per changed setting. Never sent on boot. Auto collect presses the
@@ -43,7 +44,7 @@
 -- grappler 0422:227-275,2358,3100,3383-4130; rope swing 0548:15-80; velocity 0540:83; race mode 0328:237;
 -- walk speed curve 0305:1642-1660,3935-4026.
 -- Re-inject safe: self-teardown on load; F8 = all OFF; End = unload.
-local BUILD_VERSION = "2026-12-29.3"
+local BUILD_VERSION = "2026-12-29.4"
 local EXPECTED_GAME, EXPECTED_PLACE = 4126908979, 11639495622
 if game.GameId ~= EXPECTED_GAME and game.PlaceId ~= EXPECTED_PLACE then return end
 local G, GKEY = getgenv(), "__PARKOUR_REBORN_HUB"
@@ -250,7 +251,8 @@ local function ownGearThrow(before)
     end
     return ownThrow
 end
--- Puts the best Grappler from the bag in an empty Augment slot through the game's own equip call (0416:1002).
+-- Puts the best Grappler from the bag in an empty Augment slot with the equip message toggleEquip sends (0416:1036).
+-- toggleEquip itself fails here: it requires a module, which an executor thread may not (live 2026-12-29).
 -- One you take off yourself stays off; after an upgrade the new one goes on.
 local function equipGrappler(M, actor)
     local runtime = M.data.runtime
@@ -273,10 +275,15 @@ local function equipGrappler(M, actor)
     task.spawn(function()
         local ok, done = pcall(function()
             if not actor.onground() then return nil end -- The game shows a warning in the air.
-            return M.gear:toggleEquip(best, true)
+            M.gear.changingEquippedBusy = true
+            return M.network:get("equipGear", best.Name) == true
         end)
+        M.gear.changingEquippedBusy = false
         if ok and done == nil then return end
-        if ok and done then equipFails = 0; settledItem = best else equipFails += 1 end
+        if ok and done then
+            equipFails = 0; settledItem = best
+            pcall(function() actor.lastViewmodelTransparency = -1; M.gear.grappler:updateMaxDistance() end)
+        else equipFails += 1 end
     end)
 end
 local function useGear(M, actor)
