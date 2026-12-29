@@ -1,4 +1,6 @@
--- R3ST Hub v2026-12-29.6 (2026-12-29)
+-- R3ST Hub v2026-12-29.8 (2026-12-29)
+-- 2026-12-29.8: Shaders page: ray traced light, reflections, rain, snow, fog, time of day and looks in every game.
+-- 2026-12-29.7: register Eat Blobs autoplay, auto split, dodge, size colors and split ranges.
 -- 2026-12-29.6: Faster start: game covers are built when Home is opened, the theme is painted once, modules start one a frame.
 -- 2026-12-29.5: register Jailbreak robberies, markers, vehicle tuning, movement and silent aim.
 -- 2026-12-29.4: Voxel Wars description names auto shoot.
@@ -36,7 +38,7 @@
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
 --!nocheck
-local BUILD_VERSION = "2026-12-29.6"
+local BUILD_VERSION = "2026-12-29.8"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -402,6 +404,11 @@ local REGISTRY = {
 		gkey = "__JAILBREAK_HUB",
 		desc = "See players and open robberies. Faster vehicles, no fall damage, auto grab, silent aim.",
 	},
+	{ id = "eat-blobs", moduleKey = "EatBlobs", name = "Eat Blobs", cat = "Survival",
+		placeId = 139165800763587, gameId = 10781620822, file = "eat_blobs_hub.lua", embed = true,
+		gkey = "__EAT_BLOBS_HUB",
+		desc = "Autoplay that eats, hunts and runs for you. Auto split, dodge, size colors, split range.",
+	},
 	{ id = "parkour-reborn", moduleKey = "ParkourReborn", name = "PARKOUR Reborn", cat = "Adventure",
 		placeId = 11639495622, gameId = 4126908979, file = "parkour_reborn_hub.lua", embed = true,
 		gkey = "__PARKOUR_REBORN_HUB",
@@ -536,6 +543,9 @@ local GENERAL = {
 	},
 	{ id = "admin", name = "Admin", file = "admin.lua", embed = true, gkey = "Admin",
 		desc = "Speed, teleport, players, camera and light for every game, plus the ] command bar.",
+	},
+	{ id = "shaders", name = "Shaders", file = "shaders.lua", embed = true, gkey = "__SHADERS",
+		desc = "Ray traced light, reflections, weather, time of day and colour looks.",
 	},
 }
 local registryCount = #REGISTRY
@@ -1877,6 +1887,13 @@ local _, mountAnims = makeHostPage(
 )
 local adminEntry = GENERAL[2]
 local _, mountAdmin = makeHostPage("Admin", adminEntry, adminEntry.desc)
+local shadersEntry = GENERAL[3]
+-- A copy of the Hub without the file (an older public release) simply has no Shaders page.
+local mountShaders
+if Runtime.source(shadersEntry.file, readfile) then
+	local _, mount = makeHostPage("Shaders", shadersEntry, shadersEntry.desc)
+	mountShaders = mount
+end
 -- Critical Strike kicks for Admin, so there it waits for a deliberate press.
 local adminKicks = game.PlaceId == 8246089782 or game.GameId == 3163813433
 local function openAdmin()
@@ -2076,7 +2093,7 @@ do
 	local facts = {
 		{ "Hub build", BUILD_VERSION },
 		{ "This game", activeEntry and activeEntry.name or "Not supported yet" },
-		{ "Library", tostring(registryCount) .. " games, plus Admin and Anims" },
+		{ "Library", tostring(registryCount) .. " games, plus Admin, Anims and Shaders" },
 		{ "Log folder", "workspace/logs" },
 	}
 	-- Newest first; keep it to what a player would notice.
@@ -2167,7 +2184,7 @@ do
 	end
 	for _, group in ipairs({
 		{ "Library", { "home", "Home" }, { "starOn", "Favorites" }, { "clock", "Recent" } },
-		{ "Tools", { "terminal", "Admin" }, { "anims", "Anims" } },
+		{ "Tools", { "terminal", "Admin" }, { "anims", "Anims" }, mountShaders and { "eye", "Shaders" } or nil },
 		{ "Hub", { "gear", "Settings" }, { "info", "About" } },
 	}) do
 		navOrder[#navOrder + 1] = { "", "-", group[1] }
@@ -2539,6 +2556,7 @@ local api = {
 	open = function(name)
 		toggleShown(true)
 		setPage(name)
+		if name == "Shaders" and mountShaders then mountShaders(false) end
 	end,
 	reloadLatest = shared.reloadLatest, updateReady = function(release)
 		-- Called by the public loader when a newer release appears while playing.
@@ -2822,7 +2840,7 @@ do
 	end
 	-- The game first, then one module a frame, so no single frame pays for all of them.
 	-- One after the other also keeps them off each other's module lock.
-	local order = { "anims" }
+	local order = { "anims", mountShaders and "shaders" or nil }
 	if activeEntry then table.insert(order, 1, activeEntry.id) end
 	-- An Admin that already runs only gets its page back.
 	if resident or (not handoffBoot and state.autoAdmin ~= false and not adminKicks) then order[#order + 1] = "admin" end
@@ -2842,6 +2860,9 @@ if navButtons["Admin"] then
 end
 if navButtons["Anims"] then
 	connect(navButtons["Anims"].Activated, function() mountAnims(false) end)
+end
+if navButtons["Shaders"] then
+	connect(navButtons["Shaders"].Activated, function() mountShaders(false) end)
 end
 if mountActiveGame then
 	connect(navButtons[activeEntry.name].Activated, function() mountActiveGame(false) end)

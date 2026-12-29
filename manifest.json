@@ -1,11 +1,11 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-29.0430",
-    "revision":  "ce3a8290ee829953ed572da8e018f8ae04d53d17",
+    "release":  "2026-12-29.1259",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
-                                  "sha256":  "7572267853404e54462c0b298c3be68486cc845829fe5bc3a0f492dc1febc8da",
+                                  "sha256":  "9089a2c1a974921617b9a913dff3f32cd8732d292fd2f3cbb2bc88f8f2b73d13",
                                   "localName":  "hub.lua"
                               },
                   "r3st_runtime.lua":  {
@@ -29,7 +29,7 @@
                                     "localName":  "anims.lua"
                                 },
                   "admin.lua":  {
-                                    "sha256":  "aa96c3b8a784952c5398484bbffb10d167b5f96664f5464824361000a31b9028",
+                                    "sha256":  "0d02503e574b30374ee7182377da514f1be039cdb51eed38471879336e397366",
                                     "localName":  "admin.lua"
                                 },
                   "log.lua":  {
@@ -148,8 +148,12 @@
                                                   "sha256":  "87c440ce28e052acf2838ea708d69d4415bfbc0a0592016e1430b0607f63c56e",
                                                   "localName":  "jailbreak_hub.lua"
                                               },
+                  "games/eat_blobs_hub.lua":  {
+                                                  "sha256":  "d418265823cded63fcd70d7e44f739b1417e7ac5df860a13fa7f9de625ad3bb8",
+                                                  "localName":  "eat_blobs_hub.lua"
+                                              },
                   "games/parkour_reborn_hub.lua":  {
-                                                       "sha256":  "8037847d666ffdaf0ad90de6f9165dd26c61915f080519b04f6bc9d255eec3b2",
+                                                       "sha256":  "2b2fc6683a244d133bf36d7bde0af10cb972684d729434e6b13801a373e5775f",
                                                        "localName":  "parkour_reborn_hub.lua"
                                                    },
                   "games/overhang_hub.lua":  {
@@ -421,6 +425,12 @@
                         "gameId":  245662005,
                         "placeId":  606849621,
                         "path":  "games/jailbreak_hub.lua"
+                    },
+                    {
+                        "id":  "eat-blobs",
+                        "gameId":  10781620822,
+                        "placeId":  139165800763587,
+                        "path":  "games/eat_blobs_hub.lua"
                     },
                     {
                         "id":  "parkour-reborn",

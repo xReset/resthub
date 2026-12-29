@@ -1,5 +1,7 @@
--- PARKOUR Reborn Hub v2026-12-29.2 (2026-12-29)
--- Changelog: 2026-12-29.1 Lighter on FPS: ESP labels change only when they have to, only the 6 closest players
+-- PARKOUR Reborn Hub v2026-12-29.3 (2026-12-29)
+-- Changelog: 2026-12-29.3 Use my Grappler: with any Grappler, Free grapple puts it on, its own key pulls just as
+--   strongly, and other players see the gear and the rope.
+-- 2026-12-29.1 Lighter on FPS: ESP labels change only when they have to, only the 6 closest players
 --   within 400 studs glow, and the movement worker reads its settings ten times a second instead of every frame.
 -- 2026-12-27.14 ESP: time trials without your platinum medal, coloured by difficulty.
 --   Hide accessory effects: stops particles and other effects on your own accessories.
@@ -26,6 +28,7 @@
 --   Natural speed raises the game's own speed curve. Optimal settings changes the game's saved settings.
 -- The game runs its framework inside ReplicatedFirst.GameActor, so the features run there
 -- through run_on_actor; this file owns the page, the saved settings and the bridge.
+-- "Use my Grappler" equips one through the game's own toggleEquip and sends the Grappler's own rope messages.
 -- Rungs 2/5: writes the client's own movement tables and velocity. Prints nothing. Rung 6 only when
 -- "Optimal settings" or "Restore my settings" is pressed: the settings menu's own updateSetting call
 -- (0318:378, 0508:3672), once per changed setting. Never sent on boot. Auto collect presses the
@@ -40,7 +43,7 @@
 -- grappler 0422:227-275,2358,3100,3383-4130; rope swing 0548:15-80; velocity 0540:83; race mode 0328:237;
 -- walk speed curve 0305:1642-1660,3935-4026.
 -- Re-inject safe: self-teardown on load; F8 = all OFF; End = unload.
-local BUILD_VERSION = "2026-12-29.2"
+local BUILD_VERSION = "2026-12-29.3"
 local EXPECTED_GAME, EXPECTED_PLACE = 4126908979, 11639495622
 if game.GameId ~= EXPECTED_GAME and game.PlaceId ~= EXPECTED_PLACE then return end
 local G, GKEY = getgenv(), "__PARKOUR_REBORN_HUB"
@@ -57,7 +60,7 @@ local Kit = HOST.ui
 if Kit.SHELL_CONTRACT ~= "1" then Log.info("Unsupported shell contract"); return end
 
 local DEFAULTS = {MaxCombo = false, MaxSpeed = false, TopSpeed = 32, Natural = false, NaturalBoost = 10, Endless = false, Perfect = false, BetterGrappler = false,
-    FreeGrapple = false, FreeKey = "G", FreeSpeed = 200, FreeRange = 300, FreeSwing = false, RacePause = false, PlayerESP = false, LootESP = false, CommonESP = true, PlacesESP = false, TrialESP = false, HideVFX = false, AutoCollect = false, AutoCraft = false, AutoQuest = false, AutoTrials = false, QuestSpend = true, Before = {}}
+    FreeGrapple = false, FreeKey = "G", FreeSpeed = 200, FreeRange = 300, FreeSwing = false, FreeGear = true, RacePause = false, PlayerESP = false, LootESP = false, CommonESP = true, PlacesESP = false, TrialESP = false, HideVFX = false, AutoCollect = false, AutoCraft = false, AutoQuest = false, AutoTrials = false, QuestSpend = true, Before = {}}
 local LIMITS = {TopSpeed = {32, 80}, NaturalBoost = {5, 30}, FreeSpeed = {30, 400}, FreeRange = {50, 1000}}
 local FEATURES = {"MaxCombo", "MaxSpeed", "Natural", "Endless", "Perfect", "BetterGrappler", "FreeGrapple"} -- These run in the worker.
 local VISUALS = {"PlayerESP", "LootESP", "PlacesESP", "TrialESP", "HideVFX"}
@@ -205,7 +208,11 @@ local function applySettings(request)
 end
 
 -- Free grapple: the real Grappler's throw, rope, pull and swing (0422:3158-4130) without the gear.
--- Local only: no remotes, and the gear's active/swinging flags stay untouched because telemetry reads them.
+-- The gear's active/swinging flags stay untouched because telemetry reads them. No remotes without a Grappler.
+-- With one equipped (FreeGear) its key throws this rope too, and the rope goes out through the game's own
+-- grappleReplicate bounce (0422:2208,3472,3569), so other players see the gear and the rope.
+local gearOn, gearPress, equipNote, settledItem, equipAt, equipFails = false, nil, "", nil, 0, 0
+local ownFrom, ownThrow = nil, nil
 local helpers, helpersFor = {}, nil
 local function cosmetic(fn, ...) -- A missing sound or animation must never stop the movement.
     task.spawn(pcall, fn, ...)
@@ -221,6 +228,85 @@ local function findHelpers(grappler)
             if type(value) == "function" then helpers[debug.info(value, "n")] = value end
         end
     end)
+end
+local function tell(state, cmd, payload)
+    if not state.shown then return end
+    cosmetic(function() state.M.network:bounce("grappleReplicate", {cmd = cmd, payload = payload}) end)
+end
+local function onPlayer(part) -- The game asks a player first (0422:3205-3240), so a rope on a player stays local.
+    local ok, found = pcall(function()
+        local model = part:FindFirstAncestorOfClass("Model")
+        return model and model:FindFirstChildOfClass("Humanoid") ~= nil
+    end)
+    return not ok or found
+end
+-- The Grappler's key calls gear.grappler:throw (0416:1102). While the free grapple owns that key only ladder throws pass.
+local function ownGearThrow(before)
+    if ownFrom == before then return ownThrow end
+    ownFrom = before
+    ownThrow = function(self, aim, target, options, ...)
+        if not W.closed and not (type(options) == "table" and options.ladderGrapple) then return end
+        return before(self, aim, target, options, ...)
+    end
+    return ownThrow
+end
+-- Puts the best Grappler from the bag in an empty Augment slot through the game's own equip call (0416:1002).
+-- One you take off yourself stays off; after an upgrade the new one goes on.
+local function equipGrappler(M, actor)
+    local runtime = M.data.runtime
+    local bag, slots = runtime and runtime:FindFirstChild("Inventory"), runtime and runtime:FindFirstChild("Equipped")
+    local slot = slots and slots:FindFirstChild("Augment")
+    if not (bag and slot) then return end
+    local best, level
+    for _, item in ipairs(bag:GetChildren()) do
+        if item:GetAttribute("Type") == "Gear" and item:GetAttribute("Name") == "Grappler" then
+            local rank = tonumber(item:GetAttribute("Level")) or 0
+            if not best or rank > level then best, level = item, rank end
+        end
+    end
+    if not best then equipNote = ""; return end
+    if slot.Value then equipNote = " Another gear is in the Grappler's slot."; return end
+    if settledItem and settledItem.Parent == bag then equipNote = ""; return end
+    if equipFails >= 3 then equipNote = " The game did not equip your Grappler."; return end
+    if not (actor.landed and actor.ground) or M.gear.changingEquippedBusy or hook then return end
+    equipAt = tick() + 5
+    task.spawn(function()
+        local ok, done = pcall(function()
+            if not actor.onground() then return nil end -- The game shows a warning in the air.
+            return M.gear:toggleEquip(best, true)
+        end)
+        if ok and done == nil then return end
+        if ok and done then equipFails = 0; settledItem = best else equipFails += 1 end
+    end)
+end
+local function useGear(M, actor)
+    local gear, grappler = M.gear, M.gear.grappler
+    gearOn = false
+    if not (cfg.FreeGrapple and cfg.FreeGear and grappler) then
+        equipNote, settledItem, equipFails = "", nil, 0
+        return
+    end
+    if gear:isAuthorizedEquipped("Grappler") then
+        gearOn = true; equipNote = ""; equipFails = 0
+        findHelpers(grappler) -- Reads the original throw, so it comes before the patch.
+        patch(grappler, "throw", ownGearThrow)
+        if tick() >= equipAt then
+            equipAt = tick() + 1
+            local slot = M.data.runtime and M.data.runtime:FindFirstChild("Equipped")
+            slot = slot and slot:FindFirstChild("Augment")
+            settledItem = slot and slot.Value or settledItem
+        end
+    elseif not gear.disabled and tick() >= equipAt then
+        equipAt = tick() + 1
+        equipGrappler(M, actor)
+    end
+end
+local function gearHeld(M)
+    local press = gearOn and M.input and M.input.bindsDown.useaugment or nil
+    if not press then return false end
+    -- On a ladder the key keeps the game's own ladder throw, for that whole press.
+    if M.movement.parkour.pipeclimb.active or M.gear.grappler.ladderGrappleActive then gearPress = press end
+    return press ~= gearPress
 end
 local function handPosition(actor)
     local ok, value = pcall(function() return helpers.getLocalFireSpotPosition() end)
@@ -265,6 +351,7 @@ W.render = game:GetService("RunService").RenderStepped:Connect(function() pcall(
 function dropHook(how)
     local state = hook
     if not state then return end
+    if state.sent then tell(state, "disconnect", {}) end
     hook = nil; hookReadyAt = tick() + (cfg.Endless and 0 or 0.3)
     local M, actor, grappler = state.M, state.actor, state.grappler
     if state.phase == "swing" then pcall(function() grappler.jrap:Detach() end) end
@@ -306,6 +393,13 @@ local function throwHook(M, actor)
     findHelpers(grappler)
     hook = {M = M, actor = actor, grappler = grappler, part = hit.Instance, phase = "windup", at = tick(),
         offset = hit.Instance.CFrame:ToObjectSpace(CFrame.new(hit.Position))}
+    hook.shown = gearOn and not onPlayer(hit.Instance)
+    if gearOn then -- Rope colour of the equipped skin (0422:3281).
+        cosmetic(function()
+            grappler.fireattachment = actor.character:FindFirstChild("FireSpot", true)
+            helpers.applyRopeLook(grappler.fireattachment, grappler.displayRope, grappler.displaySpring)
+        end)
+    end
     hookNote = " Grapple thrown."
     pcall(function() grappler._retractToken += 1; grappler.retracting = false end) -- Stops an earlier reel-in.
     pcall(showRope, hook, false, false)
@@ -315,6 +409,8 @@ local function connectHook(state, held)
     local M, actor, grappler = state.M, state.actor, state.grappler
     local target = anchor(state)
     pcall(showRope, state, false, true)
+    tell(state, "connect", {useAttachPoint = false, a0Pos = actor.rootpart.Position, part = state.part,
+        localOffset = state.offset.Position, point = target})
     stopAnim(M, "grapplethrow"); groupSound(M, "GrapplePull")
     cosmetic(function()
         local impact = game:GetService("ReplicatedStorage").Assets.VFX.GrappleImpactPart:Clone()
@@ -350,8 +446,8 @@ local function connectHook(state, held)
     end)
 end
 local function freeGrapple(M, actor, dt)
-    local held = cfg.FreeGrapple and cfg.FreeKey ~= "" and not UIS:GetFocusedTextBox()
-        and UIS:IsKeyDown(Enum.KeyCode[cfg.FreeKey]) or false
+    local held = cfg.FreeGrapple and (gearHeld(M) or cfg.FreeKey ~= "" and not UIS:GetFocusedTextBox()
+        and UIS:IsKeyDown(Enum.KeyCode[cfg.FreeKey])) or false
     if held and not heldBefore then waiting = true elseif not held then waiting = false end
     heldBefore = held
     if not cfg.FreeGrapple then hookNote = ""; dropHook(); return end
@@ -366,6 +462,9 @@ local function freeGrapple(M, actor, dt)
         if tick() - state.at < grappler.windup then return end
         state.phase = "flight"; state.at = tick()
         state.flight = math.max(0.01, (target - position).Magnitude / actor.scale / grappler.speed)
+        state.sent = state.shown
+        tell(state, "spring", {duration = grappler.windup + state.flight, a0Pos = position, part = state.part,
+            localOffset = state.offset.Position, useAttachPoint = false})
         pcall(drawRope); pcall(showRope, state, true, false)
         return
     elseif state.phase == "flight" then
@@ -502,6 +601,7 @@ local function step(dt)
         patch(grappler, "defaultDistance", times(2))
         patch(grappler, "pullForce", times(1.5))
     end
+    pcall(useGear, M, actor) -- A gear problem must not stop the movement.
     if cfg.RacePause and M.gamemode and M.gamemode:isInRaceMode() then -- Everything else goes back to normal.
         sweep()
         freeGrapple(M, actor, dt)
@@ -578,7 +678,7 @@ local function step(dt)
     freeGrapple(M, actor, dt)
     if cfg.BetterGrappler and not gear:isAuthorizedEquipped("Grappler") then note = note .. " No Grappler equipped." end
     if tickCount % 10 ~= 9 then return nil end -- The page reads the text about six times a second.
-    return string.format("Running. Speed %.0f of %.0f.%s", actor.speed, actor.maxSpeed, note .. hookNote)
+    return string.format("Running. Speed %.0f of %.0f.%s", actor.speed, actor.maxSpeed, note .. equipNote .. hookNote)
 end
 
 -- Calls into the game (getCapMomentumForLevel, queryMovementType) leave this thread without access to
@@ -1957,6 +2057,7 @@ local function boot()
     W.section(grapple, "Grapple")
     toggle(grapple, "Free grapple", "FreeGrapple", "No gear needed. Tap the key for a quick pull, hold it to ride the rope.")
     toggle(grapple, "Swing instead of pull", "FreeSwing", "Holding the key swings you on the rope. Jump lets go with a pull.")
+    toggle(grapple, "Use my Grappler", "FreeGear", "With any Grappler: puts it on if its slot is free. Its own key then pulls this strongly too, and others see the gear and the rope.")
     W.keybind(grapple, {label = "Grapple key", key = "FreeKey", get = function() return validKey(CFG.FreeKey) end,
         set = function(value)
             if value and not validKey(value.Name) then return false, "That key is reserved" end
@@ -1964,7 +2065,7 @@ local function boot()
         end})
     slider(grapple, "Top pull speed", "FreeSpeed", 5)
     slider(grapple, "Reach", "FreeRange", 10)
-    W.note(grapple, "You see and hear the rope. Other players see you move, but not the rope.")
+    W.note(grapple, "Without a Grappler on, other players see you move, but not the rope.")
     toggle(grapple, "Better Grappler", "BetterGrappler", "For the real Grappler gear: instant throw, double range, stronger pull.")
     W.statusRow(grapple, function() return M.status end)
     local esp = Shell.page("ESP")

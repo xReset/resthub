@@ -1,4 +1,5 @@
--- R3ST Admin v2026-12-29.1
+-- R3ST Admin v2026-12-29.2
+-- 2026-12-29.2: `shaders` command and View rows for the Shaders page.
 -- 2026-12-24.1: Admin is one file and lives on its Hub page. The separate loader, core and rejoin files
 -- are gone, so it works wherever the Hub works. Walk speed is only written while Speed is on, and the
 -- game's own speed comes back. Settings and keys follow you to other games; what was running does not.
@@ -25,7 +26,7 @@
 -- Generic renderer settings, not a game-specific behaviour adapter. Effects may
 -- carry gameplay cues; use normalquality to restore them. FPS gains need live measurement.
 -- Changelog: 2026-11-02.1-freecam-restore Return from freecam without leaving an elevated camera.
-local BUILD_VERSION = "2026-12-29.1"
+local BUILD_VERSION = "2026-12-29.2"
 if not game:IsLoaded() then game.Loaded:Wait() end
 local ADMIN_LOG_FILE = "logs/admin.log"
 
@@ -1998,6 +1999,8 @@ local COMMANDS = {
       help = "fullbright on|off|[n]      -- lighting boost" },
     { name = "nofog",     aliases = {},
       help = "nofog on|off               -- remove fog" },
+    { name = "shaders",   aliases = { "shader", "rtx" },
+      help = "shaders on|off|menu|<look, weather, time or quality> -- ray traced light and weather" },
     { name = "spectate",  aliases = { "spec" },
       help = "spectate <name>|off        -- camera follow player" },
     { name = "unspectate", aliases = { "unspec" },
@@ -2175,6 +2178,27 @@ function S.openPage(tab)
     hub.open("Admin")
     S.shell.show(tab or "Main")
     return true
+end
+-- scripts/shaders.lua owns the effects; this only calls it. No word flips it, like the switch on its page.
+function S.shaders(word)
+    word = (word or ""):lower():match("^%s*(.-)%s*$")
+    local hub, shaders = G.__R3ST_HUB, G.__SHADERS
+    if word == "menu" or type(shaders) ~= "table" then
+        if type(hub) ~= "table" or type(hub.open) ~= "function" then
+            log("shaders: open the Hub first")
+            return false
+        end
+        hub.open("Shaders")
+        shaders = G.__SHADERS
+        if word == "menu" then return true end
+        if type(shaders) ~= "table" then log("shaders: not loaded") return false end
+    end
+    local ok, text
+    if word == "" then ok, text = shaders.setEnabled(not shaders.isEnabled())
+    elseif word == "on" or word == "off" then ok, text = shaders.setEnabled(word == "on")
+    else ok, text = shaders.pick(word) end
+    log("shaders: " .. tostring(text))
+    return ok
 end
 local function cancelBindCapture() S.bindCapture = nil end
 
@@ -2383,6 +2407,8 @@ local function runCommand(text)
     cmd = resolveCmd(cmd:lower())
 
     if cmd == "help" then return S.openPage("Commands") end
+
+    if aliasSetOf["shaders"][cmd] then return S.shaders(arg) end
 
     if cmd == "respawn" or cmd == "re" then
         local hrp = getHRP()
@@ -2955,6 +2981,11 @@ function S.mount(host)
     toggle(view, "Full bright", "Lights up dark places", function() return S.fullbrightOn end, setFullbright)
     slider(view, "Brightness", "fbBrightness", 0.5, 10, 0.5, function() if S.fullbrightOn then setFullbright(true) end end)
     toggle(view, "No fog", nil, function() return S.nofogOn end, setNofog)
+    W.section(view, "Shaders")
+    W.toggle(view, { label = "Shaders", desc = "Ray traced light, weather and colour", fullRow = true, stateText = true,
+        get = function() local s = G.__SHADERS return type(s) == "table" and s.isEnabled() or false end,
+        set = function(on) S.shaders(on and "on" or "off") end })
+    W.button(view, "Open Shaders", nil, function() S.shaders("menu") end, true)
     W.section(view, "Camera")
     toggle(view, "Free camera", "Fly with WASD, Q and E", function() return S.freecamOn end, setFreecam)
     slider(view, "Camera speed", "freecamSpeed", 5, 500, 5)
