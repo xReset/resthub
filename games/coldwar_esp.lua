@@ -1,4 +1,4 @@
--- Shared Hub shell v2026-10-30.1 (2026-10-30)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 --------------------------------------------------------------------------
 -- coldwar_esp.lua — Cold War [MOUNTED MGs] PlaceId 13687899540  BUILD 2026-09-09.1
 -- Dump: game_dumps/13687899540/2026-08-23T12-14-15Z_1787487255975_2E90B2DD-...
@@ -65,7 +65,7 @@
 --                 ("ZAIKER torso=57.00117978182705/150 head=18.83 down=true").
 --   2026-08-23.1  First build: DrawingImmediate enemy ESP + ballistic soft aim.
 --
--- Rung 1-3 plus vehicle rung 5 (potassium-dev §5.1): reads instances the client already owns,
+-- Rung 1-3 plus vehicle rung 5 (rodev §5.1): reads instances the client already owns,
 -- draws with DrawingImmediate / client-owned Highlights, and writes only
 -- client-local values. Soft aim emits local mouse deltas. Silent aim changes
 -- only pellet Direction inside the game's normal Fire packet (0093:123-178);
@@ -178,7 +178,7 @@ local __HUBENV = (type(getgenv) == "function" and getgenv()) or _G
 local HOST = (type(__HUBENV.__R3ST_HOST) == "table"
 	and typeof(__HUBENV.__R3ST_HOST.host) == "Instance") and __HUBENV.__R3ST_HOST or nil
 
-local BUILD_VERSION = "2026-10-30.1"
+local BUILD_VERSION = "2026-12-29.1"
 local CONFIG_FILE = "coldwar_esp_config.json"
 
 if GENV[GKEY] and type(GENV[GKEY].destroy) == "function" then
@@ -333,7 +333,7 @@ readConfig()
 -- Everything here is client-side: silent redirection edits a packet the player
 -- already fired, and vehicle speed retunes a drive model this client simulates.
 -- Neither initiates a server call, so both resume exactly as the user left them
--- (potassium-dev §0.2b). The armed state is shown in the panel and named in the
+-- (rodev §0.2b). The armed state is shown in the panel and named in the
 -- boot log line at the bottom of this file.
 
 --------------------------------------------------------------------------
@@ -706,7 +706,7 @@ end
 
 --------------------------------------------------------------------------
 -- Chams — client-owned Highlight instances, Adornee'd to the model.
--- Never parented to another player's parts (potassium-dev §5.4); the engine
+-- Never parented to another player's parts (rodev §5.4); the engine
 -- renders at most 31 Highlights. On-screen streamed rigs take priority at any
 -- distance; remaining budget fills nearest-first.
 --------------------------------------------------------------------------
@@ -1519,7 +1519,7 @@ end
 
 -- HUB_UI_BEGIN
 local function buildUI()
-    local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+    local Kit = HOST and HOST.ui or loadfile("r3st_ui.lua")()
     assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
     S.folder = mk("Folder", { Name = blandName("Visuals") }, getParent())
     local Shell
@@ -1582,7 +1582,7 @@ end
 -- HUB_UI_END
 
 --------------------------------------------------------------------------
--- Teardown — every touched thing restored (potassium-dev §5.5)
+-- Teardown — every touched thing restored (rodev §5.5)
 --------------------------------------------------------------------------
 local function teardown()
 	if S.shell then

@@ -1,4 +1,4 @@
--- Shared Hub shell v2026-10-30.1 (2026-10-30)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 -- Volleyball Legends Hub v2026-09-01.6 (2026-09-01)
 -- Rungs 1, 2, 5 and 6. Server sees normal BallService interactions from Auto Hit and
 -- our character motion while air movement is enabled. Client hitboxes are locally enlarged.
@@ -12,7 +12,7 @@
 --            .2 fix directional/auto-tilt precedence; add rate-limited feature telemetry.
 --            .1 local embedded module with combat, hitbox, movement and look ESP controls.
 
-local BUILD_VERSION = "2026-10-30.1"
+local BUILD_VERSION = "2026-12-29.1"
 local GKEY = "__VBL_HUB"
 local EXPECTED_PLACE = 73956553001240
 local EXPECTED_GAME = 6931042565
@@ -60,12 +60,10 @@ do
         end
     end
 end
--- Rung-6 automation never resumes without a fresh per-session choice.
-cfg.autoHit = false
 
 -- CONFIG_WRITER_BEGIN
 local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
-if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+if not ConfigKit then ConfigKit = loadfile("r3st_ui.lua")() end
 local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
 
         local snapshot = cfg
@@ -372,7 +370,7 @@ RunService:BindToRenderStep(ROTATE_BIND, Enum.RenderPriority.Last.Value, functio
 end)
 
 -- HUB_UI_BEGIN
-local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+local Kit = HOST and HOST.ui or loadfile("r3st_ui.lua")()
 assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
 local Shell
 Shell = Kit.moduleShell({
@@ -457,6 +455,6 @@ connect(UserInputService.InputBegan, function(input, processed)
     if input.KeyCode == Enum.KeyCode.P then panic() elseif input.KeyCode == Enum.KeyCode.K then destroy() end
 end)
 G[GKEY] = { flush = state.flush, destroy = destroy, build = BUILD_VERSION }
-Log.info(string.format("boot %s autoHit=OFF resumed directional=%s courtAim=%s autoTilt=%s hitbox=%s cooldown=%s air=%s rotate=%s esp=%s",
-    BUILD_VERSION, tostring(cfg.directionalHit), tostring(cfg.courtAim), tostring(cfg.autoTilt), tostring(cfg.expandHitboxes),
+Log.info(string.format("boot %s resumed autoHit=%s directional=%s courtAim=%s autoTilt=%s hitbox=%s cooldown=%s air=%s rotate=%s esp=%s",
+    BUILD_VERSION, tostring(cfg.autoHit), tostring(cfg.directionalHit), tostring(cfg.courtAim), tostring(cfg.autoTilt), tostring(cfg.expandHitboxes),
     tostring(cfg.noCooldown), tostring(cfg.moveInAir), tostring(cfg.midAirRotation), tostring(cfg.enemyLookEsp)))

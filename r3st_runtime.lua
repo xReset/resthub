@@ -1,4 +1,4 @@
--- R3ST runtime v2026-12-13.2 (2026-12-13)
+-- R3ST runtime v2026-12-29.1 (2026-12-29)
 -- 2026-12-13.2 scope.afterTakeover runs after a successful swap (orphaned window sweep).
 -- 2026-12-13.1 Busy locks expire; failed old teardown runs scope.endPrior instead of aborting.
 -- Pure lifecycle and bounded profiling helpers; no hooks, remotes or auto-start.
@@ -6,7 +6,7 @@
 -- 2026-10-29.1 Teleport handoff helpers: one guarded Hub loader per server.
 -- REINJECT_EXEMPT: dependency factory; owns resources only through returned handles.
 local Runtime = {}
-Runtime.VERSION = "2026-12-13.2"
+Runtime.VERSION = "2026-12-29.1"
 -- A lock older than this belongs to a mount/boot that hung (it never returned); reclaim it.
 local LOCK_STALE = 30
 local function busy(globals, key)
@@ -30,7 +30,7 @@ function Runtime.resolve(file, read, compile)
 			return chunk, nil, path, source
 		end
 	end
-	return nil, "not found in the Potassium Explorer folder (" .. file .. ")"
+	return nil, "not found in the executor's scripts or workspace folder (" .. file .. ")"
 end
 
 -- Build the replacement first. Only its resources are cleaned on prepare failure.

@@ -1,4 +1,4 @@
--- Survive 99 Nights Hub v2026-11-23.7 (2026-11-23)
+-- Survive 99 Nights Hub v2026-12-29.1 (2026-12-29)
 -- Rungs 1-6. Dump: dumps/126509999114328/2026-11-23T05-44-13Z_... (v5.2.1 PASS, ver 2026-11-14).
 -- Server sees:
 --   Kill/Chop aura  ToolDamageObject:InvokeServer(target, tool, hitId, rootCFrame[, kill]) — the
@@ -15,9 +15,8 @@
 --   Movement        our own character under network ownership (speed is added velocity, WalkSpeed
 --                   is never written; the game owns it, 0144.lua:154-394).
 -- anticheat_profile.txt: no STRONG hits, no flagged remotes. That is client code only; the server
--- and Hyperion are invisible to the dump (potassium-dev §0.1).
--- RESUME: client-only toggles (ESP, fullbright, movement, anti-AFK) resume as saved. Every toggle
--- that fires a remote boots OFF each inject (potassium-dev §0.2b rung 6) and the boot log says so.
+-- and Hyperion are invisible to the dump (rodev §0.1).
+-- RESUME: every toggle resumes as saved and the boot log names the ones that are on.
 -- Keys (rebindable on the Player page): X fly, N noclip, P panic (all OFF), K unload. RShift = Hub.
 -- Changelog:
 --   .7 FIX chop aura: the nearest-N pick ran before the tool check, so resources no held tool
@@ -43,7 +42,7 @@
 --      auto eat/heal, chests, coins, craft, NPC/player/item/chest ESP, fullbright, speed, jump,
 --      noclip, fly, anti-AFK, teleports.
 
-local BUILD_VERSION = "2026-11-23.7"
+local BUILD_VERSION = "2026-12-29.1"
 local GKEY = "__NINETYNINENIGHTS"
 local CONFIG_FILE = "ninety_nine_nights_config.json"
 local EXPECTED_GAME = 7326934954
@@ -120,8 +119,6 @@ local defaults = {
 local RANGE_MAX = 5000
 -- slider max means "whole map"
 local function rangeOf(v) return v >= RANGE_MAX and math.huge or v end
-local REMOTE_TOGGLES = { "killAura", "chopAura", "autoFuel", "bringFood", "bringItems",
-	"autoEat", "autoHeal", "autoChests", "autoCoins", "autoCraft" }
 
 local settings = table.clone(defaults)
 do
@@ -135,8 +132,6 @@ do
 		end
 	end
 end
--- potassium-dev §0.2b: features that fire remotes never re-arm on inject.
-for _, key in ipairs(REMOTE_TOGGLES) do settings[key] = false end
 
 if not (HOST and HOST.ui) then
 	Log.warn("no Hub host; this module only mounts inside hub.lua")
@@ -1241,7 +1236,7 @@ W.statusRow(survival, function()
 		state.stats.ate, state.stats.healed, state.stats.brought, state.stats.chests,
 		state.stats.coins, state.stats.crafted, state.stats.crafted + state.stats.craftBad)
 end)
-W.note(survival, "Remote features always start OFF after an inject; turn on what you want each session.")
+W.note(survival, "Everything you leave on starts again by itself.")
 
 -- Visuals
 local visuals = Shell.page("Visuals")
@@ -1360,9 +1355,10 @@ G[GKEY] = { destroy = destroy, flush = flushConfig, build = BUILD_VERSION }
 do
 	local armed = {}
 	for _, key in ipairs({ "espNpc", "espPlayers", "espChests", "espItems", "fullbright", "speed",
-		"infJump", "noclip", "fly", "antiAfk" }) do
+		"infJump", "noclip", "fly", "antiAfk", "killAura", "chopAura", "autoFuel", "bringFood", "bringItems",
+		"autoEat", "autoHeal", "autoChests", "autoCoins", "autoCraft" }) do
 		if settings[key] then armed[#armed + 1] = key end
 	end
-	Log.info(string.format("boot %s resumed: %s; remote features OFF", BUILD_VERSION,
+	Log.info(string.format("boot %s resumed: %s", BUILD_VERSION,
 		#armed > 0 and table.concat(armed, " ") or "none"))
 end

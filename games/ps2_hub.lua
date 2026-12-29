@@ -25,8 +25,8 @@
 --   Walk on water: SwimParts (0007.lua:191) collide locally.
 -- Rung 5 (own physics, visible)
 --   Free dash: game's client Dash.Hold (2196.lua:21) when Perform is on
---     cooldown. Teleports: HRP CFrame. Move while stunned (SESSION).
--- Session only, boot OFF
+--     cooldown. Teleports: HRP CFrame. Move while stunned.
+-- Server-visible, resume as saved
 --   Auto block: nearby "<x>_Swings" effect -> real F press (2194.lua:192-199,
 --     0462.lua:569). Auto grab: TP to a new chest/event and fire its prompt.
 --   Low-HP kill (EXPERIMENTAL): combat mobs are unanchored with no explicit
@@ -37,7 +37,7 @@
 -- Hub-only: without __R3ST_HOST it logs and exits. K = unload.
 --------------------------------------------------------------------------
 
-local BUILD_VERSION = "2026-09-23.11"
+local BUILD_VERSION = "2026-12-29.1"
 local GKEY = "__PS2_HUB"
 local EXPECTED_PLACE = 136406881576517
 local EXPECTED_GAME = 5595353122
@@ -84,6 +84,10 @@ end
 --------------------------------------------------------------------------
 local CONFIG_FILE = "ps2_hub_config.json"
 local defaults = {
+	stunMove = false,
+	autoBlock = false,
+	autoGrab = false,
+	lowKill = false,
 	pickupEsp = true,
 	pickupMaxStuds = 6000,
 	marketEsp = true,
@@ -140,8 +144,7 @@ local S = {
 	alive = true, conns = {},
 	marks = {}, usedMarks = {},
 	pickups = {}, muzan = nil, liveCount = 0,
-	-- session only, boot OFF
-	stunMove = false, autoBlock = false, autoGrab = false, lowKill = false,
+	stunMove = CFG.stunMove, autoBlock = CFG.autoBlock, autoGrab = CFG.autoGrab, lowKill = CFG.lowKill,
 	freeDashes = 0, lastFreeDash = 0,
 	swingsSeen = 0, blocks = 0, blockUntil = 0, fHeld = false,
 	speedValue = nil, dashOrig = nil,
@@ -601,7 +604,7 @@ end
 -- SkillBrain=1 (Akazo, Datai, Gyutai, Reaper); BossInfo marks only trainee
 -- bosses. The horse mount is IsMob with NoOverhead and is skipped.
 -- Highlights live under cloned CoreGui (a ScreenGui parent never renders them,
--- potassium-dev 5.4); Roblox renders at most 31, so the nearest 30 get one.
+-- rodev 5.4); Roblox renders at most 31, so the nearest 30 get one.
 local chamFolder = Instance.new("Folder")
 chamFolder.Name = "PS_Chams"
 chamFolder.Parent = CoreGui
@@ -833,7 +836,7 @@ local function findSwimState()
 end
 
 --------------------------------------------------------------------------
--- move while stunned (session only)
+-- move while stunned 
 --------------------------------------------------------------------------
 connect(RunService.Stepped, function()
 	if not S.stunMove then return end
@@ -846,7 +849,7 @@ connect(RunService.Stepped, function()
 end)
 
 --------------------------------------------------------------------------
--- auto block (session only): enemy swing effect near us -> real F press
+-- auto block : enemy swing effect near us -> real F press
 --------------------------------------------------------------------------
 -- VirtualInputManager needs Plugin capability at GetService time on some
 -- threads (build .2 died on it at load), so resolve it lazily and guarded.
@@ -963,7 +966,7 @@ do
 end
 
 --------------------------------------------------------------------------
--- low-HP kill (session only, experimental): only mobs this client owns
+-- low-HP kill (experimental): only mobs this client owns
 --------------------------------------------------------------------------
 local function tickLowKill()
 	local root = myRoot()
@@ -1099,9 +1102,9 @@ W.statusRow(spawns, function()
 end)
 W.section(spawns, "Auto grab")
 W.toggle(spawns, {
-	label = "Auto grab", desc = "Session only. Teleports to a new chest, loot or key and presses its prompt.",
+	label = "Auto grab", desc = "Teleports to a new chest, loot or key and presses its prompt.",
 	get = function() return S.autoGrab end,
-	set = function(v) S.autoGrab = v and true or false end,
+	set = function(v) S.autoGrab = v and true or false; CFG.autoGrab = S.autoGrab; saveConfig() end,
 })
 W.slider(spawns, {
 	label = "Grab range", key = "grabRange", min = 100, max = 10000, step = 100,
@@ -1213,18 +1216,18 @@ W.slider(move, {
 })
 W.section(move, "Stun")
 W.toggle(move, {
-	label = "Move while stunned", desc = "Session only. Other players can see you walk out of a stun.",
+	label = "Move while stunned", desc = "Other players can see you walk out of a stun.",
 	get = function() return S.stunMove end,
-	set = function(v) S.stunMove = v and true or false end,
+	set = function(v) S.stunMove = v and true or false; CFG.stunMove = S.stunMove; saveConfig() end,
 })
 
 ------------------------------ Combat ------------------------------------
 local combat = Shell.page("Combat")
 W.section(combat, "Auto perfect block")
 W.toggle(combat, {
-	label = "Auto block", desc = "Session only. Presses F when a nearby enemy swings at you.",
+	label = "Auto block", desc = "Presses F when a nearby enemy swings at you.",
 	get = function() return S.autoBlock end,
-	set = function(v) S.autoBlock = v and true or false if not S.autoBlock then releaseF() end end,
+	set = function(v) S.autoBlock = v and true or false; CFG.autoBlock = S.autoBlock; saveConfig(); if not S.autoBlock then releaseF() end end,
 })
 W.slider(combat, {
 	label = "Trigger range", key = "blockRange", min = 6, max = 30, step = 1,
@@ -1242,9 +1245,9 @@ end)
 W.note(combat, "Perfect needs the block to start within 0.25s of an NPC hit (0.1s vs players) and no hit taken in the last second. Block key is assumed to be F.")
 W.section(combat, "Low-HP kill (experimental)")
 W.toggle(combat, {
-	label = "Kill owned mobs under threshold", desc = "Session only. Works only on mobs your client physically owns.",
+	label = "Kill owned mobs under threshold", desc = "Works only on mobs your client physically owns.",
 	get = function() return S.lowKill end,
-	set = function(v) S.lowKill = v and true or false end,
+	set = function(v) S.lowKill = v and true or false; CFG.lowKill = S.lowKill; saveConfig() end,
 })
 W.slider(combat, {
 	label = "HP threshold", key = "killThreshold", min = 0.05, max = 0.9, step = 0.05,

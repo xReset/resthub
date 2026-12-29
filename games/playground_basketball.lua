@@ -1,9 +1,9 @@
--- Playground Basketball v2026-11-02.2 -- universe-routed Hub adapters
+-- Playground Basketball v2026-12-29.1 -- universe-routed Hub adapters
 -- Changelog: 2026-11-02.2 adds Aero local controls; legacy remote backend stays isolated.
 -- Existing timing backend preserved; perfect-green success is NOT verified.
 -- Rung 3: local stamina/dribble window. Rung 6: native release/reach attempts.
 -- Server sees these attempts and resulting movement; no speed/CFrame/hitbox writes.
--- Auto green/steal boot OFF: per-session remote-action exception. Other settings resume.
+-- Every saved toggle resumes, auto green and steal included.
 -- Re-inject safe: self-teardown on load; K = unload; Delete = panic.
 -- Historical v4.7 evidence: Tutorial 0088:58-78,115-120,266-269; 0091:393-395.
 -- Legacy capture completeness uncertain. Aero uses separately inspected live client readers.
@@ -30,7 +30,7 @@
 -- meter is server-tweened - zero client scripts reference ShotMeterUI.
 -- No print/warn, movement writes, CFrame writes, or fabricated hitbox writes.
 
-local BUILD_VERSION = "2026-11-02.2"
+local BUILD_VERSION = "2026-12-29.1"
 local AERO = game.GameId == 7529591378
 local EXPECTED_GAME = AERO and 7529591378 or 6260656796
 local EXPECTED_PLACE = AERO and 119587547774646 or 119734765127607
@@ -100,15 +100,13 @@ local function loadConfig()
 	if not ok then return end
 	local decoded, saved = pcall(HttpService.JSONDecode, HttpService, raw)
 	if not decoded or type(saved) ~= "table" then return end
-	for _, key in ipairs({ "staminaLock", "noDribbleCooldown" }) do
+	for _, key in ipairs({ "autoGreen", "staminaLock", "noDribbleCooldown", "autoSteal" }) do
 		if type(saved[key]) == "boolean" then cfg[key] = saved[key] end
 	end
 	if type(saved.stealRange) == "number" and saved.stealRange == saved.stealRange
 		and math.abs(saved.stealRange) < math.huge then
 		cfg.stealRange = math.clamp(saved.stealRange, 3, 12)
 	end
-	-- Remote actions are per-session, even when their last saved choice was ON.
-	cfg.autoGreen, cfg.autoSteal = false, false
 end
 
 local function saveNow()
@@ -463,7 +461,7 @@ local function makeGui(destroy)
 	W.slider(page, { label = "Steal attempt range", key = "stealRange", min = 3, max = 12, step = 0.5,
 		get = function() return S.stealRange end, set = function(v) setControl("stealRange", v) end,
 		fmt = function(v) return string.format("%.1f studs", v) end })
-	W.note(page, "Range selects when to attempt a reach; it does not enlarge a hitbox. Auto green and auto steal must be enabled each session because they send remote actions.")
+	W.note(page, "Range selects when to attempt a reach; it does not enlarge a hitbox. Auto green and auto steal send remote actions.")
 	end
 	local settings = Shell.page("Settings")
 	W.section(settings, "Evidence limits")
@@ -542,8 +540,8 @@ local function main()
 	end)
 	makeGui(destroy)
 	applyDribbleWindow()
-	log(string.format("boot %s embedded=true stamina=%s dribble=%s autoGreen=false autoSteal=false",
-		BUILD_VERSION, tostring(S.staminaLock), tostring(S.noDribbleCooldown)))
+	log(string.format("boot %s embedded=true stamina=%s dribble=%s autoGreen=%s autoSteal=%s",
+		BUILD_VERSION, tostring(S.staminaLock), tostring(S.noDribbleCooldown), tostring(S.autoGreen), tostring(S.autoSteal)))
 end
 local ok, err = xpcall(main, debug.traceback)
 if not ok then Log.err("main", err); pcall(destroy) end

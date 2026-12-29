@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-28.1 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-29.1 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-28.1"
+local BUILD_VERSION = "2026-12-29.1"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -172,7 +172,7 @@ end)
 
 -- CONFIG_WRITER_BEGIN
 local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
-if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+if not ConfigKit then ConfigKit = loadfile("r3st_ui.lua")() end
 local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
         if type(isfolder) == "function" and not isfolder("configs") and type(makefolder) == "function" then makefolder("configs") end
         local snapshot = CFG
@@ -8891,7 +8891,7 @@ W.toggle(settings, { label = "Fight for me", desc = "You walk, it battles and ca
 	get = function() return S.autoBattle and not Trip.full() and not S.autoHunt end,
 	set = function(value) S.fightOnly(value) end })
 W.section(settings, "Also catch")
-W.toggle(settings, { label = "Legendary and Mythical only if shiny", desc = "Beats the others without a plate. Your Hunt pick and the names below are still caught", key = "shinyOnly", fullRow = true, stateText = true,
+W.toggle(settings, { label = "Legendary, Mythical: shiny only", desc = "Beats the others without a plate. Your Hunt pick and the names below are still caught", key = "shinyOnly", fullRow = true, stateText = true,
 	get = function() return CFG.shinyOnly end,
 	set = function(value)
 		CFG.shinyOnly = value

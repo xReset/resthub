@@ -1,4 +1,4 @@
--- Bike Universe Hub v2026-10-28.2 (2026-10-28)
+-- Bike Universe Hub v2026-12-29.1 (2026-12-29)
 -- Rungs 3/5: local live tune attributes and owned-rider controller state.
 -- Server sees stock RiderInput and resulting motion. No new remotes, namecall
 -- hooks, direct CFrame/velocity writes, print/warn, or anticheat bypass.
@@ -7,10 +7,10 @@
 -- Local crash guards are not server immunity. No server arrest/fine bypass.
 -- Hands-free state, real tail contact and owned Trick writes reuse stock input.
 -- Banking waits for stock idle payout and observed Cash; never forges a score.
--- DETECTED: speed-hacking kick recorded 2026-10-28; movement boots OFF.
+-- DETECTED: speed-hacking kick recorded 2026-10-28; saved movement still resumes (user choice 2026-12-29).
 -- Wheelie assist resumes normally; no wheelie-specific enforcement proven.
 -- Re-inject safe: self-teardown on load; K = unload, Delete = saved panic OFF.
-local BUILD_VERSION = "2026-10-28.2"
+local BUILD_VERSION = "2026-12-29.1"
 local EXPECTED_GAME = 10768284407
 local EXPECTED_PLACE = 98628861455414
 local GKEY = "__BIKE_UNIVERSE_HUB"
@@ -105,9 +105,6 @@ function Core.config(saved)
 			end
 		end
 	end
-	-- Recorded speed enforcement: activation requires this session's choice.
-	cfg.default.movement = false
-	for _, profile in next, cfg.profiles do profile.movement = false end
 	return cfg
 end
 function Core.patch(base, p)
@@ -809,7 +806,7 @@ local function buildUI()
 		return ctx and ("Ride: %.0f km/h · stock tune: %.0f km/h"):format(math.abs(ctx.speed or 0) * 3.6,
 			S.session and S.session.base.MaxSpeedKmh or 80) or "Ride: no owned bike"
 	end)
-	toggle(speed, "Movement tuning", "movement", "Speed-hacking kick recorded. Starts OFF each load; server limit unknown.")
+	toggle(speed, "Movement tuning", "movement", "Speed-hacking kick recorded on 2026-10-28; server limit unknown.")
 	for _, row in ipairs({{"Top speed", "speed"}, {"Acceleration", "power"}, {"Reverse speed", "reverse"}, {"Coasting drag", "coast"}}) do slider(speed, row[1], row[2]) end
 	for _, name in ipairs({"Balanced", "Fast", "Stunt", "Farm", "Scrape Farm", "Stock"}) do
 		W.button(speed, name, "Apply to this bike type", function() preset(name) end)
@@ -891,7 +888,7 @@ local function buildUI()
 end
 local function start()
 	install()
-	Log.info("movement starts OFF: speed-hacking kick recorded 2026-10-28; saved multipliers retained")
+	Log.info("movement resumes as saved; speed-hacking kick recorded 2026-10-28")
 	G[GKEY] = {build = BUILD_VERSION, destroy = destroy, embedded = true,
 		setProfile = setProfile, setGlobal = setGlobal, panic = panic,
 		status = function() return {build = BUILD_VERSION, bike = S.session and S.session.key,

@@ -51,7 +51,7 @@ local __HUBENV = (type(getgenv) == "function" and getgenv()) or _G
 local HOST = (type(__HUBENV.__R3ST_HOST) == "table"
 	and typeof(__HUBENV.__R3ST_HOST.host) == "Instance") and __HUBENV.__R3ST_HOST or nil
 
-local BUILD_VERSION = "2026-09-04.2"
+local BUILD_VERSION = "2026-12-29.1"
 local CONFIG_FILE = "arsenal_esp_config.json"
 local LEGACY_STATE_FILE = "arsenal_esp.state"
 
@@ -1124,7 +1124,7 @@ end
 local function buildUI()
 	wipeEsp()
 	local folder = ensureFolder()
-	local Kit = (HOST and HOST.ui) or loadfile("../scripts/r3st_ui.lua")()
+	local Kit = (HOST and HOST.ui) or loadfile("r3st_ui.lua")()
 	assert(Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
 	local Shell = Kit.moduleShell({
 		id = "arsenal", title = "Arsenal", version = BUILD_VERSION,
@@ -1136,7 +1136,7 @@ local function buildUI()
 		onReload = function()
 			task.defer(function()
 				teardown()
-				local chunk, err = loadfile("../scripts/arsenal_esp.lua")
+				local chunk, err = loadfile("arsenal_esp.lua")
 				if chunk then chunk() else Log.warn("reload failed: " .. tostring(err)) end
 			end)
 		end,

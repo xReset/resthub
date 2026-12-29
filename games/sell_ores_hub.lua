@@ -1,4 +1,4 @@
--- Shared Hub shell v2026-10-30.1 (2026-10-30)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 --------------------------------------------------------------------------
 -- Sell Ores Hub v2026-09-05.2 -- Automation
 --
@@ -6,8 +6,7 @@
 -- clients send: RollerPurchaseEvent, BaseBuildPurchaseFloor,
 -- BaseBuildPurchaseTunnel, BaseBuildTunnelAction, FuserAction, the three base
 -- upgrade RemoteFunctions and the reward remotes, plus prompt fires the game's
--- own PromptTriggered handlers answer. Every automation toggle boots OFF every
--- session (potassium-dev S0.2b: rung 6). Delays persist; toggles do not.
+-- own PromptTriggered handlers answer. Every toggle and delay resumes as saved.
 --
 -- Dump: 2026-09-05T13-36-46Z, PlaceId 122572082932179, universe 10336278580.
 -- Script ids below are THIS dump's; they shifted from the 2026-09-03 archive
@@ -80,7 +79,7 @@
 
 -- Stamp uses one name segment ("sellores-"), which is what tools/ship.py's
 -- header check strips before comparing it to the title line above.
-local BUILD_VERSION = "2026-10-30.1"
+local BUILD_VERSION = "2026-12-29.1"
 local EXPECTED_PLACE = 122572082932179
 local EXPECTED_GAME = 10336278580
 local GKEY = "__SELL_ORES_HUB"
@@ -136,8 +135,20 @@ Log.session(string.format("armed build=%s place=%s universe=%s all-automation=OF
 	BUILD_VERSION, tostring(game.PlaceId), tostring(game.GameId)))
 
 -- ---------------------------------------------------------------- config
--- Toggles are rung 6 and never persist (S0.2b). Only pacing values persist.
 local CFG = {
+	autoRoll = false,
+	smartBuy = false,
+	autoCrate = false,
+	autoFurnace = false,
+	autoFuser = false,
+	autoUpgrade = false,
+	autoFloor = false,
+	autoTunnel = false,
+	autoEquip = false,
+	autoGems = false,
+	autoRewards = false,
+	antiAfk = false,
+	blockPrompts = true,
 	rollDelay = 1.2,
 	upgradeDelay = 3,
 	floorDelay = 5,
@@ -176,7 +187,7 @@ end)
 
 -- CONFIG_WRITER_BEGIN
 local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
-if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+if not ConfigKit then ConfigKit = loadfile("r3st_ui.lua")() end
 local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
         if type(isfolder) == "function" and not isfolder("configs") and type(makefolder) == "function" then makefolder("configs") end
         local snapshot = CFG
@@ -191,21 +202,21 @@ local function queueSave() return saveConfig() end
 local S = {
 	alive = true,
 	build = BUILD_VERSION,
-	autoRoll = false,
-	smartBuy = false,
-	autoCrate = false,
-	autoFurnace = false,
-	autoFuser = false,
-	autoUpgrade = false,
-	autoFloor = false,
-	autoTunnel = false,
-	autoEquip = false,
-	autoGems = false,
-	autoRewards = false,
-	antiAfk = false,
+	autoRoll = CFG.autoRoll,
+	smartBuy = CFG.smartBuy,
+	autoCrate = CFG.autoCrate,
+	autoFurnace = CFG.autoFurnace,
+	autoFuser = CFG.autoFuser,
+	autoUpgrade = CFG.autoUpgrade,
+	autoFloor = CFG.autoFloor,
+	autoTunnel = CFG.autoTunnel,
+	autoEquip = CFG.autoEquip,
+	autoGems = CFG.autoGems,
+	autoRewards = CFG.autoRewards,
+	antiAfk = CFG.antiAfk,
 	-- Safety, not automation: it only suppresses a popup our own traffic
-	-- provokes, and it is undone on unload. Boots ON.
-	blockPrompts = true,
+	-- provokes, and it is undone on unload. ON by default.
+	blockPrompts = CFG.blockPrompts,
 	blocked = 0,
 	status = "Ready",
 	rolls = 0,
@@ -964,7 +975,7 @@ end))
 local HOST = G.__R3ST_HOST
 local Kit
 local okKit, kitOrErr = pcall(function()
-	return (HOST and HOST.ui) or loadfile("../scripts/r3st_ui.lua")()
+	return (HOST and HOST.ui) or loadfile("r3st_ui.lua")()
 end)
 if not okKit or type(kitOrErr) ~= "table" then
 	Log.err("UI kit unavailable", kitOrErr)
@@ -1007,7 +1018,8 @@ local function toggleT(key, label, desc)
 		label = label, desc = desc, fullRow = true, stateText = true,
 		get = function() return S[key] end,
 		set = function(value)
-			S[key] = value
+			S[key], CFG[key] = value, value
+			saveConfig()
 			Log.info(string.format("%s -> %s", key, tostring(value)))
 			if value then setStatus(label .. " ON") end
 		end,
@@ -1093,7 +1105,8 @@ W.toggle(page, {
 	desc = "Suspends the game's DeveloperProductPrompt handler so server-offered purchase popups cannot open while automation runs; restored on unload",
 	get = function() return S.blockPrompts end,
 	set = function(v)
-		S.blockPrompts = v
+		S.blockPrompts, CFG.blockPrompts = v, v
+		saveConfig()
 		if v then armPromptGuard() else releasePromptGuard() end
 		Log.info("blockPrompts -> " .. tostring(v))
 	end,
@@ -1102,9 +1115,9 @@ W.statusRow(page, function() return string.format("Prompts blocked %d", S.blocke
 W.toggle(page, {
 	label = "Anti-AFK", desc = "Bumps idle when the client is kicked to the menu",
 	get = function() return S.antiAfk end,
-	set = function(v) S.antiAfk = v end,
+	set = function(v) S.antiAfk, CFG.antiAfk = v, v; saveConfig() end,
 })
-W.note(page, "All automation boots OFF every session by design. K = panic unload.")
+W.note(page, "Everything you leave on starts again by itself. K = panic unload.")
 
 W.section(page, "Module")
 W.button(page, "Reload module", "Asks the live Hub to remount this module from disk", function()

@@ -1,9 +1,9 @@
--- Shared Hub shell v2026-10-30.1 (2026-10-30)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 --------------------------------------------------------------------------
 -- bloxstrike_esp.lua -- BloxStrike ESP + soft aim, drawn with the R3ST kit.
 -- PlaceId 114234929420007  universe 7633926880  ([TRADEUPS] BloxStrike)
 --
--- POSTURE (potassium-dev S5.6)
+-- POSTURE (rodev S5.6)
 --   Rung 1-2 only. Every instance this creates is client-spawned and lives
 --   under gethui(); nothing is parented into a character, no remote is fired,
 --   no game module is required or hooked.
@@ -93,8 +93,8 @@
 --     fresh model, and irrelevant for a rig we reached through a Player
 --     object. It is skipped for player-sourced rigs and allowed to be nil.
 -- Cost of failing open: a teammate may be outlined for the sweep or two before
--- @Team replicates. potassium-dev S5.4b -- widen the net, never narrow one.
-local BUILD_VERSION = "2026-10-30.1"
+-- @Team replicates. rodev S5.4b -- widen the net, never narrow one.
+local BUILD_VERSION = "2026-12-29.1"
 local GKEY = "__BX_ESP"
 local EXPECTED_PLACE = 114234929420007
 local EXPECTED_GAME = 7633926880
@@ -189,7 +189,7 @@ end
 
 -- CONFIG_WRITER_BEGIN
 local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
-if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+if not ConfigKit then ConfigKit = loadfile("r3st_ui.lua")() end
 local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
 
         local snapshot = cfg
@@ -254,7 +254,7 @@ end
 
 -- THE CHAMS BUG, 2026-09-03.24. This used to return `gethui()`, and under
 -- Potassium `gethui()` is Roblox's **RobloxGui, which is a ScreenGui**
--- (potassium-dev S5.4 says so, and the live probe confirmed
+-- (rodev S5.4 says so, and the live probe confirmed
 -- `parent=CoreGui.RobloxGui.UI5118`). A Highlight inside a ScreenGui does not
 -- render. A BillboardGui inside one does -- which is exactly why the name tags
 -- appeared over players who had no outline, from the same folder, on the same
@@ -267,7 +267,7 @@ end
 -- parent was.
 --
 -- So: the cloned CoreGui, which is where a dedicated HUD layer belongs
--- (potassium-dev S5.4, "beside it under cloned CoreGui"). Nothing is parented
+-- (rodev S5.4, "beside it under cloned CoreGui"). Nothing is parented
 -- into a rig -- 0001.lua kicks on a hitbox-size probe -- and this costs no
 -- detection surface here: both CLIENT INSPECTION hits in anticheat_deep.txt are
 -- Shared.Raycast caller-env tests (1047:408, 1047:513), not CoreGui walks.
@@ -335,7 +335,7 @@ local function isLiveRig(char, trusted)
 	-- A HumanoidRootPart is the game's own test (0073.lua:161), but a rig that is
 	-- still assembling has a Head first. Requiring HRP alone is a blind spot the
 	-- 2026-09-03 telemetry pass shared with this function, so either part counts
-	-- and the Highlight adorns the MODEL regardless (potassium-dev S5.4b).
+	-- and the Highlight adorns the MODEL regardless (rodev S5.4b).
 	if char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head") then
 		return true
 	end
@@ -344,7 +344,7 @@ end
 
 -- 0073.lua:177, widened by one step: the game requires @Dead == false, we only
 -- reject @Dead == true. A rig that has not published the attribute yet is drawn
--- rather than dropped (potassium-dev S5.4b -- widen the net, never narrow one).
+-- rather than dropped (rodev S5.4b -- widen the net, never narrow one).
 local function isAlive(char)
 	if char:GetAttribute("Dead") == true then return false end
 	local hp = healthOf(char)
@@ -503,7 +503,7 @@ local function enemyRigs()
 	-- as a friend, the classification is wrong -- a real round always has an
 	-- enemy alive somewhere. Drawing a teammate for a few seconds costs nothing;
 	-- drawing nothing is the bug the user keeps reporting. Widen the net, never
-	-- narrow a working one (potassium-dev S5.4b).
+	-- narrow a working one (rodev S5.4b).
 	-- FAILSAFE -- and note what it does NOT fire on.
 	-- It used to trigger whenever we drew nothing while bodies were alive, on
 	-- the assumption that a live round always has an enemy in it. That is false:
@@ -1666,7 +1666,7 @@ end
 local buildGridRef = nil
 
 -- HUB_UI_BEGIN
-local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+local Kit = HOST and HOST.ui or loadfile("r3st_ui.lua")()
 assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
 local Shell
 Shell = Kit.moduleShell({
@@ -2389,7 +2389,7 @@ connect(RunService.Heartbeat, function(dt)
 end)
 -- The server rebuilds the client's inventory cache on spawn, so a saved pick
 -- has to be re-written afterwards. This is a table write, not a re-arm: rung 1,
--- nothing replicates, so it resumes the user's last state (potassium-dev S0.2b).
+-- nothing replicates, so it resumes the user's last state (rodev S0.2b).
 -- TIMING IS THE WHOLE FEATURE, and one delayed write is not enough.
 -- Loadout.grantPlayerInventoryItem builds a WeaponComponent ONCE per spawn and
 -- passes the skin into WeaponComponent.new -> Viewmodel.new (0058.lua:39-43).
@@ -2416,7 +2416,7 @@ H.hideBind(function() panel.Visible = not panel.Visible end)
 task.defer(function()
 	-- Autoload: the saved preset is the state the user last chose, and this is
 	-- rung 1 client-local, so it resumes ON rather than booting OFF
-	-- (potassium-dev S0.2b).
+	-- (rodev S0.2b).
 	if cfg.autoPreset and cfg.preset and cfg.presets[cfg.preset] then
 		presetLoad(cfg.preset)
 	end

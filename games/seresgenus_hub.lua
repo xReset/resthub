@@ -1,14 +1,14 @@
--- SERESGENUS Hub v2026-11-05.1 (2026-11-05)
+-- SERESGENUS Hub v2026-12-29.1 (2026-12-29)
 -- Changelog: .1 Chest/resource/drop awareness and native autosprint.
 -- Rungs 1/2: reads + owned BillboardGui/Highlight instances only.
 -- Autosprint uses the existing Sprint.Pressed handler (native remote downstream).
--- Autosprint boots OFF each session; no direct remotes, speed writes or hooks.
+-- Every saved toggle resumes; no direct remotes, speed writes or hooks.
 -- Proof: dump 78942134381053/2026-11-05T05-45-28Z:
 -- 0251:22-49 chest PieceIds; 0142:419-443 Mineable/LootItem/Broken;
 -- 0092:356-398 CollectedBy; 0938:96-148 normal sprint input/locks.
 -- No chest contents/empty claims; server-private inventory is not captured.
 -- Re-inject safe: self-teardown on load; F8 = panic OFF; End = unload.
-local BUILD_VERSION = "2026-11-05.1"
+local BUILD_VERSION = "2026-12-29.1"
 local G, GKEY = getgenv(), "__SERESGENUS"
 local HOST = G.__R3ST_HOST
 if game.GameId ~= 10768824785 and game.PlaceId ~= 78942134381053 then return end
@@ -44,7 +44,6 @@ local okConfig, data = pcall(function() return Http:JSONDecode(readfile(FILE)) e
 if okConfig and type(data) == "table" then
     for key in pairs(DEFAULTS) do local value = valid(key, data[key]); if value ~= nil then CFG[key] = value end end
 end
-CFG.AutoSprint = false -- Native input fires RunningStateRequest; per-session activation only.
 local M = {build = BUILD_VERSION, cfg = CFG, ready = false, closed = false}
 local conns, live, markers = {}, {}, {}
 local Shell, layer
@@ -279,7 +278,7 @@ local function boot()
     W.statusRow(page, function() return M.lastError or (tostring(M.visible or 0) .. " markers | streamed client data only") end)
     local movement = Shell.page("Movement")
     W.section(movement, "Normal sprint, automatically")
-    toggle(movement, "Autosprint", "AutoSprint", "Uses the game's sprint input while moving. Boots OFF each session because native input sends a server request.")
+    toggle(movement, "Autosprint", "AutoSprint", "Uses the game's sprint input while moving. Native input sends a server request.")
     W.statusRow(movement, function() return sprintStatus end)
     W.note(movement, "No speed override, stun bypass or synthetic keyboard input. Native NoSprint, climbing and character locks still apply.")
     W.section(movement, "Unproven requests")
@@ -312,7 +311,7 @@ local function boot()
     Shell.ready()
     scan()
     Log.info("boot " .. BUILD_VERSION .. " resumed chests=" .. tostring(CFG.Chests) .. " ores=" .. tostring(CFG.Ores)
-        .. " drops=" .. tostring(CFG.Drops) .. " autosprint=OFF (native remote)")
+        .. " drops=" .. tostring(CFG.Drops) .. " autosprint=" .. tostring(CFG.AutoSprint))
 end
 local ok, err = pcall(boot)
 if not ok then Log.err("boot failed: " .. tostring(err)); M.destroy(); return end

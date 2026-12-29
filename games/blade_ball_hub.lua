@@ -1,14 +1,14 @@
--- Blade Ball Hub v2026-12-06.1 (2026-12-06)
+-- Blade Ball Hub v2026-12-29.1 (2026-12-29)
 -- Changelog: .1 Auto block: ping/speed-timed native Block input; spams every frame inside range for clashes.
 -- Rung 2: reads ball attributes, presses the game's own Block bind (F) through
 -- VirtualInputManager, so the native cooldown, animation and BlockPressInput report run.
--- Auto block boots OFF each session (native input sends a server request).
+-- Saved auto block resumes (native input sends a server request).
 -- Proof: dump 16281300371/2026-12-06T22-13-42Z:
 -- 0920:43-50 workspace.Balls realBall + "target" = player name; 0699:376 AssemblyLinearVelocity;
 -- 1268:806-825 Block bind -> u142 -> u103 parry + BlockPressInput; 1268:337-560 native lock;
 -- 0843:55-65 default PC Block bind F / MouseButton1.
 -- Re-inject safe: self-teardown on load; F8 = panic OFF; End = unload.
-local BUILD_VERSION = "2026-12-06.1"
+local BUILD_VERSION = "2026-12-29.1"
 local G, GKEY = getgenv(), "__BLADE_BALL_HUB"
 local HOST = G.__R3ST_HOST
 if game.GameId ~= 4777817887 then return end
@@ -37,11 +37,10 @@ if okConfig and type(data) == "table" then
         elseif type(v) == type(default) then CFG[key] = v end
     end
 end
-CFG.AutoBlock = false
 local M = {build = BUILD_VERSION, cfg = CFG, ready = false, closed = false, blocks = 0}
 local conns, live = {}, {}
 local Shell
-local status = "Auto block OFF"
+local status = "Starting"
 local lastFire, lastBall, lastPos, lastTime = 0, nil, nil, 0
 local function saveConfig()
     local ok, err = pcall(function() writefile(FILE, Http:JSONEncode(CFG)) end)
@@ -135,7 +134,7 @@ local function boot()
     end)
     G[GKEY] = M; M.ready = true
     Shell.ready()
-    Log.info("boot " .. BUILD_VERSION .. " autoblock=OFF (native input)")
+    Log.info("boot " .. BUILD_VERSION .. " autoblock=" .. tostring(CFG.AutoBlock))
 end
 local ok, err = pcall(boot)
 if not ok then Log.err("boot failed: " .. tostring(err)); M.destroy(); return end

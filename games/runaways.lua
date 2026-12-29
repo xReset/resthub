@@ -1,4 +1,4 @@
--- Shared Hub shell v2026-10-30.1 (2026-10-30)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 --------------------------------------------------------------------------
 -- Runaways Intel v3.0 -- R3ST Hub module (embedded) + intel + opt-in power
 -- runaways-2026-09-02.22
@@ -11,7 +11,7 @@
 -- Marker billboards stay in their own full-screen CoreGui layer and are never
 -- reparented into the hub panel (hub S6.1 r8).
 --
--- POSTURE (potassium-dev S5.6), against dump 2026-09-02T11-34-05Z:
+-- POSTURE (rodev S5.6), against dump 2026-09-02T11-34-05Z:
 --   anticheat_deep.txt: CLIENT INSPECTION=0, LOG MONITORING=0, ENFORCEMENT=7
 --   (all Cmdr admin kick + Lyra DataStore kicks -- no cheat path), REPORTING=1
 --   (FlowClient requires CoreGui.FlowSourcemap.AntiCheat, same as the
@@ -49,9 +49,7 @@
 --                        ForbiddenLoot, ShopliftingLoot, GasPump, Repair,
 --                        PawnCounter, ATM, PathfindingRoad, PathfindingFloor
 --
--- All client-only controls resume the user's last saved state on inject
--- (potassium-dev S0.2b). The two rung-6 controls (NPC aura, auto-smash) boot
--- OFF every session by contract and are never persisted.
+-- Every control resumes the user's last saved state on inject.
 --
 -- Changelog:
 --   2026-09-02.22 Rewrite onto scripts/r3st_ui.lua and the __R3ST_HOST mount.
@@ -70,7 +68,7 @@
 --   2026-08-20.1  Initial five-tab intel GUI and decoded remote monitor.
 --------------------------------------------------------------------------
 
-local BUILD_VERSION = "2026-10-30.1"
+local BUILD_VERSION = "2026-12-29.1"
 local EXPECTED_PLACE = 117311404196294
 local EXPECTED_GAME = 7585140258
 local CONFIG_PATH = "configs/runaways.json"
@@ -147,6 +145,12 @@ local CFG = {
 	vehicleTune = 1,
 	flySpeed = 220,
 	-- client comfort (all rung 2/3, all resumed on inject)
+	-- combat, escape and monitor (resume as saved)
+	aura = false,
+	autoSmash = false,
+	autoEscape = false,
+	vehicleFly = false,
+	remoteMonitor = false,
 	musicOn = false,
 	musicVolume = 100,
 	thirdPerson = false,
@@ -219,10 +223,12 @@ local S = {
 	musicOriginals = {},
 	cameraOriginals = nil,
 	walkOriginal = nil,
-	aura = false,      -- rung 6: never persisted, boots OFF
-	autoSmash = false, -- rung 6: never persisted, boots OFF
-	autoEscape = false,
-	vehicleFly = false,
+	aura = CFG.aura,
+	autoSmash = CFG.autoSmash,
+	autoEscape = CFG.autoEscape,
+	vehicleFly = CFG.vehicleFly and not CFG.autoEscape,
+	-- a resumed drive mode waits for the driver seat instead of stopping at once
+	awaitSeat = CFG.autoEscape or CFG.vehicleFly,
 	escapeCollisions = {},
 	nextPowerAction = 0,
 	powerNote = "idle",
@@ -822,7 +828,11 @@ end
 local function runAutoEscape()
 	if not S.autoEscape then return end
 	local vehicle, chassis = drivenChassis()
-	if not chassis then return stopEscape("driver seat lost") end
+	if not chassis then
+		if S.awaitSeat then return powerStatus("escape waiting for the driver seat") end
+		return stopEscape("driver seat lost")
+	end
+	S.awaitSeat = false
 	if not owned(chassis) then return stopEscape("server revoked chassis") end
 	if S.escapeVehicle and S.escapeVehicle ~= vehicle then restoreEscapeFlight() end
 	S.escapeVehicle = vehicle
@@ -900,10 +910,12 @@ local function runVehicleFly()
 	if not S.vehicleFly then return end
 	local _, chassis = drivenChassis()
 	if not chassis then
+		if S.awaitSeat then return powerStatus("fly waiting for the driver seat") end
 		S.vehicleFly = false
 		powerStatus("fly stopped: driver seat lost")
 		return
 	end
+	S.awaitSeat = false
 	if not owned(chassis) then
 		S.vehicleFly = false
 		powerStatus("fly stopped: server revoked chassis")
@@ -959,7 +971,7 @@ local function uprightNearestVehicle()
 end
 
 --==========================================================================
--- Combat automation -- rung 6, stock path only, never persisted
+-- Combat automation -- rung 6, stock path only
 --==========================================================================
 local function equippedMelee()
 	local char = LP.Character
@@ -1128,7 +1140,7 @@ do
 	end)
 
 	W.section(page, "Safety posture")
-	W.note(page, "Intel and overlays are client-only. Vehicle power writes owned-chassis physics, which is visible as motion. NPC aura and auto-smash call the stock Tool:Activate and boot OFF every session.")
+	W.note(page, "Intel and overlays are client-only. Vehicle power writes owned-chassis physics, which is visible as motion. NPC aura and auto-smash call the stock Tool:Activate and resume as saved.")
 	W.note(page, "The only client speed limiter in the dump zeroes your character above 300 velocity. WalkSpeed caps at 150 to stay well under it.")
 end
 
@@ -1307,8 +1319,11 @@ do
 		desc = "Physics-only road assist at 220 studs/sec; brakes for missing ground",
 		get = function() return S.autoEscape end,
 		set = function(v)
-			S.autoEscape = v
-			if v then S.vehicleFly = false else restoreEscapeFlight() end
+			S.autoEscape, S.awaitSeat = v, false
+			if v then S.vehicleFly = false end
+			CFG.autoEscape, CFG.vehicleFly = v, S.vehicleFly
+			saveConfig()
+			if not v then restoreEscapeFlight() end
 			Log.info("auto escape " .. (v and "ON" or "OFF"))
 		end,
 	})
@@ -1317,8 +1332,10 @@ do
 		desc = "Camera-relative WASD, Space up, Ctrl down; keeps the car level",
 		get = function() return S.vehicleFly end,
 		set = function(v)
-			S.vehicleFly = v
+			S.vehicleFly, S.awaitSeat = v, false
 			if v then S.autoEscape = false end
+			CFG.vehicleFly, CFG.autoEscape = v, S.autoEscape
+			saveConfig()
 			Log.info("vehicle fly " .. (v and "ON" or "OFF"))
 		end,
 	})
@@ -1331,18 +1348,18 @@ do
 	W.note(page, "Both act on the chassis you own, never on your character, so the 300 velocity limiter is not involved. Neither moves position directly or disables collision.")
 
 	W.section(page, "Combat")
-	W.note(page, "These two fire the game's normal attack and boot OFF every session by contract. Equip a melee weapon first.")
+	W.note(page, "These two fire the game's normal attack and resume as saved. Equip a melee weapon first.")
 	W.toggle(page, {
 		label = "NPC aura",
 		desc = "Stock 3-stud overlap, stock LOS, stock damage, stock rate",
 		get = function() return S.aura end,
-		set = function(v) S.aura = v; Log.info("NPC aura " .. (v and "ON" or "OFF")) end,
+		set = function(v) S.aura, CFG.aura = v, v; saveConfig(); Log.info("NPC aura " .. (v and "ON" or "OFF")) end,
 	})
 	W.toggle(page, {
 		label = "Auto-smash breakables",
 		desc = "Same stock path, targets DamageToOpen instead",
 		get = function() return S.autoSmash end,
-		set = function(v) S.autoSmash = v; Log.info("auto-smash " .. (v and "ON" or "OFF")) end,
+		set = function(v) S.autoSmash, CFG.autoSmash = v, v; saveConfig(); Log.info("auto-smash " .. (v and "ON" or "OFF")) end,
 	})
 	W.statusRow(page, function() return S.powerNote end)
 end
@@ -1362,6 +1379,8 @@ do
 				S.remoteEnabled = false
 				Log.info("remote monitor paused")
 			end
+			CFG.remoteMonitor = S.remoteEnabled
+			saveConfig()
 		end,
 	})
 	W.statusRow(page, function() return #S.remoteRows .. " distinct calls captured" end)
@@ -1393,6 +1412,7 @@ end
 
 Shell.ready()
 -- HUB_UI_END
+if CFG.remoteMonitor then armRemoteMonitor() end
 setTab(CFG.tab)
 task.defer(relayoutAll)
 connect(inner:GetPropertyChangedSignal("AbsoluteSize"), function() task.defer(relayoutAll) end)

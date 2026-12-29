@@ -1,4 +1,4 @@
--- STAND OUT Hub v2026-11-30.1 (2026-11-30)
+-- STAND OUT Hub v2026-12-29.1 (2026-12-29)
 -- Changelog: Six Pistols auto aim (UPD 1.5): every cursor move via the shared Utility aim lease;
 -- head-first (x1.5), linear 0.48s+0.075s lead, 150st (0402.lua:182-217, 0370.lua:45-184,9295).
 -- 2026-11-29.8 Full speed during moves and hits: Stepped WalkSpeed floor at your pre-slow speed
@@ -68,10 +68,9 @@
 -- AutoEscape/MeteorPickup/AutoGarden/AutoFish: rung 6 via native UI/prompt handlers; server sees their
 -- ordinary inputs. Auto Garden dirt/seed/cover/replant use native Space (0112:3281-3413).
 -- QTE keyboard fallback uses native TokenInfo/defaults (0132:17-96,1110-1155).
--- Automation boots OFF each injection. No invented session/progress/reward/remote payloads.
--- File logging only; no direct remote calls or executor hooks. Client-only choices resume visibly;
--- automation never restores ON. Re-inject safe: self-teardown on load; F8 = panic OFF; End = unload.
-local BUILD_VERSION = "2026-11-30.1"
+-- Every saved toggle resumes. No invented session/progress/reward/remote payloads.
+-- File logging only; no direct remote calls or executor hooks. Re-inject safe: self-teardown on load; F8 = panic OFF; End = unload.
+local BUILD_VERSION = "2026-12-29.1"
 
 -- CORE BEGIN
 local Core = {}
@@ -732,9 +731,7 @@ local okConfig, data = pcall(function() return Http:JSONDecode(readfile(FILE)) e
 if okConfig and type(data) == "table" then
     for key in pairs(DEFAULTS) do local v = valid(key, data[key]); if v ~= nil then CFG[key] = v end end
 end
--- Server-visible automation must be explicitly armed this injection, never restored ON.
-CFG.AutoEscape = false; CFG.MeteorPickup = false; CFG.AutoGarden = false; CFG.GardenReplant = false; CFG.AutoFish = false; CFG.AutoTrace = false
--- Auto/perfect block resume ON at the user's explicit request (2026-11-29); F8 still disarms.
+-- Every saved toggle resumes at the user's request (2026-12-29); F8 still disarms.
 local M ={build = BUILD_VERSION, cfg = CFG, ready = false, closed = false, visible = 0}
 local conns, live, markers, owned = {}, {}, {}, {}
 local Shell, layer, configOwner, questAnchor, questGui, questLabel
@@ -2857,17 +2854,17 @@ local function boot()
             if key == "AutoFish" then
                 if value then nativeInput.bindFish(); fish.finished = nil end
                 fish.gui, fish.submitted = nil, nil
-                fish.status = value and "Auto Go Fish armed this session" or "Auto Go Fish OFF"
+                fish.status = value and "Auto Go Fish armed" or "Auto Go Fish OFF"
             end
             if key == "AutoTrace" then
                 if value then nativeInput.bindTrace() end
                 nativeInput.stopTrace(value and "Rohan tracing armed; open a fresh contest" or "Rohan tracing OFF", false)
             end
-            if key == "AutoEscape" then nativeInput.release(key); resetEscape(); escapeStatus = value and "Auto Escape armed this session" or "Auto Escape OFF" end
+            if key == "AutoEscape" then nativeInput.release(key); resetEscape(); escapeStatus = value and "Auto Escape armed" or "Auto Escape OFF" end
             if key == "AutoGarden" then
                 nativeInput.release(key)
                 if value then nativeInput.bindGarden() end
-                gardenStatus = value and "Auto Garden armed this session" or "Auto Garden OFF"
+                gardenStatus = value and "Auto Garden armed" or "Auto Garden OFF"
             end
             if key == "GardenReplant" and not value then nativeInput.release("AutoGarden") end
             if key == "AutoEscape" or key == "AutoGarden" or key == "GardenReplant" or key == "AutoFish" or key == "AutoTrace" then
@@ -2876,7 +2873,7 @@ local function boot()
             if key == "Turkeys" then
                 if value then bindTurkeySpawns() else clearTurkeySpawns() end
             end
-            if key == "MeteorPickup" then stopPickup(); pickupStatus = value and "Meteor pickup armed this session" or "Meteor pickup OFF" end
+            if key == "MeteorPickup" then stopPickup(); pickupStatus = value and "Meteor pickup armed" or "Meteor pickup OFF" end
             if value and (key == "AutoEscape" or key == "MeteorPickup") then resolveAutomation() end
             -- State only: the executor-owned heartbeat worker paints safely.
         end})
@@ -2962,18 +2959,18 @@ local function boot()
     W.note(block, "Covers server-synced melee swings only (M1/heavy). Projectiles, grabs and unannounced skills are not detected. If you hold your block key, the native release stays yours.")
     local escape = Shell.page("Tools")
     W.section(escape, "Native grab escape sequences")
-    toggle(escape, "Auto Escape", "AutoEscape", "Stay armed while idle; activate the exact native QTE button when a supported grab appears, then wait for acknowledged progress. Boots OFF each injection. No guessed keys or forged success.")
+    toggle(escape, "Auto Escape", "AutoEscape", "Stay armed while idle; activate the exact native QTE button when a supported grab appears, then wait for acknowledged progress. No guessed keys or forged success.")
     W.statusRow(escape, function() return escapeStatus end)
     W.note(escape, "Supports the shared key-sequence QTE, including Rohan traps. Arm wrestling, karaoke, lockpicking, breathing and other separate modes are excluded. Server-effective success remains unverified; not a universal perfect-escape guarantee.")
     local meteor = Shell.page("Tools")
     W.section(meteor, "Nearby meteor Arrow Parts")
-    toggle(meteor, "Auto pickup meteor fragments", "MeteorPickup", "Only shown WorldEventDrop / Arrow Part prompts within native activation range and a known landed meteor site. Holds the native duration. Boots OFF each injection.")
+    toggle(meteor, "Auto pickup meteor fragments", "MeteorPickup", "Only shown WorldEventDrop / Arrow Part prompts within native activation range and a known landed meteor site. Holds the native duration.")
     W.statusRow(meteor, function() return pickupStatus end)
     W.note(meteor, "Walk to the meteor yourself. No teleport, forced streaming, extended range, hold/LOS bypass or fabricated reward calls. One attempt per real prompt. Unknown identity/state means no pickup.")
     local garden = Shell.page("Tools")
     W.section(garden, "Auto Garden — active pot helper")
-    toggle(garden, "Auto Garden", "AutoGarden", "Play your open pot's dirt pour, seed drop and cover stages through native Space input; use native Auto harvest. Waits for acknowledged progress. Boots OFF; no purchases or growth edits.")
-    toggle(garden, "Accept native Plant again offer", "GardenReplant", "Only with Auto Garden ON, accept the game's replant offer for your completed pot. Consumes your existing seeds; boots OFF. No crop substitution or purchases.")
+    toggle(garden, "Auto Garden", "AutoGarden", "Play your open pot's dirt pour, seed drop and cover stages through native Space input; use native Auto harvest. Waits for acknowledged progress.  no purchases or growth edits.")
+    toggle(garden, "Accept native Plant again offer", "GardenReplant", "Only with Auto Garden ON, accept the game's replant offer for your completed pot. Consumes your existing seeds. No crop substitution or purchases.")
     W.statusRow(garden, function() return gardenStatus end)
     W.note(garden, "Open an owned pot to start. Dirt / seed / cover use keypress and keyrelease; missing keyboard input is reported, not faked. Replant remains separate opt-in. Move between pots yourself; no whole-farm routing or growth-time bypass.")
     local quest = Shell.page("World")
@@ -2988,7 +2985,7 @@ local function boot()
     local darby = Shell.page("World")
     W.section(darby, "Go Fish: public card memory")
     toggle(darby, "Card counting advice", "CardCounter", "Remembers publicly revealed NPC holdings and your hand. Advice alone does not play, wager or send requests.")
-    toggle(darby, "Auto play NPC Go Fish", "AutoFish", "Play Ask/Draw/Give through enabled native cards/deck. Known public matches first, then largest own set. Can attach mid-match; boots OFF. No wagers, new-match clicks, PvP or guaranteed wins.")
+    toggle(darby, "Auto play NPC Go Fish", "AutoFish", "Play Ask/Draw/Give through enabled native cards/deck. Known public matches first, then largest own set. Can attach mid-match. No wagers, new-match clicks, PvP or guaranteed wins.")
     W.statusRow(darby, function() return CFG.AutoFish and (fish.status or "Waiting for native NPC Go Fish controls") or "Auto Go Fish OFF" end)
     W.statusRow(darby, function()
         if not CFG.CardCounter then return "Counter OFF" end
@@ -2998,7 +2995,7 @@ local function boot()
     W.note(darby, "The opponent fan contains anonymous backs, not a proven hidden hand. Auto play reads your visible card counts and public events/history; native controls pace each input. Unknown cards/deck order mean best-effort strategy, not perfect play. Complete-match server acceptance remains unverified.")
     local tracing = Shell.page("Tools")
     W.section(tracing, "Rohan: native reference tracing")
-    toggle(tracing, "Auto trace Rohan drawing", "AutoTrace", "Stay armed for fresh contests. Trace the visible reference with native mouse strokes and Submit after acknowledgement. Boots OFF. Focus loss releases input; interrupted contests wait for a fresh one without switching OFF. No wagers or forged accuracy.")
+    toggle(tracing, "Auto trace Rohan drawing", "AutoTrace", "Stay armed for fresh contests. Trace the visible reference with native mouse strokes and Submit after acknowledgement. Focus loss releases input; interrupted contests wait for a fresh one without switching OFF. No wagers or forged accuracy.")
     W.statusRow(tracing, function() return CFG.AutoTrace and (nativeInput.traceStatus or "Waiting for Rohan contest") or "Rohan tracing OFF" end)
     W.note(tracing, "Copies the native reference packet, not a fixed picture or rounded lines. Arm before opening, then hide Hub (RightShift) to avoid covering the canvas. Pixel sampling/server judging still apply: no 100% guarantee. Existing ink is never erased. F8 releases the pen; a submitted partial stroke cannot be undone.")
     local settings = Shell.page("Setup")

@@ -1,4 +1,4 @@
--- A Bizarre Day : Classic Items v2026-12-23.1 (2026-12-23)
+-- A Bizarre Day : Classic Items v2026-12-29.1 (2026-12-29)
 -- ESP: rungs 1-2. Collection: rung 5, character physics we own; normal contact
 -- pickup needs proximity. Server/nearby players see teleports and accepted pickups.
 -- Items: no remotes, hooks, reparenting, speed/jump changes or console output.
@@ -29,8 +29,7 @@
 -- Defense: rung 6 Dodge()/SuperArmor(bool), native SPTW requests (live lines
 -- 13,157-170,692). Server sees calls; no proof of immunity/eligibility. No spam:
 -- Dodge >=3.5s, idle/healthy only; armor edge-triggered, yields to native barrage.
--- Defense toggles boot OFF every session because they fire remotes. Other
--- settings resume. OFF/P/unload restores owned helpers and releases owned armor;
+-- Every saved toggle resumes, defense included. OFF/P/unload restores owned helpers and releases owned armor;
 -- already requested dodge expires natively. No RTZ/Deflect/invented payloads.
 -- Player: arm experiments manually against consenting targets; compare target-side
 -- HP, native block/regen, reach and OFF/unload/respawn. No live test was performed.
@@ -44,7 +43,7 @@
 -- .2 All dropped-Tool collection sweep with confirmed pickups and return.
 -- .1 Hub-only arrows/Requiem/fruit ESP, saved filters and distances.
 
-local BUILD_VERSION = "2026-12-23.1"
+local BUILD_VERSION = "2026-12-29.1"
 local EXPECTED_GAME = 969567031
 local EXPECTED_PLACE = 120318126233314
 local GKEY = "__ABD_ITEM_ESP"
@@ -116,9 +115,6 @@ local function loadConfig()
         local value = saved[key]
         if type(value) == "number" and value == value then CFG[key] = math.clamp(value, 1, 2) end
     end
-    -- Remote actuation is per-session, never silently resumed from disk.
-    CFG.dodgeGuard = false
-    CFG.armorHold = false
 end
 
 local function saveConfig()
@@ -1018,7 +1014,7 @@ local function main()
     W.toggle(combat, { label = "Periodic native dodge request", key = "dodgeGuard", set = applyConfig })
     W.toggle(combat, { label = "Request armor hold", key = "armorHold", set = applyConfig })
     W.statusRow(combat, function() return Power.status end)
-    W.note(combat, "Defense sends real server requests and always starts OFF each session. Dodge: idle/healthy only, >=3.5s apart, no movement; OFF stops new requests, existing dodge expires natively. Armor: one true per owned interval, false on OFF; native E retains its own armor cleanup. Armor may prevent stun without preventing damage. Neither is godmode.")
+    W.note(combat, "Defense sends real server requests and resumes as saved. Dodge: idle/healthy only, >=3.5s apart, no movement; OFF stops new requests, existing dodge expires natively. Armor: one true per owned interval, false on OFF; native E retains its own armor cleanup. Armor may prevent stun without preventing damage. Neither is godmode.")
     W.note(combat, "Exact captured SPTW source only; changed/unsupported controllers fail closed. Damage/reach resume saved choices. OFF/P/unload restores owned helper functions. No RTZ, Deflect, death bypass, infinite TS or unproved projectile hitbox control.")
     W.section(combat, "Foreign time-stop movement")
     W.toggle(combat, { label = "Move during foreign TS (SPTW)", key = "tsMovement", set = applyConfig })

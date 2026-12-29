@@ -1,11 +1,11 @@
--- RoChess Hub v2026-11-30.2 (2026-11-30)
+-- RoChess Hub v2026-12-29.1 (2026-12-29)
 -- Rungs 1-2 (read session, Hub UI) and 6 (normal App.onBoardMove online).
 -- Server sees normal move packets AND the game's existing integrity telemetry.
 -- Proof: dump 2026-10-27T07-16-25Z, 0020.lua:1350-1460,1922-2032; 0040.lua:15-130.
 -- Puzzles use native puzzleMove/rushMove validation + nextPuzzle, 0037.lua:360-479,1273-1320,1991-2282.
--- Puzzle and bot replay toggles boot OFF (native calls); no forged scores or modified results.
+-- Every saved toggle resumes (native calls); no forged scores or modified results.
 -- No hooks, telemetry edits, arrows or built-in Bot searches. No safety/undetectability promise.
--- Chess Toggle boots OFF on fresh injection. User-authorized teleport continuation may resume ON.
+-- Chess Toggle resumes as saved; after a teleport "Keep chess on after teleport" decides.
 -- Teleport handoff is short-lived, single-use and universe-guarded; no telemetry bypass.
 -- Re-inject safe: self-teardown on load; P = panic, K = unload (outside text fields).
 -- Move Hints draw an own overlay over BoardView.frame (0023.lua:286-340 colRow/squareAt); never game arrows/tints.
@@ -16,7 +16,7 @@
 -- 11-23.2 independent visibility toggles for hint ranks 2 and 3.
 -- 11-23.1 compact hint badges show Stockfish evals instead of ! ratings.
 -- 11-22.2 share searches, faster board/deadline scheduling and cached hint geometry; 11-22.1 hints share engine settings and use one analysis-board search; 11-16.7 scoped normal-identity native calls with restore on errors; 11-16.6 hint transparency slider; 11-16.5 retry alternatives when bridge busy; 11-16.4 hint #1 uses the exact Chess Toggle search, alternatives from MultiPV; 11-16.3 hint arrows, piece names, rank colours; 11-16.2 hint overlay inset fix + !!!/!!/! power scale; 11-16.1 Best Move Hints (MultiPV 3); .3 add Auto Puzzle and Auto Puzzle Sprint; .2 teleport resume; .1 Stockfish.
-local BUILD_VERSION = "2026-11-30.2"
+local BUILD_VERSION = "2026-12-29.1"
 local GKEY = "__ROCHESS_HUB"
 -- Second RoChess! universe 10773907070 / place 130878180532794: same App/Session/Engine/Puzzle
 -- seams, dump 2026-11-09T23-07-39Z (App 0022.lua:1412-1440, Puzzle 0040.lua:360,2397-2422).
@@ -61,9 +61,7 @@ do
         local decoded, saved = pcall(HttpService.JSONDecode, HttpService, raw)
         if decoded and type(saved) == "table" then
             for key, value in next, cfg do
-                if key ~= "enabled" and key ~= "autoReplayBot" and key ~= "autoReplayOnline"
-                    and key ~= "autoPuzzle" and key ~= "autoSprint"
-                    and type(saved[key]) == type(value) then
+                if type(saved[key]) == type(value) then
                     if type(value) == "number" then
                         local v = saved[key]
                         if v == v and math.abs(v) < math.huge then cfg[key] = math.clamp(math.floor(v), bounds[key][1], bounds[key][2]) end
@@ -73,7 +71,6 @@ do
         end
     end
 end
-cfg.enabled = false
 local continued = false
 if G.__ROCHESS_TELEPORT_RESUME then
     G.__ROCHESS_TELEPORT_RESUME = nil
@@ -82,7 +79,8 @@ if G.__ROCHESS_TELEPORT_RESUME then
         local decoded, marker = pcall(HttpService.JSONDecode, HttpService, raw)
         if decoded and type(marker) == "table" and type(marker.expires) == "number"
             and marker.expires >= os.time() and marker.expires <= os.time()+300
-            and marker.sourceJob ~= game.JobId and cfg.resumeOnTeleport then
+            and marker.sourceJob ~= game.JobId then
+            -- The marker already honours "Keep chess on after teleport".
             cfg.enabled = marker.enabled == true
             continued = true
         end
@@ -90,7 +88,7 @@ if G.__ROCHESS_TELEPORT_RESUME then
     pcall(writefile, "rochess_teleport_resume.json", "{}")
 end
 local state = { alive = true, busy = false, generation = 0, conns = {}, live = {},
-    bridge = "Connecting", engine = "Stockfish", message = cfg.enabled and "Resuming chess after teleport" or "OFF - turn on when ready", best = "-",
+    bridge = "Connecting", engine = "Stockfish", message = cfg.enabled and "Chess is on" or "OFF - turn on when ready", best = "-",
     teleport = "Not queued", teleporting = false,
     detail = "No analysis yet", fen = "-", ply = 0, kind = "idle", turn = "-", moves = 0,
     health = false, nextHealth = 0, retryAt = 0, analyzedKey = nil, attemptedKey = nil,
@@ -176,7 +174,7 @@ local function setSetting(key, value)
 end
 local function destroy()
     if not state.alive then return end
-    saveConfig() -- flush choices before clearing runtime; enabled never resumes
+    saveConfig() -- flush choices before clearing runtime
     state.alive = false
     invalidate()
     for _, conn in ipairs(state.conns) do pcall(function() conn:Disconnect() end) end
@@ -761,7 +759,7 @@ local ok, err = xpcall(function()
                     if gid ~= 10768845402 and gid ~= 10773907070 and pid ~= 139717576471404 and pid ~= 130878180532794 then return end
                     G.__ROCHESS_TELEPORT_RESUME = true
                     local ok, err = xpcall(function()
-                        local chunk, why = loadfile("../scripts/hub.lua")
+                        local chunk, why = loadfile("hub.lua")
                         if not chunk then chunk, why = loadfile("hub.lua") end
                         assert(chunk, why)()
                     end, tostring)
@@ -868,7 +866,8 @@ local ok, err = xpcall(function()
             task.wait((cfg.enabled or cfg.autoPuzzle or cfg.autoSprint or cfg.hints) and 0.05 or 0.15)
         end
     end)
-    Log.info("boot " .. BUILD_VERSION .. " resumed: Chess=" .. tostring(cfg.enabled) .. " teleportContinuation=" .. tostring(continued) .. " AutoReplayBot=OFF AutoReplayOnline=OFF AutoPuzzle=OFF AutoSprint=OFF fullStrength=" .. tostring(cfg.fullStrength) .. " elo=" .. cfg.elo)
+    Log.info("boot " .. BUILD_VERSION .. " resumed: Chess=" .. tostring(cfg.enabled) .. " teleportContinuation=" .. tostring(continued) .. " AutoReplayBot=" .. tostring(cfg.autoReplayBot) .. " AutoReplayOnline=" .. tostring(cfg.autoReplayOnline)
+        .. " AutoPuzzle=" .. tostring(cfg.autoPuzzle) .. " AutoSprint=" .. tostring(cfg.autoSprint) .. " fullStrength=" .. tostring(cfg.fullStrength) .. " elo=" .. cfg.elo)
 end, tostring)
 if not ok then Log.err(err); destroy(); error(err, 0) end
 return handle

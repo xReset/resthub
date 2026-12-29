@@ -1,13 +1,13 @@
--- Link Start Hub v2026-12-14.10 (2026-12-14)
+-- Link Start Hub v2026-12-29.1 (2026-12-29)
 -- Rungs 1/2: replicated state and owned overlays. Automation calls native client
--- functions (rung 6 indirectly); all automation boots OFF each session.
+-- functions (rung 6 indirectly); every saved toggle resumes.
 -- Capture 126607615038559 / 2026-12-07T09:43:13Z, collection PASS:
 -- 0035:179,4108,4303,5440; 0144:4067,6472; 0090:2230,2460,2596,2792;
 -- 0076:1530,1704,1802; 0173:18,1060; 0175:480; 0089:438,1240.
 -- Server sees native block/sprint/gather/fishing/prompt actions, not new protocols.
 -- No movement tolerance is established: no speed/CFrame writes or remote travel.
 -- Re-inject safe: owned cleanup; End = unload, F8 = panic.
-local BUILD_VERSION = "2026-12-14.10"
+local BUILD_VERSION = "2026-12-29.1"
 if game.GameId ~= 10773025436 or game.PlaceId ~= 126607615038559 then return end
 local G, GKEY = getgenv(), "__LINK_START_HUB"
 local HOST = G.__R3ST_HOST
@@ -1512,7 +1512,7 @@ local function boot()
         end
     end)
     Shell.ready(); M.ready = true
-    Log.info("boot " .. BUILD_VERSION .. "; automation OFF")
+    Log.info("boot " .. BUILD_VERSION .. "; saved toggles resumed")
     task.spawn(function()
         local ok, err = pcall(resolveAdapters)
         if not ok then status = "Native discovery failed: " .. tostring(err); Log.err(status) end

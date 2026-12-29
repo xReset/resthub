@@ -1,5 +1,5 @@
 --------------------------------------------------------------------------
--- twisted_hub.lua v2026-09-10.2 (2026-09-10) -- TWISTED (PlaceId 14170731342)
+-- twisted_hub.lua v2026-12-29.1 (2026-12-29) -- TWISTED (PlaceId 14170731342)
 -- Storm and tornado ESP, chase vehicle readouts, sounding data, night visibility.
 --
 -- Changelog:
@@ -44,7 +44,7 @@
 -- Re-inject safe: self-teardown on load. K = unload. RightShift = hide (standalone).
 --------------------------------------------------------------------------
 
-local BUILD_VERSION = "2026-09-10.2"
+local BUILD_VERSION = "2026-12-29.1"
 local GKEY = "__TWISTED_HUB"
 local EXPECTED_PLACE = 14170731342
 local EXPECTED_GAME = 2251388500
@@ -721,7 +721,7 @@ end)
 --------------------------------------------------------------------------
 -- UI
 --------------------------------------------------------------------------
-local Kit = (HOST and HOST.ui) or loadfile("../scripts/r3st_ui.lua")()
+local Kit = (HOST and HOST.ui) or loadfile("r3st_ui.lua")()
 assert(Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
 
 local teardown
@@ -742,7 +742,7 @@ local Shell = Kit.moduleShell({
 	onReload = function()
 		task.defer(function()
 			teardown()
-			local chunk, err = loadfile("../scripts/twisted_hub.lua")
+			local chunk, err = loadfile("twisted_hub.lua")
 			if chunk then chunk() else Log.warn("reload failed: " .. tostring(err)) end
 		end)
 	end,

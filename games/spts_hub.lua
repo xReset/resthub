@@ -1,4 +1,4 @@
--- Super Power Training Simulator Hub v2026-12-06.7 (2026-12-06)
+-- Super Power Training Simulator Hub v2026-12-29.1 (2026-12-29)
 -- Changelog: .7 Custom flight speed 1-500 studs/s: rescales FlyBodyVel on Stepped (0025:655-700).
 --   .6 Disable flight: holds local Settings.ToggleFlight false (0025:722), restores on OFF/unload.
 --   .5 Player chams: clear red fill, white outline, white names with distance/power;
@@ -11,8 +11,8 @@
 --   PsychicPower fix Best-zone + READY marks; ground-raycast teleports; removed FS/BT tool stacking,
 --   weight tiers and Places teleports (user live report 2026-12-06: no effect / void).
 --   .1 Background MS/JF/PP training, free movement, zone teleports with requirements, anti-AFK.
--- Rung 6 (remotes / replicated tool equips) boots OFF every session:
---   AutoMS, AutoJF, AutoPP. Client-only toggles resume saved state.
+-- Rung 6 (remotes / replicated tool equips) resumes as saved, like every toggle:
+--   AutoMS, AutoJF, AutoPP. 
 -- Proof: dump 2202352383/2026-12-06T20-48-29Z (PASS):
 --   0025:5028-5070 Add_MS_Request; 0025:797-812 Add_JF_Request;
 --   0004:104-150 Meditation_Request + Heartbeat WalkSpeed/JumpPower lock;
@@ -21,7 +21,7 @@
 --   gui_text.txt:1340-1360 Training_WarnBbGuis requirement labels.
 -- Server tick rates and server-side gates are not visible in client dumps.
 -- Re-inject safe: self-teardown on load; F8 = panic OFF; End = unload.
-local BUILD_VERSION = "2026-12-06.7"
+local BUILD_VERSION = "2026-12-29.1"
 local G, GKEY = getgenv(), "__SPTS_HUB"
 local HOST = G.__R3ST_HOST
 local GAME_ID, PLACE_ID = 767752328, 2202352383
@@ -46,7 +46,6 @@ local DEFAULTS = {AutoMS = false, AutoJF = false, AutoPP = false, PPHoldTool = f
     HoldZone = false, AntiAFK = true, Rotate = false, PhaseSeconds = 6,
     Chams = false, ChamNames = true, ChamFill = 0.75, ThroughWalls = true, NoFlight = false,
     CustomFly = false, FlySpeed = 50}
-local SESSION_OFF = {"AutoMS", "AutoJF", "AutoPP"}
 local LIMITS = {RemoteInterval = {0, 2, 0.05}, RequestBurst = {1, 30, 1}, MoveSpeed = {16, 120, 1},
     MoveJump = {50, 200, 1}, PhaseSeconds = {2, 60, 1}, ChamFill = {0, 1, 0.05}, FlySpeed = {1, 500, 1}}
 local CFG = table.clone(DEFAULTS)
@@ -64,7 +63,6 @@ local okConfig, data = pcall(function() return Http:JSONDecode(readfile(FILE)) e
 if okConfig and type(data) == "table" then
     for key in pairs(DEFAULTS) do local value = valid(key, data[key]); if value ~= nil then CFG[key] = value end end
 end
-for _, key in ipairs(SESSION_OFF) do CFG[key] = false end
 
 local M = {build = BUILD_VERSION, cfg = CFG, ready = false, closed = false, fired = {}, lastError = nil}
 local conns, live = {}, {}
@@ -656,7 +654,7 @@ local function boot()
     local settings = Shell.page("Settings")
     W.section(settings, "Session")
     toggle(settings, "Anti-AFK", "AntiAFK", "Stops the game's idle rejoin while you farm.")
-    W.note(settings, "Training toggles that talk to the server start OFF every session. F8 turns everything off. End unloads.")
+    W.note(settings, "Everything you leave on starts again by itself. F8 turns everything off. End unloads.")
     W.button(settings, "Panic OFF", "Stop all training, return tools and restore movement.", panic)
 
     connect(UIS.InputBegan, function(input, processed)
@@ -696,7 +694,7 @@ local function boot()
     G[GKEY] = M; M.ready = true
     Shell.ready()
     Log.info("boot " .. BUILD_VERSION .. " freeMove=" .. tostring(CFG.FreeMove) .. " antiAfk=" .. tostring(CFG.AntiAFK)
-        .. " training=OFF (rung 6 per session)")
+        .. " training=" .. tostring(CFG.AutoMS) .. "/" .. tostring(CFG.AutoJF) .. "/" .. tostring(CFG.AutoPP))
 end
 local ok, err = pcall(boot)
 if not ok then Log.err("boot failed: " .. tostring(err)); M.destroy(); return end

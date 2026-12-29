@@ -1,4 +1,4 @@
--- A Bizarre Run Hub v2026-11-09.1 (2026-11-09)
+-- A Bizarre Run Hub v2026-12-29.1 (2026-12-29)
 -- Changelog: 2026-11-08.24 See through Dimension Warp: hidden characters moved back to workspace.Rigs locally.
 -- Changelog: 2026-11-08.23 Removed Fast M1 (forced off; original combo timings restored).
 -- Changelog: 2026-11-08.22 Player ESP tracks players hidden by Dimension Warp.
@@ -55,7 +55,7 @@
 -- live StaminaController:503-546 (2026-11-08). Game force accelerates normally;
 -- server sees resulting movement. No new remote or direct velocity/CFrame write.
 
-local BUILD_VERSION = "2026-11-09.1"
+local BUILD_VERSION = "2026-12-29.1"
 local EXPECTED_PLACE = 108055619068945
 local EXPECTED_GAME = 9867225552
 local GKEY = "__BIZARRE_RUN_HUB"
@@ -160,7 +160,7 @@ cfg.assistAngle = math.clamp(cfg.assistAngle, 5, 45)
 
 -- CONFIG_WRITER_BEGIN
 local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
-if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+if not ConfigKit then ConfigKit = loadfile("r3st_ui.lua")() end
 local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
 	local ok, payload = pcall(HttpService.JSONEncode, HttpService, cfg)
 	if not ok then return false, payload end
@@ -1612,7 +1612,7 @@ connect(UserInputService.InputBegan, function(input, processed)
 end)
 
 -- HUB_UI_BEGIN
-local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+local Kit = HOST and HOST.ui or loadfile("r3st_ui.lua")()
 assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
 local Shell
 Shell = Kit.moduleShell({

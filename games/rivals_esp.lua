@@ -1,7 +1,7 @@
 --------------------------------------------------------------------------
--- rivals_esp.lua v2026-10-24.1 -- RIVALS player ESP + guarded soft aim/backstab
+-- rivals_esp.lua v2026-12-29.1 -- RIVALS player ESP + guarded soft aim/backstab
 --
--- CHANGELOG v2026-10-24.1: remove undefined guard from module shell options.
+-- CHANGELOG v2026-12-29.1: remove undefined guard from module shell options.
 --
 -- Re-inject safe: self-teardown on load; K = unload
 -- UNLOADS_ON_INJECT: __RIVALS_ESP
@@ -37,7 +37,7 @@ local HOST = (type(__HUBENV.__R3ST_HOST) == "table"
 	and typeof(__HUBENV.__R3ST_HOST.host) == "Instance") and __HUBENV.__R3ST_HOST or nil
 
 local TELEPORT_KEY = "__RIVALS_ESP_TELEPORT_JOB"
-local BUILD_VERSION = "2026-10-24.1"
+local BUILD_VERSION = "2026-12-29.1"
 local CONFIG_FILE = "rivals_esp_config.json"
 local LEGACY_STATE_FILE = "rivals_esp.state"
 local LOAD_STATE_FILE = "rivals_esp_loaded.state"
@@ -1171,7 +1171,7 @@ end
 local function buildUI()
 	wipeEsp()
 	local folder = ensureFolder()
-	local Kit = (HOST and HOST.ui) or loadfile("../scripts/r3st_ui.lua")()
+	local Kit = (HOST and HOST.ui) or loadfile("r3st_ui.lua")()
 	assert(Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
 	local Shell = Kit.moduleShell({
 		id = "rivals",
@@ -1188,7 +1188,7 @@ local function buildUI()
 		onReload = function()
 			task.defer(function()
 				teardown(false)
-				local chunk, err = loadfile("../scripts/rivals_esp.lua")
+				local chunk, err = loadfile("rivals_esp.lua")
 				if chunk then chunk() else Log.warn("reload failed: " .. tostring(err)) end
 			end)
 		end,

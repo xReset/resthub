@@ -1,16 +1,16 @@
--- Bey Rivals Hub v2026-11-02.3 (2026-11-02)
+-- Bey Rivals Hub v2026-12-29.1 (2026-12-29)
 -- Earned rewards only. Rung 6: native claim packets; server sees category/id.
 -- Lower rungs cannot grant inventory. No purchases, stats, physics or combat hooks.
 -- Proof: capture 2026-11-02, 0136:840-890,1975-2008,2111-2120,2261-2267;
 -- 0131:282-305; 0138:1654-1659,1808-1820; 0119:559-575; 0092:2973-3077.
 -- File-only logs; native claim builders have no print/warn. Error telemetry:
 -- 0028:168-177; moderation UI describes delayed shadow bans (0122:1863-1878).
--- All claims boot OFF: remote-action resume exception. No live acceptance proof.
+-- Saved claims resume once the Rivals save has replicated. No live acceptance proof.
 -- Re-inject safe: self-teardown; K unload; Delete panic. Hub owns RightShift.
 -- OFF/unload cancels unsent work, not requests already accepted by the server.
 -- Changelog: .3 Disarm on malformed/missing save; finite bounded integral tier gate.
 -- .2 Initial serial claims; reload-safe ledger and explicit save markers.
-local BUILD_VERSION = "2026-11-02.3"
+local BUILD_VERSION = "2026-12-29.1"
 local EXPECTED_GAME = 10770254650
 local EXPECTED_PLACE = 79726149410614
 local GKEY = "__BEY_RIVALS_HUB"
@@ -42,7 +42,8 @@ local function number(value, fallback)
 end
 function Core.config(saved)
     saved = tbl(saved)
-    return { schema = 1, claims = false, events = saved.schema == 1 and saved.events == true }
+    local known = saved.schema == 1
+    return { schema = 1, claims = known and saved.claims == true, events = known and saved.events == true }
 end
 function Core.validSave(saved, catalog)
     if type(saved) ~= "table" or getmetatable(saved) ~= nil then return false end
@@ -202,7 +203,7 @@ local ledger = G[LEDGER_KEY] or { issued = {}, flight = nil, pending = nil }
 G[LEDGER_KEY] = ledger
 local S = { alive = true, build = BUILD_VERSION, embedded = true, cfg = CFG,
     conns = {}, generation = 0, busy = false, issued = ledger.issued, synced = 0,
-    status = "Claims OFF; server-visible actions require manual arming", ready = false }
+    status = CFG.claims and "Waiting for reward data" or "Claims OFF", ready = false, loaded = false }
 local Shell, writer, deps, Data
 local function writeConfig()
     if not S.alive or G[GKEY] ~= S then return false, "owner expired" end
@@ -267,7 +268,7 @@ local function scan()
     local saved = Data:Get({ "Rivals" })
     if not Core.validSave(saved, deps.Catalog) then
         S.ready = false
-        if CFG.claims then
+        if CFG.claims and S.loaded then
             disarm("Invalid/missing replicated Rivals save; claims OFF")
             writer.save()
         else
@@ -275,7 +276,7 @@ local function scan()
         end
         return nil
     end
-    S.ready = true
+    S.ready, S.loaded = true, true
     deps.events = CFG.events
     deps.halloweenEnds = World:GetAttribute("HalloweenEnds")
     return Core.plan(saved, deps, math.floor(World:GetServerTimeNow())), saved
@@ -349,7 +350,7 @@ local ok, err = pcall(function()
     local page = Shell.page("Rewards")
     W.section(page, "Eligible rewards only")
     W.toggle(page, { label = "Claim earned rewards", key = "claims",
-        desc = "Pass, quests, bonuses, achievements, completed surname pages and daily gift. Boots OFF.",
+        desc = "Pass, quests, bonuses, achievements, completed surname pages and daily gift.",
         get = function() return CFG.claims end, set = S.setClaims,
         ready = function() return S.ready, "Waiting for replicated reward data" end })
     W.toggle(page, { label = "Include active event rewards", key = "events",
@@ -380,7 +381,7 @@ if not ok then
     S.destroy()
     return
 end
-Log.info("boot " .. BUILD_VERSION .. " resumed: claims=OFF(remote exception) events=" .. tostring(CFG.events))
+Log.info("boot " .. BUILD_VERSION .. " resumed: claims=" .. tostring(CFG.claims) .. " events=" .. tostring(CFG.events))
 -- Calls into game closures occur only after ready, never on the shell load/paint thread.
 task.spawn(function()
     while S.alive and G[GKEY] == S do

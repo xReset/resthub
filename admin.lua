@@ -1,4 +1,4 @@
--- R3ST Admin v2026-12-24.1
+-- R3ST Admin v2026-12-29.1
 -- 2026-12-24.1: Admin is one file and lives on its Hub page. The separate loader, core and rejoin files
 -- are gone, so it works wherever the Hub works. Walk speed is only written while Speed is on, and the
 -- game's own speed comes back. Settings and keys follow you to other games; what was running does not.
@@ -25,7 +25,7 @@
 -- Generic renderer settings, not a game-specific behaviour adapter. Effects may
 -- carry gameplay cues; use normalquality to restore them. FPS gains need live measurement.
 -- Changelog: 2026-11-02.1-freecam-restore Return from freecam without leaving an elevated camera.
-local BUILD_VERSION = "2026-12-24.1"
+local BUILD_VERSION = "2026-12-29.1"
 if not game:IsLoaded() then game.Loaded:Wait() end
 local ADMIN_LOG_FILE = "logs/admin.log"
 
@@ -1037,6 +1037,8 @@ function S.savePersistedState()
         "clickTpMode=" .. tostring(S.clickTpMode),
         "tpYOffset=" .. tostring(S.tpYOffset),
         "noclipOn=" .. tostring(S.noclipOn),
+        "airwalkOn=" .. tostring(S.airwalkOn == true),
+        "antiVoidOn=" .. tostring(S.antiVoidOn == true),
     }
     -- Set only by `respawn fresh`, consumed once on the next load. Roblox caches
     -- a player's character appearance for the whole session, so a death-respawn
@@ -1067,7 +1069,7 @@ function S.restorePersistedState()
     local savedPlace = tonumber(data.placeId)
     if savedPlace and savedPlace ~= game.PlaceId then
         -- Another game: keys and preferences stay, whatever was running there does not.
-        for _, key in ipairs({ "speedOn", "esp", "fullbright", "nofog", "clickTpOn", "respawnCF" }) do data[key] = nil end
+        for _, key in ipairs({ "speedOn", "esp", "fullbright", "nofog", "clickTpOn", "noclipOn", "airwalkOn", "antiVoidOn", "respawnCF" }) do data[key] = nil end
     end
 
     pendingPersist = data
@@ -1114,7 +1116,9 @@ local function applyPersistedState()
         S.clickTpMode = data.clickTpMode
     end
     if data.clickTpOn == "true" then setClickTp(true) end
-    -- noclip is NEVER auto-restored — always starts OFF, user must toggle it each session.
+    if data.noclipOn == "true" then setNoclip(true) end
+    if data.airwalkOn == "true" and S.setAirwalk then S.setAirwalk(true) end
+    if data.antiVoidOn == "true" and S.setAntiVoid then S.setAntiVoid(true) end
 
     for k, v in pairs(data) do
         local action = k:match("^bind_(.+)$")
@@ -2887,7 +2891,7 @@ function S.mount(host)
         function(on) if on then setSpeed(S.speed) else disableSpeed() end end)
     slider(main, "Walk speed", "speed", 1, 500, 1, function(v) if S.speedOn then setSpeed(v) end end)
     toggle(main, "Air walk", "Hold Space in the air to stand on it", function() return S.airwalkOn end, setAirwalk)
-    toggle(main, "Noclip", "Walk through walls. Always off after a reload", function() return S.noclipOn end, setNoclip)
+    toggle(main, "Noclip", "Walk through walls", function() return S.noclipOn end, setNoclip)
     if isGakuran and S.setAntiVoid then
         toggle(main, "Anti void", "Puts you back before you fall out of the map", function() return S.antiVoidOn end, S.setAntiVoid)
     end

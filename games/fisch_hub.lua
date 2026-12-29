@@ -1,10 +1,10 @@
--- Shared Hub shell v2026-10-30.1 (2026-10-30)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 --------------------------------------------------------------------------
 -- Fisch Hub v2026-09-04.16 -- Autofish + pacing limits + vendor ESP
 --
 -- Rung 6: cast and shake use Fisch's own Net wrappers. Server sees normal
 -- FishingRod/Cast, LureShake/Shake, and game-owned Reel/Finish traffic.
--- Autofish boots OFF every session. Reel assist is client-local: it centers
+-- Every saved toggle resumes, autofish included. Reel assist is client-local: it centers
 -- the existing player bar on the fish and never constructs a finish payload.
 --
 -- Catch notifier (rung 1, read-only): events.anno_catch OnClientEvent payload
@@ -27,7 +27,7 @@
 -- cloned-CoreGui layer. No remote, no hook, no write to a game instance, so it
 -- resumes the user's last state per S0.2b. Highlights sit in a Folder under the
 -- cloned CoreGui, NOT the ScreenGui -- a Highlight under a ScreenGui reports
--- healthy and renders nothing (potassium-dev S5.4).
+-- healthy and renders nothing (rodev S5.4).
 --
 -- ENFORCEMENT HISTORY, read before adding anything here:
 -- 2026-09-04 a pass-through __namecall recorder drew `Server Kick Message:
@@ -44,7 +44,7 @@
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 --------------------------------------------------------------------------
 
-local BUILD_VERSION = "2026-10-30.1"
+local BUILD_VERSION = "2026-12-29.1"
 local EXPECTED_PLACE = 131716211654599
 local EXPECTED_GAME = 5750914919
 local GKEY = "__FISCH_HUB"
@@ -95,10 +95,11 @@ local function makeLogger()
 end
 
 local Log = makeLogger()
-Log.session(string.format("armed build=%s place=%s universe=%s autofish=OFF",
+Log.session(string.format("armed build=%s place=%s universe=%s",
 	BUILD_VERSION, tostring(game.PlaceId), tostring(game.GameId)))
 
 local CFG = {
+	autofish = false,
 	castPower = 100,
 	recastDelay = 2.5,
 	recastJitter = 2.5,
@@ -146,7 +147,7 @@ end)
 
 -- CONFIG_WRITER_BEGIN
 local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
-if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+if not ConfigKit then ConfigKit = loadfile("r3st_ui.lua")() end
 local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
         if type(isfolder) == "function" and not isfolder("configs") and type(makefolder) == "function" then makefolder("configs") end
         local snapshot = CFG
@@ -583,7 +584,7 @@ end
 --
 -- Highlights go under the cloned CoreGui, never under a ScreenGui: a Highlight
 -- parented to a ScreenGui reports Enabled=true with a correct Adornee and draws
--- nothing (potassium-dev S5.4). Billboards and tracer frames go in the ScreenGui.
+-- nothing (rodev S5.4). Billboards and tracer frames go in the ScreenGui.
 --
 -- COL/new are the kit's, and the kit only resolves further down. Declared here
 -- so every ESP function closes over the same upvalue instead of reading a nil
@@ -924,7 +925,7 @@ end
 
 -- One driver for scan + paint. 2 Hz discovery, per-frame tracer maths only for
 -- the handful of marks that exist -- a full workspace walk every frame is the
--- multi-second freeze that gets noticed (potassium-dev S5.4).
+-- multi-second freeze that gets noticed (rodev S5.4).
 local function espStep()
 	if not CFG.espVendors then return end
 	local now = os.clock()
@@ -977,7 +978,7 @@ local okKit, kitOrErr = pcall(function()
 	local hostGlobal = (getgenv and getgenv()) or G
 	local host = type(hostGlobal) == "table" and hostGlobal.__R3ST_HOST or nil
 	if type(host) == "table" and host.ui then return host.ui end
-	return loadfile("../scripts/r3st_ui.lua")()
+	return loadfile("r3st_ui.lua")()
 end)
 if not okKit or type(kitOrErr) ~= "table" then
 	Log.err("UI kit unavailable", kitOrErr)
@@ -1037,10 +1038,12 @@ W.toggle(page, {
 	set = function(value)
 		Log.info(string.format("autofish request=%s before=%s", tostring(value), tostring(S.auto)))
 		if value then startAuto() else stopAuto("Stopped") end
+		CFG.autofish = S.auto
+		saveConfig()
 		Log.info(string.format("autofish result requested=%s actual=%s status=%s", tostring(value), tostring(S.auto), S.status))
 	end,
 })
-W.note(page, "Server-visible automation. Boots OFF every session. K immediately unloads and releases reel control.")
+W.note(page, "Server-visible automation. K immediately unloads and releases reel control.")
 W.statusRow(page, function() return "Status: " .. S.status end)
 W.statusRow(page, function()
 	return string.format("Caught %d  •  Casts %d  •  Shakes %d  •  Errors %d",
@@ -1199,9 +1202,19 @@ page.CanvasSize = UDim2.fromOffset(0, Kit.height(page))
 Shell.ready()
 -- HUB_UI_END
 if CFG.espVendors then
-	-- Rungs 1-2 resume the user's last state; only rung-6 features boot OFF
-	-- (potassium-dev S0.2b). The panel shows it armed and the boot line names it.
 	guard("esp.resume", espSetEnabled, true)
+end
+
+if CFG.autofish then
+	-- the game's fishing modules can still be loading right after joining
+	task.spawn(function()
+		for _ = 1, 30 do
+			if not S.alive or S.auto or not CFG.autofish then return end
+			guard("autofish.resume", startAuto)
+			if S.auto then return end
+			task.wait(2)
+		end
+	end)
 end
 
 saveConfig()

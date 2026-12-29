@@ -1,4 +1,4 @@
--- PRIMAL: EVOLVED Hub v2026-12-07.1 (2026-12-07)
+-- PRIMAL: EVOLVED Hub v2026-12-29.1 (2026-12-29)
 -- Changelog: .1 Player/creature/sleeper/resource/container/supply ESP; native auto eat/drink.
 -- Rungs 1/2: reads + owned BillboardGui/Highlight under CoreGui; auto eat uses the game's own
 -- InventoryUI._sendUse (fires UseItem exactly like a hotbar/inventory use). No movers, speed or TP.
@@ -10,7 +10,7 @@
 -- 0104:18-40 CreatureHealth.get. Integrity: 0144 GuiSentinel flags non-allowlisted PlayerGui
 -- ScreenGuis and Body* movers; server logs speed/fly/teleport pulls (BW_LastPull). Nothing here does either.
 -- Re-inject safe: self-teardown on load; F8 = panic OFF; End = unload.
-local BUILD_VERSION = "2026-12-07.1"
+local BUILD_VERSION = "2026-12-29.1"
 local G, GKEY = getgenv(), "__PRIMALEVOLVED"
 local HOST = G.__R3ST_HOST
 if game.GameId ~= 10775092853 and game.PlaceId ~= 125045292314887 then return end
@@ -50,8 +50,6 @@ local okConfig, data = pcall(function() return Http:JSONDecode(readfile(FILE)) e
 if okConfig and type(data) == "table" then
     for key in pairs(DEFAULTS) do local value = valid(key, data[key]); if value ~= nil then CFG[key] = value end end
 end
--- Auto eat/drink fire a server remote; boot OFF each session.
-CFG.AutoEat = false; CFG.AutoDrink = false
 
 local M = {build = BUILD_VERSION, cfg = CFG, ready = false, closed = false, visible = 0}
 local conns, live, markers = {}, {}, {}
@@ -412,7 +410,7 @@ local function boot()
     toggle(surv, "Auto drink", "AutoDrink", "Drinks from water items when water drops below the threshold.")
     slider(surv, "Drink below %", "DrinkBelow", 5)
     W.statusRow(surv, function() return eatStatus end)
-    W.note(surv, "Uses the game's own item use (same as clicking the item), at most once every 3 s. Boots OFF each session. Narcotics, stimberries and stimulants are never used.")
+    W.note(surv, "Uses the game's own item use (same as clicking the item), at most once every 3 s. Narcotics, stimberries and stimulants are never used.")
 
     local settings = Shell.page("Settings")
     W.section(settings, "ESP limits")
@@ -446,7 +444,7 @@ local function boot()
     Shell.ready()
     scan()
     Log.info("boot " .. BUILD_VERSION .. " inv=" .. tostring(InventoryUI ~= nil) .. " defs=" .. tostring(ItemDefs ~= nil)
-        .. " chealth=" .. tostring(CreatureHealth ~= nil) .. " autoeat=OFF (native remote)")
+        .. " chealth=" .. tostring(CreatureHealth ~= nil) .. " autoeat=" .. tostring(CFG.AutoEat) .. " autodrink=" .. tostring(CFG.AutoDrink))
 end
 local ok, err = pcall(boot)
 if not ok then Log.err("boot failed: " .. tostring(err)); M.destroy(); return end

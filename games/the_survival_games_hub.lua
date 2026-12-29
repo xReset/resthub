@@ -1,6 +1,6 @@
--- The Survival Games Hub v2026-12-06.3 (2026-12-06)
+-- The Survival Games Hub v2026-12-29.1 (2026-12-29)
 -- Rungs 1/2: observe characters and update local adornments and camera only.
--- Auto Parry uses native input and boots OFF each mount: the game can report guard/parry.
+-- Auto Parry uses native input and resumes as saved: the game can report guard/parry.
 -- Dump 72106829458460 / 2026-12-06T22:37:07Z: 0035:2720-2832,4248;
 -- 0037:1591,1793; 0023:1488-1496,1935-1944; 0138:1120-1177,1249-1254.
 -- Melee assist changes the visible camera only. 0035:143-155 sends root facing;
@@ -8,7 +8,7 @@
 -- Changelog: melee aim strength and range controls for normal close-range attacks.
 -- Moving-target intercept solves launch speed and gravity together. Predictions are
 -- estimates from replicated state, not observations of server-confirmed hits.
-local BUILD_VERSION = "2026-12-06.3"
+local BUILD_VERSION = "2026-12-29.1"
 if game.GameId ~= 10773741560 or game.PlaceId ~= 72106829458460 then return end
 
 local G, GKEY = getgenv(), "__SURVIVAL_GAMES_HUB"
@@ -49,12 +49,9 @@ if okConfig and type(saved) == "table" then
         end
     end
 end
-CFG.AutoParry = false
 
 local writer = Kit.configWriter({delay = 0.5, write = function()
-    local data = table.clone(CFG)
-    data.AutoParry = nil
-    return pcall(function() writefile(FILE, Http:JSONEncode(data)) end)
+    return pcall(function() writefile(FILE, Http:JSONEncode(CFG)) end)
 end})
 local M = {build = BUILD_VERSION, cfg = CFG, ready = false, closed = false}
 local Shell, layer, keybinds, weapons, charge, bow, dart

@@ -1,10 +1,10 @@
--- Shared Hub shell v2026-12-26.1 (2026-12-26)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 --------------------------------------------------------------------------
--- Retail Tycoon 2 Hub v2026-12-26.1 -- Auto play and Auto build
+-- Retail Tycoon 2 Hub v2026-12-29.1 -- Auto play and Auto build
 --
 -- Rung 6: fires the game's own remotes. The server sees the packets its own menus send
--- (StockShelf, BuyStorage, Build, HireWorker, NewAdCampaign, BuyLand). Both toggles boot OFF
--- every session; pacing, reserve and the three permissions persist.
+-- (StockShelf, BuyStorage, Build, HireWorker, NewAdCampaign, BuyLand). Both toggles, pacing,
+-- reserve and the three permissions resume as saved.
 --
 -- Evidence: dump 2026-12-26T09-27-45Z, PlaceId 5865858426, universe 2092410051. Script ids are
 -- that dump's. Numbers are read live from GameData (0255), never copied into this file.
@@ -20,7 +20,7 @@
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 --------------------------------------------------------------------------
 
-local BUILD_VERSION = "2026-12-26.1"
+local BUILD_VERSION = "2026-12-29.1"
 local EXPECTED_PLACE = 5865858426
 local EXPECTED_GAME = 2092410051
 local GKEY = "__RT2_HUB"
@@ -374,8 +374,8 @@ end
 -- RT2_BRAIN_END
 
 -- ---------------------------------------------------------------- config
--- Auto play and Auto build never persist. Numbers and permissions do.
 local CFG = {
+	autoPlay = false, autoBuild = false,
 	reserve = 250, maxPayback = 60, pace = 2,
 	hire = true, ads = true, land = true,
 	panelX = -310, panelY = -240,
@@ -398,7 +398,7 @@ end)
 
 -- CONFIG_WRITER_BEGIN
 local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
-if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+if not ConfigKit then ConfigKit = loadfile("r3st_ui.lua")() end
 local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
         if type(isfolder) == "function" and not isfolder("configs") and type(makefolder) == "function" then makefolder("configs") end
         local snapshot = CFG
@@ -410,8 +410,8 @@ local saveConfig, flushConfig, closeConfig = configOwner.save, configOwner.flush
 -- CONFIG_WRITER_END
 
 local S = {
-	alive = true, build = BUILD_VERSION, autoPlay = false, autoBuild = false,
-	play = "Off", plan = "Off", conns = {},
+	alive = true, build = BUILD_VERSION, autoPlay = CFG.autoPlay, autoBuild = CFG.autoBuild,
+	play = CFG.autoPlay and "Starting" or "Off", plan = CFG.autoBuild and "Starting" or "Off", conns = {},
 	bought = 0, stocked = 0, built = 0, spent = 0, trash = 0, robbers = 0,
 }
 
@@ -1502,7 +1502,8 @@ local function main(name, status, label, desc)
 	W.toggle(page, { label = label, desc = desc, fullRow = true, stateText = true,
 		get = function() return S[name] end,
 		set = function(value)
-			S[name] = value
+			S[name], CFG[name] = value, value
+			saveConfig()
 			S[status] = value and "Starting" or "Off"
 			Log.info(name .. " -> " .. tostring(value))
 		end })
@@ -1533,7 +1534,7 @@ end)
 W.statusRow(page, function()
 	return string.format("Bought %d goods  •  Built %d for %s  •  Thieves %d", S.bought, S.built, money(S.spent), S.robbers)
 end)
-W.note(page, "Prices come from the game. Shoppers and sales are measured in your store, so the first minutes are for watching. Both switches start off.")
+W.note(page, "Prices come from the game. Shoppers and sales are measured in your store, so the first minutes are for watching.")
 
 page.CanvasSize = UDim2.fromOffset(0, Kit.height(page))
 Shell.ready()

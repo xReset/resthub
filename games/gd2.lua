@@ -1,5 +1,5 @@
 --------------------------------------------------------------------------
--- gd2.lua -- R3ST Hub / Ghost Driver v2026-12-24.gd2.52 (2026-10-28)   PlaceId 137228775845999
+-- gd2.lua -- R3ST Hub / Ghost Driver v2026-12-29.gd2.53 (2026-10-28)   PlaceId 137228775845999
 -- .50: pass-through clears CanQuery with CanCollide -- driving inside another
 -- player's car left ~67 queryable parts, A-Chassis raycasts the ground, and the
 -- ray hit their floor instead of the road, so a wheel and the lip sank through
@@ -48,7 +48,7 @@
 -- 2026-08-31.gd2.35: widen the embedded design body from 920x600 to 1040x600
 --   so it matches the hub host ratio instead of uniform-scaling into a narrow
 --   panel with dead space. Cash budget adaptive mode is ready by default, but
---   Cash Magnet still boots OFF because its stock path emits a game remote.
+--   Cash Magnet resumes as saved too.
 -- 2026-08-31.gd2.34: adopt the shared R3ST control template (scripts/r3st_ui.lua).
 --   The seven tabs, every toggle, slider, button and readout are unchanged --
 --   the kit exposes the same widget signatures -- but they now draw as two
@@ -78,7 +78,7 @@
 -- 2026-08-25.gd2.19: add session-only cash magnet using visible expanded near-miss sensors.
 -- 2026-08-24.gd2.18: stop stale looped swerve heartbeat when danger bar/UI ends.
 --
--- DETECTION POSTURE (potassium-dev SS5.6)
+-- DETECTION POSTURE (rodev SS5.6)
 --   Rung 3 (local SetAttribute the game's own client code reacts to) for the
 --   whole tune path, rung 2 (writes to client-owned instances) for audio,
 --   forces and hitboxes, and rung 5 for click-teleport of the network-owned car.
@@ -139,7 +139,7 @@ local SoundService = game:GetService("SoundService")
 local HttpService = game:GetService("HttpService")
 
 local LP = Players.LocalPlayer
-local BUILD_VERSION = "2026-12-24.gd2.52"
+local BUILD_VERSION = "2026-12-29.gd2.53"
 local LOG_FILE = "logs/gd2.log"
 local CFG_FILE = "gd2_config.json"
 local OLD_CFG_FILE = "gd_config.json"
@@ -487,7 +487,7 @@ Config.DEFAULT = {
 	-- outruns the game's streaming radius and the car falls through unloaded
 	-- road (see StreamAhead). Client-local request, nothing to restore.
 	streamAhead = true,
-	-- Nitrous: a held-key torque surge. Defaults to OFF (potassium-dev S5.7
+	-- Nitrous: a held-key torque surge. Defaults to OFF (rodev S5.7
 	-- item 5) -- a power spike live in a lobby you did not mean to enter is
 	-- exactly the "feature left ON through an inject" case.
 	nitro = { on = false, mult = 2.5, burn = 4, cooldown = 6, key = "LeftAlt" },
@@ -1103,7 +1103,7 @@ end
 -- attribute, no TuningApplier round trip, and no "TUNING APPLIED" line for
 -- the game's PerformanceSender to read back out of GetLogHistory.
 --
--- Rung 2 of the ladder (potassium-dev S5.1): these tables live in the Drive
+-- Rung 2 of the ladder (rodev S5.1): these tables live in the Drive
 -- LocalScript's own environment on this client. The server never sees them;
 -- it only ever sees the resulting motion, exactly as it does for the power
 -- slider that is already here.
@@ -2461,7 +2461,7 @@ function Guard.applyTo()
 
 	-- Per frame, deliberately: the game's handler connected first and so runs
 	-- first, leaving us exactly one frame of lead that a throttle would spend.
-	-- Below the speed gate this returns immediately (potassium-dev S5.4).
+	-- Below the speed gate this returns immediately (rodev S5.4).
 	Guard.conns[#Guard.conns + 1] = RunService.Heartbeat:Connect(function()
 		if not (seat and seat.Parent) then
 			return

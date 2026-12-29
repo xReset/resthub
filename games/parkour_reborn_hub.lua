@@ -1,5 +1,7 @@
--- PARKOUR Reborn Hub v2026-12-27.14 (2026-12-27)
--- Changelog: .14 ESP: time trials without your platinum medal, coloured by difficulty.
+-- PARKOUR Reborn Hub v2026-12-29.2 (2026-12-29)
+-- Changelog: 2026-12-29.1 Lighter on FPS: ESP labels change only when they have to, only the 6 closest players
+--   within 400 studs glow, and the movement worker reads its settings ten times a second instead of every frame.
+-- 2026-12-27.14 ESP: time trials without your platinum medal, coloured by difficulty.
 --   Hide accessory effects: stops particles and other effects on your own accessories.
 -- .13 Max combo: standing still never ends the combo. Switch it off and stand still to cash in.
 -- .12 Max combo: one switch for speed, moves and timing that also claims new areas in the air and keeps the combo going.
@@ -13,7 +15,7 @@
 -- .6 Auto collect works while it explores: known gear spots first, then loot and new places in turn.
 --   It teleports instead of asking for far areas, because that shows five times as far. Found gear spots are saved.
 --   New: Auto craft builds and upgrades gear from your parts, and says what is missing.
--- .5 Auto collect: scans the map, then teleports to loot, rarest first. Always starts off.
+-- .5 Auto collect: scans the map, then teleports to loot, rarest first.
 -- .4 Loot ESP shows the rarity of items and gifts by colour and name, and marks gear parts and common items.
 --   New: unused XP routers, respawn transceivers and ability unlocks.
 -- .3 Free grapple uses the real Grappler's rope, sounds, animations and pull physics; swing option.
@@ -27,18 +29,18 @@
 -- Rungs 2/5: writes the client's own movement tables and velocity. Prints nothing. Rung 6 only when
 -- "Optimal settings" or "Restore my settings" is pressed: the settings menu's own updateSetting call
 -- (0318:378, 0508:3672), once per changed setting. Never sent on boot. Auto collect presses the
--- game's own prompts (collectItem, 0492:445) and uses its own teleport (0305:1621), so it boots off. Auto craft makes the
--- crafting menu's own craftItem call (0316:462), so it boots off too. Auto quests and Auto ability trials talk,
--- deliver, race and buy through the game's own calls (0327:417, 0468:124-262, 0353:62-80, 0466:612), so they boot off. The server still sees the motion, and the game's own ParkourTelemetry samples speed,
+-- game's own prompts (collectItem, 0492:445) and uses its own teleport (0305:1621). Auto craft makes the
+-- crafting menu's own craftItem call (0316:462). Auto quests and Auto ability trials talk,
+-- deliver, race and buy through the game's own calls (0327:417, 0468:124-262, 0353:62-80, 0466:612). The server still sees the motion, and the game's own ParkourTelemetry samples speed,
 -- moves and gear (0473:1040-1330). Max combo makes the game's own attemptAdvanceCombo call in the air too, at the
--- game's own 0.2 s pace (0499:123-170), so it boots off. That reporting is left untouched, so this is not hidden.
+-- game's own 0.2 s pace (0499:123-170). Every saved toggle resumes (user, 2026-12-29). That reporting is left untouched, so this is not hidden.
 -- Proof, dump 11639495622/2026-12-27T08-35-24Z: speed 0305:1642,1660,3206,4025;
 -- ammo 0305:1148,2376; cooldowns 0470:240-293,3521,4689; wall checks 0470:3001,3059,6100-6250;
 -- wall boost 0470:3196,6426; game's own auto-roll window 0470:1029, fall damage 0470:1109-1160;
 -- grappler 0422:227-275,2358,3100,3383-4130; rope swing 0548:15-80; velocity 0540:83; race mode 0328:237;
 -- walk speed curve 0305:1642-1660,3935-4026.
 -- Re-inject safe: self-teardown on load; F8 = all OFF; End = unload.
-local BUILD_VERSION = "2026-12-27.14"
+local BUILD_VERSION = "2026-12-29.2"
 local EXPECTED_GAME, EXPECTED_PLACE = 4126908979, 11639495622
 if game.GameId ~= EXPECTED_GAME and game.PlaceId ~= EXPECTED_PLACE then return end
 local G, GKEY = getgenv(), "__PARKOUR_REBORN_HUB"
@@ -91,7 +93,6 @@ if okConfig and type(saved) == "table" then
     end
 end
 
-CFG.MaxCombo, CFG.AutoCollect, CFG.AutoCraft, CFG.AutoQuest, CFG.AutoTrials = false, false, false, false, false -- They make the server act, so they never resume by themselves.
 
 -- Runs inside GameActor, where shared.modules is the game's live framework (0280:80).
 -- Every changed field keeps its original and is put back only while we still own it.
@@ -148,9 +149,24 @@ function W.destroy()
     if W.render then W.render:Disconnect() end
     if G[KEY] == W then G[KEY] = nil end
 end
-local function times(factor)
-    return function(before) return before * factor end
+local factors = {}
+local function times(factor) -- One function per factor, not a new one every frame.
+    local fn = factors[factor]
+    if not fn then fn = function(before) return before * factor end; factors[factor] = fn end
+    return fn
 end
+-- Unlocks change rarely and every check searches the save, so an answer holds for a moment.
+local unlocked, unlockedAt = {}, 0
+local function unlockedNow(M, name)
+    if tick() - unlockedAt > 0.2 then table.clear(unlocked); unlockedAt = tick() end
+    if unlocked[name] == nil then unlocked[name] = M.data:hasAbility(name) and true or false end
+    return unlocked[name]
+end
+local DASH_ZERO = {"cooldown", "airCooldown", "wallBoostCooldown", "wallKickCooldown"}
+local REFILL = {"wallclimb", "wallrun", "wallkick"}
+local WALL_LONG = {"defaultHorizontalDuration", "defaultVerticalDuration", "defaultLateralFallDistance",
+    "defaultVerticalFallDistance", "maxHangTime"}
+local NO_NORMAL = Vector3.new(0, 0, 0)
 
 -- One button press. Each item is {value = new, expect = only change it from this}.
 local function applySettings(request)
@@ -447,7 +463,7 @@ end
 local function comboStep(M, actor)
     local combo = M.score and M.score.combo
     if not combo then return " Combo is still loading." end
-    if not M.data:hasAbility("Combo") then return " Combo unlocks at level 10." end
+    if not unlockedNow(M, "Combo") then return " Combo unlocks at level 10." end
     patch(combo, "slowBreakTime", 1e9) -- Standing still never ends it (0499:160).
     patch(combo, "reset", keepCombo)
     local now = tick()
@@ -493,7 +509,7 @@ local function step(dt)
     end
 
     if cfg.Endless then
-        for _, key in ipairs({"cooldown", "airCooldown", "wallBoostCooldown", "wallKickCooldown"}) do patch(dash, key, 0) end
+        for _, key in ipairs(DASH_ZERO) do patch(dash, key, 0) end
         dash.currentAirCooldown = 0 -- dash() writes 0.5 here after every air dash.
         dash.wallKickExhaust = false
         patch(parkour.powerslide, "cooldown", 0)
@@ -504,18 +520,17 @@ local function step(dt)
         patch(grappler, "ladderGrappleCooldown", 0)
         if grappler and not grappler.active and grappler.ammo < grappler.maxAmmo then grappler.ammo = grappler.maxAmmo end
         if gear.magrail and gear.magrail.ammo < gear.magrail.maxAmmo then gear.magrail.ammo = gear.magrail.maxAmmo end
-        for _, key in ipairs({"wallclimb", "wallrun", "wallkick"}) do
+        for _, key in ipairs(REFILL) do
             local full = actor.defaultAmmo[key]
             if full and actor.ammo[key] < full then actor.ammo[key] = full end
         end
         -- Wall moves start at any fall speed and last until you let go.
         patch(actor, "maxTimeFallingToWallClimb", 1e6)
         patch(movement, "parkourFallingThreshold", -1e6)
-        for _, key in ipairs({"defaultHorizontalDuration", "defaultVerticalDuration", "defaultLateralFallDistance",
-            "defaultVerticalFallDistance", "maxHangTime"}) do patch(wallrun, key, 1e6) end
+        for _, key in ipairs(WALL_LONG) do patch(wallrun, key, 1e6) end
         if not wallrun.active then -- Same reset the game does on landing, so one wall works again.
-            wallrun.lastRunNormal = Vector3.new(0, 0, 0)
-            wallrun.lastClimbNormal = Vector3.new(0, 0, 0)
+            wallrun.lastRunNormal = NO_NORMAL
+            wallrun.lastClimbNormal = NO_NORMAL
         elseif wallrun.lateral and wallrun.velocity.Y < 0 then
             wallrun.velocity = Vector2.new(wallrun.velocity.X, 0) -- Rise first, then run level.
         elseif not wallrun.lateral and not wallrun.climbing and not wallrun.wallboostAttempt and wallrun.velocity.Y < 24 then
@@ -532,7 +547,7 @@ local function step(dt)
         autoLeap(M, actor, movement)
         -- land() rolls with 0 ms error inside this window, the one the game opens after a ladder jump.
         if actor.air then parkour.pipeclimb.autoRollUntil = tick() + 0.25 end
-        if not M.data:hasAbility("WallBoost") then
+        if not (wallrun.active and M.data:hasAbility("WallBoost") or not wallrun.active and unlockedNow(M, "WallBoost")) then
             note = " Wall Boost is not unlocked yet."
         elseif boost and wallrun.active and not wallrun.lateral and not wallrun.climbing and not wallrun.ledgeClimbBuffer
             and tick() - wallrun.start >= math.max(0.08, wallrun.timeToWallBoostMin) then
@@ -562,6 +577,7 @@ local function step(dt)
     sweep()
     freeGrapple(M, actor, dt)
     if cfg.BetterGrappler and not gear:isAuthorizedEquipped("Grappler") then note = note .. " No Grappler equipped." end
+    if tickCount % 10 ~= 9 then return nil end -- The page reads the text about six times a second.
     return string.format("Running. Speed %.0f of %.0f.%s", actor.speed, actor.maxSpeed, note .. hookNote)
 end
 
@@ -1125,14 +1141,18 @@ local function questTick()
         questBusy = false
     end)
 end
+local nextRead = 0
 local function sync()
     if not bridge.Parent then W.destroy(); return end
     tickCount += 1
+    -- Attribute reads copy the whole text, so the slow-changing ones are read ten times a second, not every frame.
+    local reading = tick() >= nextRead
+    if reading then nextRead = tick() + 0.1 end
     if tickCount % 20 == 1 then bridge:SetAttribute("Beat", tostring(W) .. tickCount) end
     if status ~= lastStatus and (tickCount % 10 == 0 or lastStatus == nil) then
         bridge:SetAttribute("Status", status); lastStatus = status
     end
-    local text = bridge:GetAttribute("Config")
+    local text = reading and bridge:GetAttribute("Config") or raw
     if text ~= raw then
         local ok, value = pcall(Http.JSONDecode, Http, text)
         raw = text; cfg = ok and value or {}
@@ -1145,7 +1165,8 @@ local function sync()
     if #questLines > 0 and tickCount % 10 == 0 then
         questLogId += 1; bridge:SetAttribute("QuestLog", questLogId .. "\n" .. table.concat(questLines, "\n")); table.clear(questLines)
     end
-    local spotsNow = bridge:GetAttribute("Spots")
+    local spotsNow = spotsRaw
+    if reading then spotsNow = bridge:GetAttribute("Spots") end
     if spotsNow ~= spotsRaw then
         spotsRaw = spotsNow
         local ok, value = pcall(Http.JSONDecode, Http, spotsNow)
@@ -1159,7 +1180,8 @@ local function sync()
         local ok, goal = pcall(Http.JSONDecode, Http, place)
         trip = ok and goal or nil
     end
-    local wantedSettings = bridge:GetAttribute("Request")
+    local wantedSettings = lastRequest
+    if reading then wantedSettings = bridge:GetAttribute("Request") end
     if wantedSettings ~= lastRequest then
         lastRequest = wantedSettings
         local ok, request = pcall(Http.JSONDecode, Http, wantedSettings)
@@ -1176,7 +1198,7 @@ while not W.closed do
     pcall(craftTick); pcall(readHave); pcall(readTrials); pcall(questTick)
     if cfg.Active then
         local ok, value = pcall(step, dt)
-        status = value
+        if value then status = value end
         if not ok then
             pcall(release); status = "Error: " .. tostring(value)
             task.wait(1)
@@ -1268,7 +1290,8 @@ local function update()
     end
     M.status = bridge:GetAttribute("Status") or M.status
     readReply()
-    local kind = M.status:gsub("[%d%.]+", "")
+    -- Grapple notes change with every throw. Logging them wrote to disk in the middle of a move.
+    local kind = M.status:gsub(" Grapple %l+[%l ]*%.", ""):gsub("[%d%.]+", "")
     if kind ~= loggedKind then loggedKind = kind; Log.info("status: " .. M.status) end
 end
 local questStatus, questLogRaw = "Off", nil
@@ -1329,7 +1352,8 @@ local function setMark(key, color)
         label.TextStrokeTransparency = 0.4; label.Visible = false; label.Parent = espGui
         row = {label = label}; marks[key] = row
     end
-    row.seen = true; row.label.TextColor3 = color
+    row.seen = true
+    if row.color ~= color then row.color = color; row.label.TextColor3 = color end
     return row
 end
 local function dropMark(key)
@@ -1390,24 +1414,55 @@ end
 -- see-through in first person (0541:930-945), and turns Fire and Sparkles back on, so this repeats every 0.2 s.
 local EFFECTS = {ParticleEmitter = true, Trail = true, Beam = true, Fire = true, Smoke = true, Sparkles = true,
     PointLight = true, SpotLight = true, SurfaceLight = true, BillboardGui = true, SurfaceGui = true, Highlight = true}
-local hiddenEffects = {}
+local hiddenEffects, ownEffects, effectsOf, effectsAt = {}, {}, nil, 0
 local function showEffects()
     for effect in pairs(hiddenEffects) do pcall(function() effect.Enabled = true end) end
     table.clear(hiddenEffects)
 end
 local function hideEffects()
     if M.closed or not CFG.HideVFX then if next(hiddenEffects) then showEffects() end return end
-    for effect in pairs(hiddenEffects) do if not effect.Parent then hiddenEffects[effect] = nil end end
     local character = Players.LocalPlayer.Character
-    for _, accessory in ipairs(character and character:GetChildren() or {}) do
-        if accessory:IsA("Accessory") then
-            for _, effect in ipairs(accessory:GetDescendants()) do
-                if EFFECTS[effect.ClassName] and effect.Enabled then
-                    effect.Enabled = false; hiddenEffects[effect] = true
-                    if effect.ClassName == "ParticleEmitter" or effect.ClassName == "Trail" then effect:Clear() end
+    -- Searching the whole outfit is the slow part, so that runs every 2 s and only the found effects are checked in between.
+    if character ~= effectsOf or os.clock() - effectsAt >= 2 then
+        effectsOf, effectsAt = character, os.clock()
+        table.clear(ownEffects)
+        for effect in pairs(hiddenEffects) do if not effect.Parent then hiddenEffects[effect] = nil end end
+        for _, accessory in ipairs(character and character:GetChildren() or {}) do
+            if accessory:IsA("Accessory") then
+                for _, effect in ipairs(accessory:GetDescendants()) do
+                    if EFFECTS[effect.ClassName] then table.insert(ownEffects, effect) end
                 end
             end
         end
+    end
+    for _, effect in ipairs(ownEffects) do
+        if effect.Enabled then
+            effect.Enabled = false; hiddenEffects[effect] = true
+            if effect.ClassName == "ParticleEmitter" or effect.ClassName == "Trail" then effect:Clear() end
+        end
+    end
+end
+-- Every glowing character is drawn a second time, so only the closest few glow. All keep their label.
+local GLOWS, GLOW_RANGE = 6, 400
+local function glowNearest()
+    local from, near = workspace.CurrentCamera.CFrame.Position, {}
+    for _, row in pairs(marks) do
+        row.gap = row.body and row.part and (row.part.Position - from).Magnitude or math.huge
+        if row.gap <= GLOW_RANGE then table.insert(near, row) end
+    end
+    table.sort(near, function(a, b) return a.gap < b.gap end)
+    for index, row in ipairs(near) do
+        row.glowing = index <= GLOWS
+        if row.glowing then
+            if not row.glow then
+                row.glow = Instance.new("Highlight"); row.glow.FillTransparency = 0.75
+                row.glow.FillColor = Color3.fromRGB(90, 170, 255); row.glow.Parent = espGui
+            end
+            if row.glow.Adornee ~= row.body then row.glow.Adornee = row.body end
+        end
+    end
+    for _, row in pairs(marks) do
+        if row.glow and not (row.glowing and row.gap <= GLOW_RANGE) then row.glow:Destroy(); row.glow = nil end
     end
 end
 local function findTargets()
@@ -1424,11 +1479,7 @@ local function findTargets()
                     local health, full = character and character:GetAttribute("CurrentHealth"), character and character:GetAttribute("MaxHealth")
                     row.extra = type(health) == "number" and type(full) == "number" and health < full
                         and string.format("  %d hp", health) or ""
-                    if root and not row.glow then
-                        row.glow = Instance.new("Highlight"); row.glow.FillTransparency = 0.75
-                        row.glow.FillColor = Color3.fromRGB(90, 170, 255); row.glow.Parent = espGui
-                    end
-                    if row.glow then row.glow.Adornee = root and character or nil; row.glow.Enabled = root ~= nil and root ~= false end
+                    row.body = root and character or nil
                 end
             end
         end
@@ -1453,6 +1504,7 @@ local function findTargets()
     if CFG.PlacesESP then findPlaces() end
     if CFG.TrialESP then findTrials() end
     for key, row in pairs(marks) do if not row.seen then dropMark(key) end end
+    glowNearest()
 end
 -- Auto collect. Loot exists only in loaded areas. Standing somewhere loads 350 studs or more, but asking for a far
 -- area loads about 64 and blocks when the queue is full (live 2026-12-27). So it explores by teleport and collects
@@ -1813,6 +1865,7 @@ local function goToShop()
     end
     goToKeeper(best or "Casey")
 end
+local LIFT, espClock = Vector3.new(0, 3.5, 0), 0
 local function drawEsp(dt)
     if M.closed or not (CFG.PlayerESP or CFG.LootESP or CFG.PlacesESP or CFG.TrialESP) then if espGui then clearEsp() end return end
     if not espGui then
@@ -1822,17 +1875,31 @@ local function drawEsp(dt)
     espAge += dt
     if espAge >= 0.25 then espAge = 0; findTargets() end
     local camera = workspace.CurrentCamera
+    espClock += dt
+    local eye, now = camera.CFrame.Position, espClock
     for _, row in pairs(marks) do
+        -- Marks outside the view are only looked up ten times a second.
+        if row.on == false and now < row.look then continue end
         local target = row.part and row.part.Parent and row.part.Position or row.place
         if target then
             -- The far position arrives in steps, so glide between them.
             if row.part or not row.shown or (row.shown - target).Magnitude > 300 then row.shown = target
             else row.shown = row.shown:Lerp(target, 1 - math.exp(-3 * dt)) end
-            local point, onScreen = camera:WorldToViewportPoint(row.shown + Vector3.new(0, 3.5, 0))
-            row.label.Visible = onScreen
-            if onScreen then
-                row.label.Position = UDim2.fromOffset(point.X, point.Y)
-                row.label.Text = string.format("%s\n%d studs%s", row.name, (row.shown - camera.CFrame.Position).Magnitude, row.extra)
+            local point, onScreen = camera:WorldToViewportPoint(row.shown + LIFT)
+            if row.on ~= onScreen then row.on = onScreen; row.label.Visible = onScreen end
+            if not onScreen then row.look = now + 0.1
+            else
+                local x, y = math.round(point.X), math.round(point.Y)
+                if x ~= row.x or y ~= row.y then row.x, row.y = x, y; row.label.Position = UDim2.fromOffset(x, y) end
+                -- New text makes the engine lay the label out again. That was most of the cost, so: five times a
+                -- second, only when it changed, and in steps of ten studs when far away.
+                if not row.text or now >= row.textAt then
+                    row.textAt = now + 0.2
+                    local studs = (row.shown - eye).Magnitude
+                    if studs >= 200 then studs = math.round(studs / 10) * 10 end
+                    local text = string.format("%s\n%d studs%s", row.name, studs, row.extra)
+                    if text ~= row.text then row.text = text; row.label.Text = text end
+                end
             end
         end
     end
@@ -1874,7 +1941,7 @@ local function boot()
     local move = Shell.page("Movement")
     W.section(move, "Combo")
     toggle(move, "Max combo", "MaxCombo", "Full speed, endless moves and perfect timing, and it also scores new areas while you are in the air.")
-    W.note(move, "Keep going to places you have not been in this combo. Standing still does not end it. To get the XP, turn this off and stand still for a second. Always starts off.")
+    W.note(move, "Keep going to places you have not been in this combo. Standing still does not end it. To get the XP, turn this off and stand still for a second.")
     W.section(move, "Movement")
     toggle(move, "Max speed", "MaxSpeed", "Full momentum as soon as you move.")
     toggle(move, "Natural speed", "Natural", "Walk, run and top speed go up a little. Build-up and animation stay the game's own.")
@@ -1921,14 +1988,13 @@ local function boot()
     toggle(collect, "Auto craft", "AutoCraft", "Builds gear from your parts, then upgrades it. New gear comes first.")
     W.statusRow(collect, function() return craftStatus end)
     W.note(collect, "Crafting uses up the parts. It picks Climber, Swing and Launch upgrades when it can choose.")
-    W.note(collect, "Both switches always start off.")
     local quests = Shell.page("Quests")
     W.section(quests, "Quests")
     toggle(quests, "Auto ability trials", "AutoTrials", "Finishes every ability trial you have not finished yet, one after the other.")
     toggle(quests, "Auto quests", "AutoQuest", "Does your open quests step by step, then asks around for new ones.")
     toggle(quests, "Quests may spend credits", "QuestSpend", "Some quests make you buy something. Tokens are never spent.")
     W.statusRow(quests, function() return questStatus end)
-    W.note(quests, "Trials run first when both are on. Turning one on stops Auto collect. They always start off.")
+    W.note(quests, "Trials run first when both are on. Turning one on stops Auto collect.")
     W.note(quests, "A step it cannot do is skipped for two minutes, and the line above says why.")
     local shopPage = Shell.page("Shops")
     W.section(shopPage, "Shops")

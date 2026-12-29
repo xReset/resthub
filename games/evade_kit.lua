@@ -1,4 +1,4 @@
--- Shared Hub shell v2026-12-24.1 (2026-12-24)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 ------------------------------------------------------------------------
 -- Evade Kit v1.7.0-2026-10-24.1 -- PlaceId 9872472334
 --
@@ -144,7 +144,7 @@
 --     respawn, and unload restore every captured value. The separate tool
 --     viewmodel stays under the game's own ShowViewmodel path (2724:82-84).
 --
--- POSTURE (potassium-dev 5.7)
+-- POSTURE (rodev 5.7)
 --   1. Rung 3 for 1-3, rung 1 for 4-6, rung 1+2 for 7-8. Rung 6 is never
 --      taken directly: the only FireServer that happens is the one the
 --      game itself makes from its own Activate path.
@@ -157,7 +157,7 @@
 --      "everything OFF on load" is traded for "nothing restored silently":
 --      the panel shows a RESTORED ON banner naming each feature that came
 --      back, for 8 s, and the same list goes to the log. The hazard in
---      potassium-dev 0.2 #2 is a feature going live in a lobby BEFORE you
+--      rodev 0.2 #2 is a feature going live in a lobby BEFORE you
 --      meant it to -- that is a surprise problem, and the banner is what
 --      removes the surprise. First-ever load has no file, so it is still
 --      all-OFF. destroy() restores SpeedChange to nil, clears XboxJumping
@@ -199,7 +199,7 @@
 -- corrupt or hand-edited file degrades to defaults instead of throwing.
 ------------------------------------------------------------------------
 
-local BUILD_VERSION = "2026-12-24.1"
+local BUILD_VERSION = "2026-12-29.1"
 local EXPECTED_PLACE = 9872472334
 local GKEY = "__EVADE_KIT"
 
@@ -235,7 +235,7 @@ if type(G[GKEY]) == "table" and type(G[GKEY].destroy) == "function" then
 end
 
 ------------------------------------------------------------------------
--- config -- every behaviour toggle starts OFF (potassium-dev 0.2 #2)
+-- config -- every behaviour toggle starts OFF (rodev 0.2 #2)
 ------------------------------------------------------------------------
 
 local CFG = {
@@ -336,7 +336,7 @@ end
 ------------------------------------------------------------------------
 -- settings persistence
 --
--- potassium-dev 0.2 #2 says a feature left ON through an inject is a real
+-- rodev 0.2 #2 says a feature left ON through an inject is a real
 -- hazard -- it goes live in a lobby before you meant it to. The hazard
 -- there is SURPRISE, not persistence, so restored state is logged and the
 -- panel shows a restore banner naming exactly what came back on.
@@ -439,7 +439,7 @@ loadCfg()
 -- the copy is inert (its .Characters stays empty forever), so we fall
 -- back to finding the live table on the GC heap. Walk with next, not
 -- pairs, and rawget everything -- 2711 characters carry metatables and
--- pairs()/__index would run game code (potassium-dev 4).
+-- pairs()/__index would run game code (rodev 4).
 ------------------------------------------------------------------------
 
 local charService = nil
@@ -1124,7 +1124,7 @@ end
 
 -- HUB_UI_BEGIN
 local function buildGui()
-    local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+    local Kit = HOST and HOST.ui or loadfile("r3st_ui.lua")()
     assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
     local visualScreen = mk("ScreenGui", {
         Name = "EKVisuals_" .. tostring(math.random(1000, 9999)),

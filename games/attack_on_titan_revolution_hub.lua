@@ -1,16 +1,16 @@
--- Attack on Titan Revolution Hub v2026-11-08.3 (2026-11-08)
+-- Attack on Titan Revolution Hub v2026-12-29.1 (2026-12-29)
 -- Changelog: .3 Fix ODM input capability failure: no bridge access in gas callback;
 -- native reducer receives zero cost, with trusted-worker status updates.
 -- .2 Initial deployment: Titan/player/nape ESP, gas, extension, escape QTE input.
 -- Escape: 0071:34-52 prompt name; 0061:387-391 native key handler; 0071:150-158 escape report.
 -- Rungs 1/2: awareness. Local reducer/property adapters use native-report/rung-6
--- posture: gas and extended contact boot OFF each session. Server may reject them.
+-- posture: every saved toggle resumes. Server may reject gas and extended contact.
 -- Proof: Trost dump 14012874501/2026-11-09T04-05-21Z:
 -- 0340:178-195 gas; 0342:283-291 native Gas_Supply; 0523:257-270 native contact;
 -- Workspace:9042-9130 Titan/Hitboxes/Hit/Nape. No movement/CFrame writes or prints.
 -- Infinite blades NOT implemented: 0232:175-241 owns server-oriented durability.
 -- Re-inject safe: self-teardown on load; F8 = panic OFF; End = unload.
-local BUILD_VERSION = "2026-11-08.3"
+local BUILD_VERSION = "2026-12-29.1"
 local G, GKEY = getgenv(), "__AOTR_HUB"
 local HOST = G.__R3ST_HOST
 if game.GameId ~= 4658598196 and game.PlaceId ~= 14012874501 then return end
@@ -43,9 +43,6 @@ if okConfig and type(saved) == "table" then
     end
 end
 CFG.MaxMarkers = math.floor(CFG.MaxMarkers)
-CFG.InfiniteGas = false -- Native periodic Gas_Supply can report the modified state.
-CFG.Extended = false -- Native contact can emit Hitboxes/Register; per-session activation.
-CFG.AutoEscape = false -- Native QTE success sends Attacks/Slash_Escape; session activation.
 local M = {build = BUILD_VERSION, cfg = CFG, ready = false, closed = false}
 local Shell, layer, bridge, writer
 local conns, live, markers, sizes = {}, {}, {}, {}
@@ -346,12 +343,12 @@ local function boot()
     W.statusRow(awareness, function() return tostring(M.visible or 0) .. " markers | streamed client data only" end)
     local gear = Shell.page("Gear")
     W.section(gear, "Escape Titan grabs")
-    toggle(gear, "Auto escape (W/A/S/D)", "AutoEscape", "Presses the visible native QTE key once per prompt. Roblox must be focused; pauses for text input. Session OFF because success reports Slash_Escape.")
+    toggle(gear, "Auto escape (W/A/S/D)", "AutoEscape", "Presses the visible native QTE key once per prompt. Roblox must be focused; pauses for text input. Success reports Slash_Escape.")
     W.statusRow(gear, function() return escapeStatus end)
     W.section(gear, "Client gear adapters — experimental")
-    toggle(gear, "Infinite gas (client override)", "InfiniteGas", "Maintains local gas at native consumption. Boots OFF: native Gas_Supply can report it. Server effect unverified.")
+    toggle(gear, "Infinite gas (client override)", "InfiniteGas", "Maintains local gas at native consumption. Native Gas_Supply can report it. Server effect unverified.")
     W.statusRow(gear, function() return gasStatus end)
-    toggle(gear, "Extended nape contact", "Extended", "Enlarges only local Titan napes. Normal attacks still gate/report contacts; accepted extra-range damage is unverified. Session OFF.")
+    toggle(gear, "Extended nape contact", "Extended", "Enlarges only local Titan napes. Normal attacks still gate/report contacts; accepted extra-range damage is unverified.")
     W.slider(gear, {label = "Nape size multiplier", key = "NapeScale", min = 1, max = 3, step = 0.1,
         get = function() return CFG.NapeScale end, set = function(value) CFG.NapeScale = value end})
     W.note(gear, "Infinite blades is not implemented. Durability and reloads use server-side state; repairing local visuals is not a proven no-refill bypass. No automatic refill or speculative remote calls.")
@@ -384,7 +381,8 @@ local function boot()
     G[GKEY] = M; M.ready = true; Shell.ready()
     update()
     Log.info("boot " .. BUILD_VERSION .. " resumed titans=" .. tostring(CFG.Titans) .. " players=" .. tostring(CFG.Players)
-        .. " napes=" .. tostring(CFG.Napes) .. " gas=OFF extension=OFF autoEscape=OFF (native-report session controls)")
+        .. " napes=" .. tostring(CFG.Napes) .. " gas=" .. tostring(CFG.InfiniteGas) .. " extension=" .. tostring(CFG.Extended)
+        .. " autoEscape=" .. tostring(CFG.AutoEscape))
 end
 local ok, err = pcall(boot)
 if not ok then Log.err("boot failed: " .. tostring(err)); M.destroy(); return end

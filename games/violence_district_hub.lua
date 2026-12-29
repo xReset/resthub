@@ -1,8 +1,8 @@
--- Violence District Hub v2026-11-06.2 (2026-11-06)
+-- Violence District Hub v2026-12-29.1 (2026-12-29)
 -- .5 Released native wrappers stay inert even if another owner freezes the table.
 -- .4 Saved ToF visible aim, observed charge guidance and explicitly approved +20% aim walk.
 -- Background repair fails closed during the distinct King's Scourge perk mode.
--- FLAGGED 2026-11-02: shared SpeedBoost +2 reported to rubberband; boots OFF.
+-- FLAGGED 2026-11-02: shared SpeedBoost +2 reported to rubberband; resumes as saved.
 -- ToF charge walk was explicitly re-approved despite that risk; saved ON resumes.
 -- Background uses exact native evaluators and real GUI/IDs; never background OS input.
 -- Native table-field adapter + owned attributes; no executor hooks/direct remotes.
@@ -22,7 +22,7 @@
 -- ToF proof: 35240:1033-1073,1287-1336; 35242:390-408,475-493; 35243 charge tiers.
 -- Charge timing is conservative observation, not an authoritative readiness/hit promise.
 -- Re-inject safe: self-teardown on load; F8 = panic OFF; End = unload.
-local BUILD_VERSION = "2026-11-06.2"
+local BUILD_VERSION = "2026-12-29.1"
 local G = getgenv()
 local HOST, GKEY = G.__R3ST_HOST, "__VIOLENCE_DISTRICT_HUB"
 if game.GameId ~= 6739698191 and game.PlaceId ~= 93978595733734 then return end
@@ -194,11 +194,6 @@ local function loadConfig()
     end
 end
 loadConfig()
--- Reported 2026-11-02: shared +2 causes rubberbanding. This detected feature
--- boots OFF until manually armed; the separately approved charge-walk resumes.
-CFG.SpeedBoost = false
--- Movement Test methods are experiments: every one boots OFF.
-for key, value in pairs(DEFAULTS) do if key:sub(1, 3) == "MT_" and type(value) == "boolean" then CFG[key] = false end end
 saveOwner = Kit.configWriter({delay = 0.5, write = function()
     if G[GKEY] ~= M then return false, "Departed owner" end
     local snapshot = {}; for key in pairs(DEFAULTS) do snapshot[key] = CFG[key] end
@@ -228,7 +223,7 @@ local function clearMarkers()
 end
 -- MOVEMENT TEST BEGIN
 -- User-requested experiment page (2026-11-06): each method raises local speed by
--- CFG.MT_Mult through a different seam so they can be compared live. All boot OFF.
+-- CFG.MT_Mult through a different seam so they can be compared live. Saved ones resume.
 -- Seams (dump 2026-11-02T03-49-31Z): survivor controller 35425.lua:429-432 base
 -- speeds, :416-422 speedboost/walkboost, :1026-1057 Heartbeat WalkSpeed writer with
 -- PullPace floor, :1115-1134 _getDesiredBaseSpeed; hunter 35261.lua:659-760 Speed*speedboost.
@@ -1066,14 +1061,14 @@ local function start()
     W.note(survivor, "Standing injury already keeps native sprint speed. HP <=50 is knocked movement, not a slight injury slowdown. Full-speed knocked movement and server-check bypasses are not included.")
     toggle(survivor, "HunterEsp", "Hunter ESP", "Red outline, name, health and distance.")
     toggle(survivor, "SurvivorEsp", "Survivor ESP", "Mint teammates with downed / hooked / carried state.")
-    toggle(survivor, "SpeedBoost", "Speed boost (both roles)", "FLAGGED: +2 reported to cause rubberbanding. Boots OFF each injection; manual enable only. Shared +1/+2 slider in Settings; no verified safe allowance or server-check bypass.")
+    toggle(survivor, "SpeedBoost", "Speed boost (both roles)", "FLAGGED: +2 reported to cause rubberbanding. Shared +1/+2 slider in Settings; no verified safe allowance or server-check bypass.")
     toggle(survivor, "FastVault", "Faster vault animation", "Native vaultspeed ×1.15. Normal run-up, sprint, cooldown and server checks remain; no forced fast-vault classification. Server acceptance unverified.")
     toggle(survivor, "SurvivorWalk", "Slight walk bonus (legacy)", "Native walkboost only. No sprint, crouch or hard-lock override. Server acceptance unverified.")
     local hunter = Shell.page("Hunter")
     W.section(hunter, "Hunter tools")
     toggle(hunter, "HunterTargets", "Survivor tracking", "Hunter-only survivor outlines with health and life state.")
     toggle(hunter, "HunterDowned", "Include downed survivors", "Show carry candidates (native survivor threshold: HP <= 50).")
-    toggle(hunter, "SpeedBoost", "Speed boost (both roles)", "FLAGGED: shared +2 reported to rubberband. Boots OFF each injection; manual enable only. No native lock or server-check bypass.")
+    toggle(hunter, "SpeedBoost", "Speed boost (both roles)", "FLAGGED: shared +2 reported to rubberband. No native lock or server-check bypass.")
     toggle(hunter, "HunterWalk", "Slight hunter speed bonus (legacy)", "Native Speed attribute +1 or +2. No stun/vault/attack-lock bypass; server acceptance unverified.")
     W.note(hunter, "Hitbox extension and true no-cooldown are not verified. Native attacks go to server-owned handlers; no fake bypass controls are included.")
     W.note(hunter, "The game exposes three native perk slots for each role. Extra slots or stacked copies are not verified; local perk icons/attributes do not prove gameplay effects.")
@@ -1085,7 +1080,7 @@ local function start()
     W.note(objects, "Includes generator bodies, hooks/unhooks, pallets/slides, vaults, exits/escape points, items and event pumpkins. Streamed-out objects cannot be drawn.")
     W.statusRow(objects, function() return string.format("Visible markers: %d players · %d world objects", counts.players, counts.objects) end)
     local mt = Shell.page("Movement Test")
-    W.section(mt, "Speed experiments — all boot OFF")
+    W.section(mt, "Speed experiments")
     W.slider(mt, {key = "MT_Mult", label = "Speed multiplier", min = 1, max = 3, step = 0.05,
         fmt = function(v) return string.format("x%.2f", v) end,
         tradeoff = "Shared by every method below. Native forensics log speed > WalkSpeed + 8.", set = function(v) set("MT_Mult", v) end})
@@ -1110,7 +1105,7 @@ local function start()
     W.note(mt, "Test one at a time; some stack (e.g. 1+8). F8 turns all OFF and restores owned values. Rubberbanding means the server rejected it.")
     local settings = Shell.page("Settings")
     W.section(settings, "Movement — both roles")
-    toggle(settings, "SpeedBoost", "Speed boost (survivor + hunter)", "FLAGGED: +2 reported to rubberband. Boots OFF each injection; manual enable only. +1 is not certified safe.")
+    toggle(settings, "SpeedBoost", "Speed boost (survivor + hunter)", "FLAGGED: +2 reported to rubberband. +1 is not certified safe.")
     W.slider(settings, {key = "WalkBonus", label = "Speed bonus", min = 1, max = 2, step = 1,
         fmt = function(v) return "+" .. tostring(v) end,
         tradeoff = "Both roles; +studs/s at base run speed.", set = function(v) set("WalkBonus", v) end})
@@ -1122,7 +1117,7 @@ local function start()
         local key = row[1]
         W.slider(settings, {key = key, label = row[2], min = row[3], max = row[4], step = row[5], set = function(v) set(key, v) end})
     end
-    W.note(settings, "F8: panic OFF. End: unload. Saved features including repair/heal and ToF resume; explicit OFF persists. Exception: the flagged shared SpeedBoost boots OFF. Charge walk was explicitly approved despite risk. No anti-check bypass or safe-speed guarantee.")
+    W.note(settings, "F8: panic OFF. End: unload. Saved features including repair/heal and ToF resume; explicit OFF persists. Charge walk was explicitly approved despite risk. No anti-check bypass or safe-speed guarantee.")
     table.insert(conns, UIS.InputBegan:Connect(function(input, processed)
         if processed or UIS:GetFocusedTextBox() then return end
         if input.KeyCode == Enum.KeyCode.F8 then panic() elseif input.KeyCode == Enum.KeyCode.End then destroy() end
@@ -1181,7 +1176,7 @@ local function start()
     local resumed = {}
     for key, value in pairs(CFG) do if type(value) == "boolean" and value then table.insert(resumed, key) end end
     table.sort(resumed)
-    Log.info("boot " .. BUILD_VERSION .. " resumed=" .. table.concat(resumed, ",") .. "; AutoGenerator=" .. tostring(CFG.AutoGenerator) .. "; AutoHeal=" .. tostring(CFG.AutoHeal) .. "; SpeedBoost=OFF (reported rubberband); ToF charge walk may rubberband")
+    Log.info("boot " .. BUILD_VERSION .. " resumed=" .. table.concat(resumed, ",") .. "; AutoGenerator=" .. tostring(CFG.AutoGenerator) .. "; AutoHeal=" .. tostring(CFG.AutoHeal) .. "; SpeedBoost=" .. tostring(CFG.SpeedBoost) .. "; ToF charge walk may rubberband")
 end
 local ok, err = xpcall(start, debug.traceback)
 if not ok then Log.info("startup failed: " .. tostring(err)); destroy() end

@@ -1,4 +1,4 @@
--- Shared Hub shell v2026-10-30.1 (2026-10-30)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 --------------------------------------------------------------------------
 -- operation_one_esp.lua -- Operation One (PlaceId 72920620366355) player ESP + gun duck + optional soft aim
 -- op1-2026-08-19.1-gunduck (2026-08-19)
@@ -49,7 +49,7 @@ local __HUBENV = (type(getgenv) == "function" and getgenv()) or _G
 local HOST = (type(__HUBENV.__R3ST_HOST) == "table"
 	and typeof(__HUBENV.__R3ST_HOST.host) == "Instance") and __HUBENV.__R3ST_HOST or nil
 
-local BUILD_VERSION = "2026-10-30.1" -- bump on every deploy: the log line proves which build is live
+local BUILD_VERSION = "2026-12-29.1" -- bump on every deploy: the log line proves which build is live
 local CONFIG_FILE = "operation_one_esp_config.json"
 local LEGACY_STATE_FILE = "operation_one_esp.state"
 
@@ -1627,7 +1627,7 @@ end
 local function buildUI()
     wipeEsp()
     local folder = ensureFolder()
-    local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+    local Kit = HOST and HOST.ui or loadfile("r3st_ui.lua")()
     assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
     local Shell
     Shell = Kit.moduleShell({

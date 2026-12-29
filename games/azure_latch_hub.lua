@@ -1,10 +1,10 @@
--- Shared Hub shell v2026-12-23.1 (2026-12-23)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 -- Azure Latch Hub v2026-09-02.7 (2026-09-02)
 -- Rungs 1-2 and 6. ESP/status are client-only. Gameplay hooks alter existing use packets only.
 -- Server sees stronger kick power and potentially faster action cadence while those toggles are ON.
 -- Proof: 0982.lua:203-227 (cooldowns), 0982.lua:297 and 617-876 (kick packet),
 --        characters.txt, trees/ReplicatedStorage.txt:71718, 0980.lua:88-112 (awareness).
--- All gameplay toggles boot OFF every session because they affect server-visible actions.
+-- Every saved toggle resumes. Gameplay toggles affect server-visible actions.
 -- Re-inject safe: self-teardown on load; P = panic; K = unload.
 -- Changelog: .7 optionally promote normal kicks to the game-native full-power value 95.
 --            .6 restore stock kick packets; power/curve rewrites caused server rejection.
@@ -17,7 +17,7 @@
 --            .2 BLR-style gameplay, tuning, awareness and live-state sections.
 --            .1 embedded R3ST panel with player and ball awareness.
 
-local BUILD_VERSION = "2026-12-23.1"
+local BUILD_VERSION = "2026-12-29.1"
 local GKEY = "__AZURE_LATCH_HUB"
 local EXPECTED_PLACE = 94647229517154
 local EXPECTED_GAME = 6945584306
@@ -64,17 +64,9 @@ do
         end
     end
 end
--- Both features affect calls the server receives, so saved ON never arms them.
-cfg.noCooldowns = false
-cfg.noDribbleCooldown = false
-cfg.noRunCooldown = false
-cfg.noTackleCooldown = false
-cfg.stockFullPower = false
-cfg.shotPower = false
-cfg.correctCurve = false
 -- CONFIG_WRITER_BEGIN
 local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
-if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+if not ConfigKit then ConfigKit = loadfile("r3st_ui.lua")() end
 local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
 
         local snapshot = cfg
@@ -248,7 +240,7 @@ connect(RunService.Heartbeat, function(dt)
 end)
 
 -- HUB_UI_BEGIN
-local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+local Kit = HOST and HOST.ui or loadfile("r3st_ui.lua")()
 assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
 local Shell
 Shell = Kit.moduleShell({
@@ -275,17 +267,17 @@ state.panel = panel
 local body = Shell.page("Main")
 local page = body
 W.section(body, "Gameplay")
-W.toggle(body, { label = "No action cooldowns", desc = "Makes every local cooldown lookup open and clears existing entries. Server validation still applies; boots OFF.", key = "noCooldowns", set = function(v)
+W.toggle(body, { label = "No action cooldowns", desc = "Makes every local cooldown lookup open and clears existing entries. Server validation still applies.", key = "noCooldowns", set = function(v)
     cfg.noCooldowns = v
     if v then
         if liveBase and type(liveBase.cooldowntable) == "table" then table.clear(liveBase.cooldowntable) end
     end
     actionLog("toggle noCooldowns=" .. tostring(v))
 end })
-W.toggle(body, { label = "No dribble cooldown", desc = "Calls the game's drib action with its own local gates bypassed; boots OFF.", key = "noDribbleCooldown", set = function(v) cfg.noDribbleCooldown = v; actionLog("toggle noDribbleCooldown=" .. tostring(v)) end })
-W.toggle(body, { label = "No run cooldown", desc = "Sends run through the open local path. Repeated sends are server-rejected after the first; boots OFF.", key = "noRunCooldown", set = function(v) cfg.noRunCooldown = v; actionLog("toggle noRunCooldown=" .. tostring(v)) end })
-W.toggle(body, { label = "No tackle cooldown", desc = "Forward Q sends tackle before dash()'s second local state gate; side dash stays normal. Boots OFF.", key = "noTackleCooldown", set = function(v) cfg.noTackleCooldown = v; actionLog("toggle noTackleCooldown=" .. tostring(v)) end })
-W.toggle(body, { label = "Force stock full power", desc = "Promotes normal kick power to the game's native full-charge value 95; boots OFF.", key = "stockFullPower", set = function(v) cfg.stockFullPower = v; actionLog("toggle stockFullPower=" .. tostring(v)) end })
+W.toggle(body, { label = "No dribble cooldown", desc = "Calls the game's drib action with its own local gates bypassed.", key = "noDribbleCooldown", set = function(v) cfg.noDribbleCooldown = v; actionLog("toggle noDribbleCooldown=" .. tostring(v)) end })
+W.toggle(body, { label = "No run cooldown", desc = "Sends run through the open local path. Repeated sends are server-rejected after the first.", key = "noRunCooldown", set = function(v) cfg.noRunCooldown = v; actionLog("toggle noRunCooldown=" .. tostring(v)) end })
+W.toggle(body, { label = "No tackle cooldown", desc = "Forward Q sends tackle before dash()'s second local state gate; side dash stays normal..", key = "noTackleCooldown", set = function(v) cfg.noTackleCooldown = v; actionLog("toggle noTackleCooldown=" .. tostring(v)) end })
+W.toggle(body, { label = "Force stock full power", desc = "Promotes normal kick power to the game's native full-charge value 95.", key = "stockFullPower", set = function(v) cfg.stockFullPower = v; actionLog("toggle stockFullPower=" .. tostring(v)) end })
 W.note(body, "Kick telemetry records the requested power and whether possession released after each shot.")
 W.section(body, "Awareness")
 W.toggle(body, { label = "Player ESP", desc = "Highlights replicated R6 character models by team.", key = "playerEsp", set = function(v) cfg.playerEsp = v end })

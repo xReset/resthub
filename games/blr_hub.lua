@@ -1,4 +1,4 @@
--- Shared Hub shell v2026-12-24.1 (2026-12-24)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 -- Blue Lock Rivals Hub v2026-09-07.35 (2026-09-07)
 -- PlaceId 18668065416. Dump 2026-08-28T07-29-39Z.
 -- Client limiters, all module-level locals in ReplicatedStorage.Controllers:
@@ -67,7 +67,7 @@
 --       session.
 --       Saved per style: ShotPowerMult, HeaderPowerMult, HeaderArcTrim,
 --       AbilityPowerMult, AbilityArcTrim. Toggles are NOT: which features are
---       armed is a safety decision (potassium-dev 0.2b), and having a style
+--       armed is a safety decision (rodev 0.2b), and having a style
 --       change arm something would defeat the ARMED boot line.
 --       A style seen for the first time adopts the numbers currently on screen
 --       instead of snapping to defaults -- the user has just been tuning, and
@@ -283,7 +283,7 @@
 --       block above tryLockCF for why Ending is the state that bugs the character.
 --       Also, on the user's explicit instruction, EVERY toggle now autosaves and
 --       resumes; the remote-firing ones are named in the boot log instead of
---       being forced OFF (deliberate override of potassium-dev 0.2b).
+--       being forced OFF (deliberate override of rodev 0.2b).
 
 --  .29  The Sae awakening (Shoulder Push) freeze with NoAbilityCD on. A cutscene
 --       skill raises Camera.Cutscene as well as States.Ability (2863:939) and
@@ -301,7 +301,7 @@
 --       casting slot now stays shut for the length of the cast; the other two are
 --       untouched and the real 40s cooldown is still bypassed.
 
-local BUILD_VERSION = "2026-12-24.1"
+local BUILD_VERSION = "2026-12-29.1"
 local EXPECTED_PLACE = 18668065416
 -- Universe id. A VIP / private server is the SAME experience but the client can
 -- land on a different PlaceId inside it, so a PlaceId-only gate fails closed in
@@ -398,7 +398,7 @@ local function log(message)
 end
 
 -- Every toggle now resumes as saved, on the user's explicit instruction (.9).
--- potassium-dev 0.2b would boot the four below OFF because they raise the rate of
+-- rodev 0.2b would boot the four below OFF because they raise the rate of
 -- a real server call, so the standing rule is deliberately overridden here. The
 -- tradeoff is named, not hidden: they are listed by name in the boot log every
 -- inject, so an armed remote-firing feature is never a surprise.
@@ -455,7 +455,7 @@ local DEFAULTS = {
 	-- style name -> { ShotPowerMult = n, HeaderPowerMult = n, ... }. Every tuning
 	-- NUMBER is per style, because a Loki arc is not a Kaiser arc. The on/off
 	-- toggles stay global: which features are armed is a safety decision
-	-- (potassium-dev 0.2b), not a tuning preference, and having it change under
+	-- (rodev 0.2b), not a tuning preference, and having it change under
 	-- you because the match assigned a different style is exactly the surprise
 	-- the ARMED boot line exists to prevent.
 	Styles = {},
@@ -569,7 +569,7 @@ local captureProfile
 
 -- CONFIG_WRITER_BEGIN
 local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
-if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+if not ConfigKit then ConfigKit = loadfile("r3st_ui.lua")() end
 local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
         if captureProfile then captureProfile() end
         local snapshot = CFG
@@ -2390,7 +2390,7 @@ local function spinStart()
 			else
 				-- The server returns nothing when it declines (no funds, no slot,
 				-- rate limit). Three in a row is a refusal, not a hiccup -- but do
-				-- not diagnose WHY from here (potassium-dev 5.4b).
+				-- not diagnose WHY from here (rodev 5.4b).
 				S.spin.fails = S.spin.fails + 1
 				log("spin declined #" .. tostring(S.spin.fails) .. " ok=" .. tostring(ok)
 					.. " result=" .. tostring(result))
@@ -3101,7 +3101,7 @@ connect(RunService.Heartbeat, function()
 		S.states.ShotPowerMultiplier = math.max(S.states.ShotPowerMultiplier, 1) * mult
 	end
 	-- Panel refresh at ~8 Hz, not per frame: the readouts are status text, and a
-	-- 60 Hz redraw of a dozen labels is cost for nothing (potassium-dev 5.4).
+	-- 60 Hz redraw of a dozen labels is cost for nothing (rodev 5.4).
 	local now = os.clock()
 	local traceInterval = S.traceShotUntil and now < S.traceShotUntil and 0.1 or 2
 	if now - (S.lastTrace or 0) >= traceInterval then

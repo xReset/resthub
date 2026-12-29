@@ -1,4 +1,4 @@
--- Illegal Soccer Hub v2026-10-30.1 (2026-09-09)
+-- Illegal Soccer Hub v2026-12-29.1 (2026-09-09)
 -- Rungs 3-5. Every feature edits a CLIENT-side table the game's own code reads;
 -- none constructs or fires a remote. The action command shape on the wire is
 -- unchanged -- only the values the client had already decided differ.
@@ -165,7 +165,7 @@
 --            .2 resolve r3st_ui.lua from the workspace root; ".." is sandboxed.
 --            .1 first build -- stamina, max power, charge mobility, box ESP.
 
-local BUILD_VERSION = "2026-10-30.1"
+local BUILD_VERSION = "2026-12-29.1"
 local EXPECTED_PLACE = 126987974021910
 local EXPECTED_GAME = 10155360168
 local GKEY = "__ILLEGALSOCCER"
@@ -209,7 +209,7 @@ local defaults = {
 	autoSprint = false,
 	boxEsp = false,
 	ballCham = false,
-	-- auto-dribble (F8). Boots OFF and OBSERVE, so the first session only
+	-- auto-dribble (F8). Default OFF and OBSERVE, so the first session only
 	-- measures: how often we see a tackle, how much lead we get, and whether the
 	-- predictor agrees with what actually happened.
 	autoDribble = false,

@@ -1,4 +1,4 @@
--- Shared Hub shell v2026-10-30.1 (2026-10-30)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 -- Dungeon Quest Reborn Hub v2026-09-02.25 (2026-09-02)
 -- Rungs 1-6. Server sees: normal ability calls while Auto Abilities is ON, a normal readyUp call
 -- while Auto Ready is ON, and our own character
@@ -10,7 +10,7 @@
 -- playerSpawn parts used by Fix Me).
 --
 -- EVERY toggle resumes exactly as the user left it. This overrides the usual boot-OFF rule for
--- rung 6 (potassium-dev §0.2b) on the user's explicit standing instruction 2026-08-26 ("make sure
+-- rung 6 (rodev §0.2b) on the user's explicit standing instruction 2026-08-26 ("make sure
 -- every feature autoloads"). The boot log names everything that came back armed; P disarms all.
 --
 -- LOUD FEATURES, know what they look like to a bystander:
@@ -74,7 +74,7 @@
 --   .7 telegraph overlay, run HUD, drop feed, boss integrity guard, auto-ready
 --   .1 mob ESP/chams, walkspeed
 
-local BUILD_VERSION = "2026-10-30.1"
+local BUILD_VERSION = "2026-12-29.1"
 local GKEY = "__DQR_HUB"
 
 -- hub.lua publishes __R3ST_HOST immediately before running us and clears it the
@@ -168,17 +168,16 @@ local function loadConfig()
 end
 -- Standing user instruction 2026-08-26: every feature autoloads, remote-firing ones included.
 loadConfig()
--- Recorded enforcement overrides the old resume instruction: Roblox logged
--- "Kicked by anti-cheat" after this feature resumed at 132 on 2026-09-02.
-settings.speed = false
--- potassium-dev §0.2b exception 2: a feature with recorded enforcement against it boots OFF until
+-- Speed resumes too (user, 2026-12-29), although Roblox logged "Kicked by anti-cheat" with it at 132
+-- on 2026-09-02.
+-- rodev §0.2b exception 2: a feature with recorded enforcement against it boots OFF until
 -- the user clears it. dashFlagged is set by the rubber-band detector, and only the user's own
 -- re-arm clears it, so this is removable evidence rather than a permanent opinion.
 if settings.dashFlagged then settings.dash = false end
 
 -- CONFIG_WRITER_BEGIN
 local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
-if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+if not ConfigKit then ConfigKit = loadfile("r3st_ui.lua")() end
 local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
 
         local snapshot = {}
@@ -785,7 +784,7 @@ local function dashTick(dt)
     end
     -- Fix Me, respawns and the game's own room transitions all move us deliberately; a correction
     -- read during that window would be a false positive that permanently flags a working feature
-    -- (potassium-dev §5.4b — never narrow a working path on an inference).
+    -- (rodev §5.4b — never narrow a working path on an inference).
     if now < state.dashIgnoreUntil then
         state.dashLastPos = root.Position
         state.dashLastDir = nil

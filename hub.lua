@@ -1,4 +1,7 @@
--- R3ST Hub v2026-12-27.3 (2026-12-27)
+-- R3ST Hub v2026-12-29.3 (2026-12-29)
+-- 2026-12-29.3: Voxel Wars gains chams, silent aim, recoil reduction and 1:1 scope sensitivity; no type warnings in editors.
+-- 2026-12-29.2: register Voxel Wars enemy, vehicle and mine markers and soft aim.
+-- 2026-12-29.1: Works in Wave: local Reload, and Admin waits for the game module instead of failing.
 -- 2026-12-27.3: Bad Business description names silent aim.
 -- 2026-12-27.2: register Bad Business enemy chams and soft aim.
 -- 2026-12-27.1: register PARKOUR Reborn speed, endless moves, perfect timing, grapple and optimal settings.
@@ -29,7 +32,8 @@
 -- Client UI shell. Re-inject safe; RightShift show/hide; K unload.
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
-local BUILD_VERSION = "2026-12-27.3"
+--!nocheck
+local BUILD_VERSION = "2026-12-29.3"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -423,6 +427,10 @@ local REGISTRY = {
 	{ id = "bad-business", moduleKey = "BadBusiness", name = "Bad Business [BETA]", cat = "Shooter",
 		placeId = 3233893879, gameId = 1168263273, file = "bad_business_hub.lua", embed = true,
 		gkey = "__BAD_BUSINESS_HUB", desc = "See enemies with names and health. Soft aim and silent aim.",
+	},
+	{ id = "voxel-wars", moduleKey = "VoxelWars", name = "Voxel Wars", cat = "Shooter",
+		placeId = 78884249003161, gameId = 10773416193, file = "voxel_wars_hub.lua", embed = true,
+		gkey = "__VOXEL_WARS_HUB", desc = "See enemies, vehicles and mines. Soft aim, silent aim and less recoil.",
 	},
 	{ id = "parkour-reborn", moduleKey = "ParkourReborn", name = "PARKOUR Reborn", cat = "Adventure",
 		placeId = 11639495622, gameId = 4126908979, file = "parkour_reborn_hub.lua", embed = true,
@@ -2560,8 +2568,8 @@ local function reloadHub()
 	end
 	return reloadResult("OK hub ready build " .. tostring(successor.build))
 end
--- Reload button: the whole Hub at its newest version. A PC with the Hub in Potassium's
--- Explorer folder runs those files. Everyone else gets the latest public release; the
+-- Reload button: the whole Hub at its newest version. A PC with the Hub installed locally
+-- runs those files (Wave cannot read ../scripts, so tools/ship.py leaves a marker file there). Everyone else gets the latest public release; the
 -- loader verifies it before it replaces anything, and this Hub stays if it cannot.
 local LOADER_URL = "https://raw.githubusercontent.com/xReset/resthub/main/loader.lua"
 function shared.reloadPressed(source, entry)
@@ -2577,7 +2585,7 @@ function shared.reloadLatest(source)
 	if source then source.Text = "Loading..." end
 	task.spawn(function()
 		local before, result = G[GKEY], nil
-		local own = pcall(readfile, "../scripts/hub.lua")
+		local own = pcall(readfile, "../scripts/hub.lua") or pcall(readfile, "r3st_local.txt")
 		if own or type(httpget) ~= "function" then
 			result = reloadHub()
 		else
@@ -2977,7 +2985,9 @@ if not activeEntry then
 	)
 end
 if state.autoOpen or handoffBoot then
+	shared.autoloading = os.clock()
 	shared.whenAllowed(function()
+		shared.autoloading = os.clock()
 		if not alive then return end
 		if activeEntry and activeEntry.embed and mountActiveGame then setPage(activeEntry.name) end
 		for id, mount in pairs(hostMounts) do
@@ -2988,6 +2998,7 @@ if state.autoOpen or handoffBoot then
 			end
 		end
 		if activeEntry and not activeEntry.embed then runModule(activeEntry, nil) end
+		shared.autoloading = nil
 	end)
 end
 if handoffBoot and activeEntry then state.selectedGame = activeEntry.name end
@@ -3002,6 +3013,8 @@ do
 	-- A copy that already runs only gets its page back.
 	if resident or (not handoffBoot and state.autoAdmin ~= false and not adminKicks) then
 		shared.whenAllowed(function()
+			-- Wave compiles off-thread, so the module autoload above can still hold the lock.
+			while alive and shared.autoloading and os.clock() - shared.autoloading < 30 do task.wait(0.1) end
 			if not alive then return end
 			local ok, err = mountAdmin(false)
 			if not ok then hubLog("warn", "admin autostart failed: " .. tostring(err)) end

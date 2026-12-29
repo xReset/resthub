@@ -1,7 +1,7 @@
--- Shared Hub shell v2026-10-30.1 (2026-10-30)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 -- Mafia Hub v2026-10-28.1 (2026-10-28)
 --
--- POSTURE (potassium-dev §5.6)
+-- POSTURE (rodev §5.6)
 --   Rung 1 for every intel feature: it reads client state the server already
 --   replicated to us. Rung 2 for the two visual features (ESP adornments we
 --   create under a cloned CoreGui folder, and a local Lighting write for night
@@ -42,7 +42,7 @@
 --   * No remote calls at all. gameService.votePlayer / mafia.onShoot etc. exist
 --     but are rung 6 and are the one thing here that could be narrated by a victim.
 --
--- ANTICHEAT (potassium-dev §0, anticheat_deep.txt)
+-- ANTICHEAT (rodev §0, anticheat_deep.txt)
 --   CLIENT INSPECTION 0 · LOG MONITORING 0 (both hits are React noise)
 --   ENFORCEMENT 2 -- 0555.lua:136 rateLimiter kicks on remote spam (we send none),
 --   0485.lua:25 admin ban. REPORTING 2 -- both are role text, not a report channel.
@@ -54,7 +54,7 @@
 --
 -- Changelog: .1 roster intel, state/identity ESP, round readout, local night vision.
 
-local BUILD_VERSION = "2026-10-30.1"
+local BUILD_VERSION = "2026-12-29.1"
 local GKEY = "__MAFIA_HUB"
 local EXPECTED_PLACE = 83705601973004
 local EXPECTED_GAME = 7497471789
@@ -107,7 +107,7 @@ do
 end
 -- CONFIG_WRITER_BEGIN
 local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
-if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+if not ConfigKit then ConfigKit = loadfile("r3st_ui.lua")() end
 local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
 
         local snapshot = cfg
@@ -264,7 +264,7 @@ end
 
 --========================================================================
 -- visuals: a plain Folder under cloned CoreGui. NEVER a ScreenGui --
--- a Highlight parented under one does not render (potassium-dev §5.4).
+-- a Highlight parented under one does not render (rodev §5.4).
 --========================================================================
 local visuals = Instance.new("Folder")
 visuals.Name = "MafiaIntel"
@@ -378,7 +378,7 @@ end
 -- shell
 --========================================================================
 -- HUB_UI_BEGIN
-local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+local Kit = HOST and HOST.ui or loadfile("r3st_ui.lua")()
 assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
 local Shell
 Shell = Kit.moduleShell({

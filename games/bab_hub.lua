@@ -1,10 +1,10 @@
--- Shared Hub shell v2026-12-24.1 (2026-12-24)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 ------------------------------------------------------------------------
 -- Build a Base RNG Hub v1.8.0 (2026-09-02) -- PlaceId 99108783264633
 --
 -- v1.8.0 mounts inside R3ST Hub and draws every control with r3st_ui.lua.
 -- Standalone injection keeps the same controls and lifecycle. RightShift is
--- owned by the hub while embedded; remote action toggles boot OFF; local reel preferences resume.
+-- owned by the hub while embedded; every saved toggle resumes.
 --
 -- v1.4.0 root-cause fix for BOTH broken features. Two executor facts,
 -- both proved by live probe on this client, invalidated every v1.2-v1.3
@@ -37,14 +37,14 @@
 -- Observe wraps always on. Game AutoRoll native. No print/warn. File log.
 -- Re-inject safe: self-teardown on load; RightShift = hide; K = unload.
 --
--- Posture (potassium-dev 5.7): rung 6, but only via the game's own client
+-- Posture (rodev 5.7): rung 6, but only via the game's own client
 -- function firing the game's own remote -- no new remote, no new payload.
 -- CLIENT INSPECTION 0 / LOG MONITORING 0 / REPORTING 0 (anticheat_deep.txt).
 -- Loud knob is swing rate: above ~7/s no legitimate client produces it, so
--- Overdrive and server-action toggles boot OFF. Local reel settings resume.
+-- lower the rate if a server acts on it. Every saved toggle resumes.
 ------------------------------------------------------------------------
 
-local BUILD_VERSION = "2026-12-24.1"
+local BUILD_VERSION = "2026-12-29.1"
 local EXPECTED_PLACE = 99108783264633
 local EXPECTED_GAME = 10253235584
 local GKEY = "__BUILD_A_BASE_RNG_HUB"
@@ -125,13 +125,11 @@ local function loadConfig()
     return true
 end
 loadConfig()
--- These settings can initiate server traffic; they need a new session choice.
-CFG.autoSwing, CFG.turbo, CFG.autoSkills, CFG.overdrive = false, false, false, false
 -- CONFIG_PERSISTENCE_END
 
 -- CONFIG_WRITER_BEGIN
 local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
-if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+if not ConfigKit then ConfigKit = loadfile("r3st_ui.lua")() end
 local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
 
         local snapshot = {}
@@ -1701,7 +1699,7 @@ local function pageWidth() return math.max(320, Shell.body.AbsoluteSize.X - 10) 
 		fmt = function(v) return string.format("%.0f/s", v) end,
 		tradeoff = "Above the native cap requires Overdrive and is visible to nearby players." })
 	W.toggle(combat, {
-		label = "Overdrive", key = "overdrive", desc = "Ignore the weapon cooldown; intentionally boots OFF",
+		label = "Overdrive", key = "overdrive", desc = "Ignore the weapon cooldown",
 		get = function() return CFG.overdrive end,
 		set = function(v)
 			CFG.overdrive = v and true or false
@@ -1831,7 +1829,7 @@ local function pageWidth() return math.max(320, Shell.body.AbsoluteSize.X - 10) 
 			S.stats.play, S.stats.waitEnd, S.stats.lastWaitMs, S.stats.errors))
 	end, true)
 	W.section(diagnostics, "Safety")
-	W.note(diagnostics, "Remote action toggles and Overdrive boot OFF every session; local reel preferences resume. Auto swing and skill/roll actions use the game's own client paths; server-visible calls remain rate-limited unless you explicitly disable the limit.")
+	W.note(diagnostics, "Every saved toggle resumes. Auto swing and skill/roll actions use the game's own client paths; server-visible calls remain rate-limited unless you explicitly disable the limit.")
 
 	for _, page in pairs(pages) do
 		page.CanvasSize = UDim2.fromOffset(0, W.height(page) + 12)

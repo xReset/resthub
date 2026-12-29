@@ -1,4 +1,4 @@
--- Shared Hub shell v2026-10-30.1 (2026-10-30)
+-- Shared Hub shell v2026-12-29.1 (2026-12-29)
 -- Overhang Hub v2026-09-02.4 (2026-09-02)
 -- Rungs 2-4. Grab assist resizes client grab sensors; local rods use the game's
 -- own predicted WorldPipe path and send no remote. Server sees resulting player motion only.
@@ -9,7 +9,7 @@
 --            .3 run shared-kit live painters so toggles animate after clicks.
 --            .2 preserve settled rods beyond the stock 40-second Debris cap.
 
-local BUILD_VERSION = "2026-10-30.1"
+local BUILD_VERSION = "2026-12-29.1"
 local EXPECTED_PLACE = 125633828844867
 local EXPECTED_GAME = 9878210988
 local GKEY = "__OVERHANG_HUB"
@@ -64,7 +64,7 @@ cfg.rodDuration = math.clamp(cfg.rodDuration, 15, 180)
 
 -- CONFIG_WRITER_BEGIN
 local ConfigKit = getgenv().__R3ST_HOST and getgenv().__R3ST_HOST.ui
-if not ConfigKit then ConfigKit = loadfile("../scripts/r3st_ui.lua")() end
+if not ConfigKit then ConfigKit = loadfile("r3st_ui.lua")() end
 local configOwner = ConfigKit.configWriter({delay = 0.5, write = function()
 
         local snapshot = cfg
@@ -273,7 +273,7 @@ connect(UserInputService.InputBegan, function(input, processed)
 end)
 
 -- HUB_UI_BEGIN
-local Kit = HOST and HOST.ui or loadfile("../scripts/r3st_ui.lua")()
+local Kit = HOST and HOST.ui or loadfile("r3st_ui.lua")()
 assert(Kit and Kit.SHELL_CONTRACT == "1", "R3ST shell contract mismatch")
 local Shell
 Shell = Kit.moduleShell({
