@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-29.4 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-30.1 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-29.4"
+local BUILD_VERSION = "2026-12-30.1"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -6035,7 +6035,8 @@ function Story.huntTick(root)
 	if Story.running() then
 		Story.wantRun = nil
 		-- Rares cannot be caught without plates: stop collecting boosts and make some.
-		if odds < 0.2 and Story.scrapWanted() > 0 and not Story.sinking() and not Story.seekSleeper() then
+		-- Not for a hidden passive: it looks with few plates too, and Job.refill leaves when they are gone.
+		if odds < 0.2 and not Story.sifting() and Story.scrapWanted() > 0 and not Story.sinking() and not Story.seekSleeper() then
 			for map, row in Story.farms() do
 				if map ~= Story.map() and row.scrap >= 10 and Story.travel(map, "out of plates") then return true end
 			end
@@ -6057,9 +6058,10 @@ function Story.huntTick(root)
 	if rare and odds < 0.85 and not seek and Story.farm(root) then S.goal = "Rare hunt: plates first"; Story.wantRun = nil; return true end
 	if short and Story.earn(root) then S.goal = "Rare hunt: credits for plates"; Story.wantRun = nil; return true end
 	if stage.need then
-		-- The cards of a run make hidden passives more common, and its fights follow each other faster.
+		-- The cards of a run make hidden passives more common, and its fights follow each other faster. No plates is no reason to
+		-- stay out: this asked for 3, and with one or two left (too many for Job.refill) no run ever began (session 1E7E40DB, 2026-12-30).
 		local map = Story.map()
-		local run = Story.sifting() and stage.kind == "Catch" and stage.need.routes[map] and Story.canRun(map) and Story.plates() >= 3
+		local run = Story.sifting() and stage.kind == "Catch" and stage.need.routes[map] and Story.canRun(map)
 		if run and partyHealth() < 75 then
 			if now > (S.healHold or 0) then S.healing = true end
 			run = false
@@ -6067,6 +6069,10 @@ function Story.huntTick(root)
 		local busy = Story.fillAlbum(root, stage.need)
 		-- Plates are being farmed: a run now would only be left again.
 		Story.wantRun = run and not string.find(S.goal or "", "^Plates first") and map or nil
+		if Story.sifting() then
+			local why = Story.wantRun and "wanted" or not Story.canRun(map) and "not possible on " .. tostring(map) or partyHealth() < 75 and "after healing" or S.goal
+			if why ~= Story.runWhy then Story.runWhy = why; Log.info(string.format("survival run %s, plates=%d plain=%d", tostring(why), Story.plates(), Story.plain())) end
+		end
 		return busy
 	end
 	-- Live 23:08 a run begun at 30% met the Legendary, threw all 17 plates and lost it.
