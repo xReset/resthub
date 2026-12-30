@@ -1,4 +1,8 @@
--- R3ST Shaders v2026-12-30.1 (2026-12-30)
+-- R3ST Shaders v2026-12-30.2 (2026-12-30)
+-- 2026-12-30.2: bright instead of grey. Clear air no longer darkens the distance, contrast turns around the brightness the picture really has,
+--   dark games open up much further, corners stay light. New sun rays taken from the picture itself, so trees and other meshes cut them.
+--   Sunlit places get warm light, a blue sky stays blue. Beams traced through the air only on Ultra and Max: less GPU time.
+--   Roblox effects: no grey haze in clear weather, stronger rays and glow.
 -- 2026-12-30.1: no more blinking on meshes, thin things and skylines, in every game: guessed surfaces fade and settle over time, reflections
 --   remember the last frames, a camera jump starts clean, attack effects and debris are left out, NPCs count as characters, a finer map.
 --   Stronger light, shade, reflections, sun beams, glow and colour.
@@ -33,7 +37,7 @@
 --     3. every pixel picks the box or the raycast plane that fits it. That gives position, normal and material.
 --   Rays from there give bounce light, soft occlusion, reflections and light shafts. It runs in software on any GPU; no DXR.
 --!nocheck
-local BUILD_VERSION = "2026-12-30.1"
+local BUILD_VERSION = "2026-12-30.2"
 local GKEY = "__SHADERS"
 local G = getgenv()
 if type(G[GKEY]) == "table" and type(G[GKEY].destroy) == "function" then pcall(G[GKEY].destroy) end
@@ -167,12 +171,12 @@ local function setOwnGame(own)
 end
 -- exposure, contrast, saturation, warmth | shadow tint, lift | highlight tint, glow | vignette, grain
 local LOOKS = {
-	Natural = { 0.06, 1.22, 1.20, 0.05, { 0.96, 1.00, 1.05 }, 0.000, { 1.03, 1.00, 0.97 }, 0.60, 0.12, 0 },
-	Cinematic = { 0.02, 1.26, 1.04, 0.08, { 0.86, 1.00, 1.12 }, 0.004, { 1.08, 1.00, 0.90 }, 0.80, 0.42, 0.25 },
-	Vivid = { 0.10, 1.20, 1.42, 0.00, { 0.98, 1.00, 1.04 }, 0.000, { 1.02, 1.01, 0.99 }, 0.70, 0.10, 0 },
-	Golden = { 0.08, 1.16, 1.18, 0.40, { 1.00, 0.95, 0.98 }, 0.004, { 1.14, 1.02, 0.84 }, 0.95, 0.24, 0 },
-	Moody = { -0.16, 1.20, 0.72, -0.10, { 0.88, 0.98, 1.10 }, 0.002, { 1.00, 1.00, 1.00 }, 0.60, 0.50, 0.35 },
-	Dream = { 0.12, 0.94, 1.12, 0.08, { 1.05, 0.96, 1.10 }, 0.020, { 1.08, 0.99, 1.04 }, 1.50, 0.20, 0 },
+	Natural = { 0.08, 1.20, 1.24, 0.04, { 0.97, 1.00, 1.05 }, 0.000, { 1.03, 1.00, 0.97 }, 0.75, 0.03, 0 },
+	Cinematic = { 0.05, 1.26, 1.08, 0.08, { 0.86, 1.00, 1.12 }, 0.002, { 1.08, 1.00, 0.90 }, 0.95, 0.24, 0.25 },
+	Vivid = { 0.14, 1.22, 1.46, 0.00, { 0.98, 1.00, 1.04 }, 0.000, { 1.02, 1.01, 0.99 }, 0.90, 0.02, 0 },
+	Golden = { 0.12, 1.18, 1.22, 0.40, { 1.00, 0.95, 0.98 }, 0.002, { 1.14, 1.02, 0.84 }, 1.15, 0.10, 0 },
+	Moody = { -0.14, 1.20, 0.76, -0.10, { 0.88, 0.98, 1.10 }, 0.002, { 1.00, 1.00, 1.00 }, 0.70, 0.36, 0.35 },
+	Dream = { 0.14, 0.98, 1.16, 0.08, { 1.05, 0.96, 1.10 }, 0.010, { 1.08, 0.99, 1.04 }, 1.60, 0.08, 0 },
 }
 local LOOK_TEXT = {
 	Natural = "The game, cleaner and lit better", Cinematic = "Film colours, deep contrast",
@@ -479,11 +483,11 @@ HLSL.shafts = [==[
 float4 effect(float2 uv){
 	Surf s = loadSurf(uv); float3 d = viewRay(uv); float far0 = min(s.dist, 320.0); int steps = clamp((int)Fog.w, 4, 32); float dt = far0 / steps;
 	uint2 q = (uint2)(uv * floor(Rt.xy * 0.25)) & 3u; float jit = (float)((q.x * 5u + q.y * 11u + (q.x ^ q.y) * 2u) & 15u) / 16.0 + 0.03; float mu = dot(d, SunD.xyz);
-	float phase = 0.09 * (1.0 - 0.5776) / pow(max(1.0 + 0.5776 - 1.52 * mu, 1e-3), 1.5) + 0.05 * saturate(Fog.z * 2.5); float3 sum = 0.0; float tr = 1.0; Hit h;
+	float phase = 0.20 * (1.0 - 0.5776) / pow(max(1.0 + 0.5776 - 1.52 * mu, 1e-3), 1.5) + 0.05 * saturate(Fog.z * 2.5); float3 sum = 0.0; float tr = 1.0; Hit h;
 	[loop] for (int i = 0; i < steps; i++){ float t = (i + jit) * dt; float3 p = CamP.xyz + d * t;
 		float dens = Fog.x * lerp(1.0, exp(-max(p.y - Fog.y, 0.0) * 0.035) * 1.6, 0.7) * smoothstep(0.0, 170.0, t + 160.0 * saturate(Fog.z * 2.5)) + Fog.z * 0.0009; float vis = 0.0;
 		if (SunD.w > 0.02) vis = traceScene(p, SunD.xyz, 220.0, true, false, h) ? 0.0 : 1.0;
-		float3 li = SunC.rgb * SunD.w * vis * phase * (1.0 + Fog.z * 2.6) + lerp(SkyH.rgb, SkyT.rgb, 0.25) * (0.16 * smoothstep(20.0, 200.0, t) + 0.55 * saturate(Fog.z * 2.5));
+		float3 li = SunC.rgb * SunD.w * vis * phase * (1.0 + Fog.z * 2.6) + lerp(SkyH.rgb, SkyT.rgb, 0.25) * 0.62 * saturate(Fog.z * 2.5);
 		float a = exp(-dens * dt); sum += li * tr * (1.0 - a) * lerp(0.9, 1.6, saturate(Fog.z * 2.5)); tr *= a; }
 	return min(max(float4(sum, tr), 0.0), 16.0); }
 ]==]
@@ -493,6 +497,18 @@ float4 effect(float2 uv){ uint w, h; Beams.GetDimensions(w, h); int2 size = int2
 	[loop] for (int y = -1; y <= 2; y++) [loop] for (int x = -1; x <= 2; x++){ int2 c = clamp(p + int2(x, y), 0, size - 1); float far0 = min(loadSurf((c + 0.5) / size).dist, 320.0);
 		float a = exp(-abs(far0 - here) / (0.5 + here * 0.12)) + 0.0005; sum += Beams.Load(int3(c, 0)) * a; k += a; }
 	return sum / k; }
+]==]
+-- Sun rays from the picture: bright sky near the sun, smeared away from it. What stands in front cuts them, whatever it is made of.
+-- First 10 small steps, then 14 large ones that each cover what the small ones smoothed: 140 samples for 24, and no noise. x = light.
+HLSL.rays = [==[
+float seen(float2 at){ at = clamp(at, 0.002, 0.998); float2 q = (at - Sun2.xy) * float2(CamR.w, 1.0); float near = exp(-dot(q, q) * 14.0); if (near < 0.004) return 0.0;
+	float y = luma(toLin(Scene.SampleLevel(SceneSampler, at, 0).rgb)); return near * Mask.SampleLevel(MaskSampler, at, 0).x * smoothstep(0.30, 1.0, y / max(luma(SkyH.rgb), 0.02)); }
+float4 effect(float2 uv){ float2 to = (Sun2.xy - uv) / 14.0; float sum = 0.0; [loop] for (int i = 0; i < 10; i++) sum += seen(uv + to * (i / 10.0)); return float4(sum / 10.0, 0, 0, 1); }
+]==]
+HLSL.raysoft = [==[
+float4 effect(float2 uv){ float2 to = Sun2.xy - uv; float sum = 0.0, w = 1.0, all0 = 0.0;
+	[loop] for (int i = 0; i < 14; i++){ sum += Beams.SampleLevel(BeamsSampler, saturate(uv + to * (i / 14.0)), 0).x * w; all0 += w; w *= 0.96; }
+	return float4(sum / all0 * exp(-length(to * float2(CamR.w, 1.0)) * 1.0), 0, 0, 1); }
 ]==]
 -- Rain and snow stop under a roof. One answer per rain layer, small and smooth.
 HLSL.roof = [==[
@@ -585,7 +601,10 @@ float4 effect(float2 uv0){
 		c = sum / w; } }
 	float3 lin = toLin(c); float here = log2(luma(lin) + 0.002); float m = max(lin.r, max(lin.g, lin.b)); lin /= max(1.0 - 0.8 * m, 0.2); // open up the highlights, closed again below
 	float sk = s.guess > 0.5 ? smoothstep(0.1, 0.9, Mask.SampleLevel(MaskSampler, uv, 0).x) : s.sky, tr = trust(uv, s);
-	float4 tone = soft(Tone, ToneSampler, uv); float around = lerp(tone.y < 0.02 ? here : tone.x / max(tone.y, 1e-3), tone.w < 0.02 ? here : tone.z / max(tone.w, 1e-3), sk);
+	float4 tone = soft(Tone, ToneSampler, uv);
+	// At a skyline the picture decides, not the samples: is this pixel as bright as the sky here, or as the ground? For every pixel, or it blinks.
+	[branch] if (min(tone.y, tone.w) > 0.02){ float a = tone.x / tone.y, b = tone.z / tone.w; float says = smoothstep(0.15, 0.85, (here - a) / (abs(b - a) < 0.01 ? 0.01 : b - a)); sk = lerp(sk, says, smoothstep(0.5, 1.6, abs(b - a)) * smoothstep(0.02, 0.25, min(tone.y, tone.w))); if (s.guess > 0.5) tr *= 1.0 - sk; }
+	float around = lerp(tone.y < 0.02 ? here : tone.x / max(tone.y, 1e-3), tone.w < 0.02 ? here : tone.z / max(tone.w, 1e-3), sk);
 	[branch] if (s.sky < 0.5){
 		float hid = 0.0, l = luma(lin); float3 alb = lin / (l + Srf.z); alb /= max(1.0, max(alb.r, max(alb.g, alb.b)));
 		float4 li = float4(0, 0, 0, 1), r = 0.0; if (Amt.x + Amt.y > 0.001) join(uv, s, li, r);
@@ -604,10 +623,13 @@ float4 effect(float2 uv0){
 	else [branch] if (SunC.w > 0.01 && d.y > 0.0) lin += stars(d, t) * SunC.w * smoothstep(0.0, 0.25, d.y) * saturate(1.0 - luma(lin) * 8.0);
 	// Local exposure: dark places open up, bright ones keep their colour, texture stands out against its surroundings.
 	float toGoal = Ada.y - around; lin *= exp2(clamp(toGoal * Ada.w * (toGoal > 0.0 ? 1.0 : 0.45) * lerp(1.0, 0.3, sk) + clamp(here - around, -2.0, 2.0) * Ada.z, -1.0, 1.2));
+	// Sunlight against shade: what stands out bright gets the sun's colour, what lies in shade stays a little cooler.
+	{ float sunny = smoothstep(-0.2, 1.3, here - around); float k = Srf.w * (1.0 - sk); lin *= 1.0 + k * lerp(float3(-0.03, 0.0, 0.05), SunC.rgb, sunny); }
 	[branch] if (s.sky > 0.5 && Wy2.z > 0.01) lin = lerp(lin, clouds(d), Wy2.z * smoothstep(-0.12, 0.02, d.y));
-	float4 v = float4(0, 0, 0, 1); [branch] if (Amt.z > 0.5){ [branch] if (Fog.z > 0.02) v = joinFog(uv, s); else v = Fogg.SampleLevel(FoggSampler, uv, 0); } /* thin haze has no edges to protect */ float keepSky = lerp(v.a, lerp(1.0, v.a, 0.75), sk); lin = lin * keepSky + v.rgb * lerp(1.0, lerp(0.12, 1.0, saturate(Wy2.z * 2.0)), sk);
-	float3 glow = Bloom.SampleLevel(BloomSampler, uv, 0).rgb; lin += glow * Gr2.w * 0.60;
-	if (Sun2.z > 0.001){ float2 q = (uv - Sun2.xy) * float2(CamR.w, 1.0); float r = length(q); float3 fl = SunC.rgb * (0.10 * exp(-r * 5.0) + 0.05 * exp(-abs(q.y) * 90.0) * exp(-abs(q.x) * 2.2)); float2 g = uv - 0.5, k2 = (0.5 - Sun2.xy);
+	float4 v = float4(0, 0, 0, 1); [branch] if (Amt.z > 0.5){ [branch] if (Fog.z > 0.02) v = joinFog(uv, s); else v = Fogg.SampleLevel(FoggSampler, uv, 0); } /* thin haze has no edges to protect */ float keepSky = lerp(v.a, lerp(1.0, v.a, 0.75), sk); keepSky = lerp(1.0, keepSky, saturate(Fog.z * 5.0)); /* clear air takes no light away, or the distance turns grey */ lin = lin * keepSky + v.rgb * lerp(1.0, lerp(0.12, 1.0, saturate(Wy2.z * 2.0)), sk);
+	float3 glow = Bloom.SampleLevel(BloomSampler, uv, 0).rgb; lin += glow * Gr2.w * 0.72;
+	[branch] if (Sun2.w > 0.001) lin += lerp(luma(SunC.rgb), SunC.rgb, 0.7) * Sun2.w * Rays.SampleLevel(RaysSampler, uv, 0).x;
+	if (Sun2.z > 0.001){ float2 q = (uv - Sun2.xy) * float2(CamR.w, 1.0); float r = length(q); float3 fl = SunC.rgb * (0.26 * exp(-r * 6.0) + 0.05 * exp(-abs(q.y) * 90.0) * exp(-abs(q.x) * 2.2)); float2 g = uv - 0.5, k2 = (0.5 - Sun2.xy);
 		[unroll] for (int i = 0; i < 3; i++){ float2 z = (g - k2 * (0.35 + i * 0.42)) * float2(CamR.w, 1.0); float rr = 0.018 + 0.016 * i; fl += SunC.rgb * float3(0.6 + 0.2 * i, 0.8, 1.1 - 0.2 * i) * smoothstep(rr, rr * 0.6, length(z)) * 0.022; }
 		lin += fl * Sun2.z; }
 	[branch] if (Wx.x + Wx.y > 0.005){ float2 ab = Fall.SampleLevel(FallSampler, uv, 0).xy; float3 air = SkyH.rgb * 0.8 + SunC.rgb * SunD.w * 0.16 + 0.05; lin = lerp(lin, air * 1.25, saturate(ab.x)); lin = lerp(lin, air * 0.9 + 0.55, saturate(ab.y)); }
@@ -616,7 +638,8 @@ float4 effect(float2 uv0){
 	lin *= 1.0 - Wy2.y * lerp(0.75, 1.0, sk); lin += lin * Wy2.x * 2.6 + Wy2.x * float3(0.03, 0.035, 0.05);
 	float air = lerp(1.0, 0.35, sk); lin *= exp2(Gr0.x) * float3(1.0 + 0.22 * Gr0.w * air, 1.0 + 0.02 * Gr0.w * air, 1.0 - 0.24 * Gr0.w * air); // a warm look must not turn a blue sky green
 	m = max(lin.r, max(lin.g, lin.b)); lin /= 1.0 + 0.8 * m; // exact inverse of the step above
-	float3 g = toSrgb(lin); g = saturate(g + Gr1.w * (1.0 - g)); /* S curve through this game's own middle */ { float p = Ada.x, q = max(1.0 + (Gr0.y - 1.0) * 1.5, 0.3), k = pow(p / (1.0 - p), q - 1.0); float3 up = pow(max(g, 1e-4), q), dn = pow(max(1.0 - g, 0.0), q); g = up / (up + dn * k); } float y = luma(g); float sat = max(g.r, max(g.g, g.b)) - min(g.r, min(g.g, g.b));
+	float3 g = toSrgb(lin); g = saturate(g + Gr1.w * (1.0 - g)); /* S curve through this game's own middle. Bent per channel it turns blue skies green, so part of it only scales brightness. */ { float p = Ada.x, q = max(1.0 + (Gr0.y - 1.0) * 1.5, 0.3), k = pow(p / (1.0 - p), q - 1.0); float4 v0 = float4(g, luma(g)); float4 up = pow(max(v0, 1e-4), q), dn = pow(max(1.0 - v0, 0.0), q); up = up / (up + dn * k);
+		float3 same = g * (up.w / max(v0.w, 1e-3)); same /= max(1.0, max(same.r, max(same.g, same.b))); g = lerp(up.rgb, same, lerp(0.35, 0.85, sk)); } float y = luma(g); float sat = max(g.r, max(g.g, g.b)) - min(g.r, min(g.g, g.b));
 	g = lerp(y, g, Gr0.z * lerp(1.0, 0.88, sat * step(1.0, Gr0.z))); g *= lerp(1.0, lerp(Gr1.rgb, Gr2.rgb, smoothstep(0.05, 0.75, y)), air);
 	float2 e = (uv0 - 0.5) * float2(1.0, 0.85); g *= 1.0 - Gr3.y * smoothstep(0.12, 0.62, dot(e, e) * 1.6);
 	g += (h12(uv0 * Rt.xy + frac(t) * 311.0) - 0.5) * (Gr3.z * 0.045 + 1.0 / 255.0);
@@ -631,7 +654,7 @@ local state = {
 	rain = 0, snow = 0, fog = 0, wind = 0.1, storm = 0, dim = 0, wet = 0, cover = 0, flash = 0,
 	seen = "Clear", weatherNow = "Clear", time = 0, moved = true,
 }
-local sun = { dir = Vector3.yAxis, power = 0, colour = { 1, 1, 1 }, top = { 0.2, 0.4, 0.8 }, low = { 0.6, 0.7, 0.8 } }
+local sun = { dir = Vector3.yAxis, power = 0, beam = 0, colour = { 1, 1, 1 }, top = { 0.2, 0.4, 0.8 }, low = { 0.6, 0.7, 0.8 } }
 local connections = {}
 local function connect(signal, fn)
 	local connection = signal:Connect(fn)
@@ -826,14 +849,14 @@ local function stepTune()
 	end
 	-- Half of what the game usually is and half of here: a cave in a bright game stays a cave.
 	local mean = known and mix(sense.usual, sense.mean, 0.6) or -3
-	tune.light = known and clamp((-3 - mean) * 0.16, -0.18, 0.42) or 0
+	tune.light = known and clamp((-2.8 - mean) * 0.28, -0.16, sun.night and 0.7 or 1.1) or 0
 	if tune.light > 0 then tune.light *= 1 - clamp((sense.bright - 0.04) * 4, 0, 0.8) end -- lamps and white walls must not burn out
 	tune.contrast = known and clamp((1.5 - sense.spread) * 0.12, -0.08, 0.14) - clamp((sense.dark - 0.2) * 0.25, 0, 0.12) or 0
 	if tune.contrast > 0 then tune.contrast *= 1 - clamp(own.contrast * 3, 0, 1) end
 	tune.colour = known and clamp((0.42 - sense.vivid) * 0.30, -0.10, 0.12) or 0
 	if tune.colour > 0 then tune.colour *= 1 - clamp(math.abs(own.colour) * 4, 0, 1) end -- a game that is grey on purpose stays grey
 	tune.glow = (1 - 0.65 * own.glow) * (1 - clamp((sense.bright - 0.08) * 2.5, 0, 0.5))
-	tune.rays = 1 - 0.75 * own.rays
+	tune.rays = 1 - 0.35 * own.rays
 	-- Busy textures get grainy from relief and sharpening, plain ones do not.
 	local busy = smooth(0.045, 0.11, sense.busy)
 	tune.relief, tune.sharp = 1 - 0.55 * busy, 1 - 0.5 * busy
@@ -846,7 +869,7 @@ local function adaptText()
 	if tune.contrast > 0.03 then did[#did + 1] = "adds contrast" elseif tune.contrast < -0.03 then did[#did + 1] = "keeps shadows readable" end
 	if tune.colour > 0.03 then did[#did + 1] = "adds colour" elseif tune.colour < -0.03 then did[#did + 1] = "calms the colours" end
 	if tune.glow < 0.8 then did[#did + 1] = sense.own.glow > 0.3 and "less glow, the game has its own" or "less glow" end
-	if tune.rays < 0.8 then did[#did + 1] = "fewer sun beams, the game has its own" end
+	if tune.rays < 0.75 then did[#did + 1] = "fewer sun beams, the game has its own" end
 	if tune.relief < 0.8 then did[#did + 1] = "softer detail on busy textures" end
 	if state.mode == "gpu" and not sense.known then return "Measuring this game." end
 	return #did == 0 and "This game needs no correction." or "Here: " .. table.concat(did, ", ") .. "."
@@ -884,6 +907,8 @@ local function stepLight()
 		sun.dir, sun.power = Lighting:GetMoonDirection(), 0.20 * cloudy * smooth(-0.03, -0.16, high)
 		sun.colour[1], sun.colour[2], sun.colour[3] = 0.55, 0.70, 1.0
 	end
+	-- Rays are strongest while the sun is low, when its light on the ground is already weak.
+	sun.beam = sun.night and sun.power * 0.9 or smooth(-0.05, 0.03, high) * cloudy * (0.65 + 0.35 * gold)
 	if sun.dir.Y < 0.01 then sun.power = 0 end
 	local grey = (1 - cloudy) ^ 0.6
 	local function sky(out, r, g, b)
@@ -1124,6 +1149,8 @@ local PASSES = {
 	{ "reflsoft", { "common", "surf", "wet", "reflsoft" }, "Refs", { Light = "RAcc", GBuf = "GBuf" }, on = "reflections" },
 	{ "shafts", { "common", "trace", "surf", "shafts" }, "Fogg", { GBuf = "GBuf", Boxes = "Boxes", Nodes = "Nodes", Movers = "Movers" } },
 	{ "fogblur", { "common", "surf", "fogblur" }, "Fogs", { Beams = "Fogg", GBuf = "GBuf" } },
+	{ "rays", { "common", "rays" }, "Rays", { Scene = "Scene", Mask = "Mask" }, on = "rays" },
+	{ "raysoft", { "common", "raysoft" }, "Rayb", { Beams = "Rays" }, on = "rays" },
 	{ "roof", { "common", "trace", "roof" }, "Roof", { Boxes = "Boxes", Nodes = "Nodes", Movers = "Movers" }, on = "falling" },
 	{ "fall", { "common", "surf", "fall" }, "Fall", { GBuf = "GBuf", Roof = "Roof" }, on = "falling" },
 	{ "tone1", { "common", "tone" }, "Tone1", { Scene = "Scene", GBuf = "GBuf" } },
@@ -1136,12 +1163,12 @@ local PASSES = {
 	{ "down4", { "down" }, "Glow4", { Glow = "Glow3" }, on = "glow" },
 	{ "down5", { "down" }, "Glow5", { Glow = "Glow4" }, on = "glow" },
 	{ "bloom", { "soft", "bloom" }, "Bloom", { Glow1 = "Glow1", Glow2 = "Glow2", Glow3 = "Glow3", Glow4 = "Glow4", Glow5 = "Glow5" }, on = "glow" },
-	{ "final", { "common", "surf", "trust", "soft", "final" }, nil, { Mask = "Mask", Scene = "Scene", GBuf = "GBuf", Lit = "BlurC", Refl = "Refs", Fogg = "Fogs",
+	{ "final", { "common", "surf", "trust", "soft", "final" }, nil, { Mask = "Mask", Scene = "Scene", GBuf = "GBuf", Lit = "BlurC", Refl = "Refs", Fogg = "Fogs", Rays = "Rayb",
 		Bloom = "Bloom", Fall = "Fall", Tone = "Tone" } },
 }
 -- Size: "full", "trace" (follows the quality setting), or a divider of the full picture.
 local TARGETS = { Scene = "full", GBuf = "geometry", Raw = "trace", Acc = "trace", Past = "trace", BlurA = "trace", BlurB = "trace", BlurC = "trace",
-	Refl = "trace", Refs = "trace", RAcc = "trace", RPast = "trace", Mask = 3, PMask = 3, Fogg = 4, Fogs = 4, Roof = 4, Bloom = 4, Glow1 = 4, Glow2 = 8, Glow3 = 16, Glow4 = 32, Glow5 = 64, Tone1 = 8, Tone2 = 16, Tone3 = 32, Tone = 16, Fall = 2, Meter = "meter", Cells = "cells", Shift = "cells" }
+	Refl = "trace", Refs = "trace", RAcc = "trace", RPast = "trace", Mask = 3, PMask = 3, Fogg = 4, Fogs = 4, Rays = 4, Rayb = 4, Roof = 4, Bloom = 4, Glow1 = 4, Glow2 = 8, Glow3 = 16, Glow4 = 32, Glow5 = 64, Tone1 = 8, Tone2 = 16, Tone3 = 32, Tone = 16, Fall = 2, Meter = "meter", Cells = "cells", Shift = "cells" }
 -- Passes that remember the last frame. Without them (engine.plain) the picture is only a little grainier.
 local MEMORY = { history = true, keep = true, reflhistory = true, reflkeep = true, maskkeep = true }
 local PLAIN = { Acc = "Raw", RAcc = "Refl" }
@@ -1753,8 +1780,14 @@ local function stepGpu(engine, dt)
 	local sunX, sunY, inView = projectSun(cf, tall, aspect)
 	engine.flare = toward(engine.flare, inView and engine.sunClear and sun.power or 0, dt, 0.12)
 
-	local shaftsOn = CFG.shafts or state.fog > 0.01
-	setU("Fog", (CFG.shafts and 0.00085 or 0) * sense.haze * tune.rays * CFG.shaftAmount / 100 + state.fog * 0.0060, engine.floor, state.fog, quality[4])
+	-- Rays need the sun in front of the camera, not in the picture: they fade out while it leaves.
+	local reach = max(math.abs(sunX - 0.5), math.abs(sunY - 0.5))
+	local ahead = sun.dir:Dot(cf.LookVector) > 0.05 and 1 - smooth(0.55, 1.05, reach) or 0
+	engine.rays = CFG.shafts and 1.5 * (sense.known and clamp(2 ^ (sense.usual + 2.9), 0.10, 1) or 0.7) * sun.beam * ahead * tune.rays * (sense.disc and 1 or 0.4) * CFG.shaftAmount / 100 or 0
+	-- Beams traced through the air cost a lot and show little without fog, so only the two best qualities have them in clear weather.
+	local traced = CFG.shafts and quality[4] >= 18
+	local shaftsOn = traced or state.fog > 0.01
+	setU("Fog", (traced and 0.00085 or 0) * sense.haze * tune.rays * CFG.shaftAmount / 100 + state.fog * 0.0060, engine.floor, state.fog, quality[4])
 	local calm = (1 - 0.35 * smooth(1.2, 4, engine.pace)) * smooth(0, 1, engine.settled)
 	setU("Amt", CFG.light and CFG.lightAmount / 100 * calm or 0, CFG.reflections and CFG.reflectAmount / 100 * calm or 0, shaftsOn and 1 or 0, 0)
 	setU("Wy", state.cover, CFG.lensDrops and min(state.rain * weather, 1) or 0, CFG.wetGround and 1 or 0, state.wind)
@@ -1766,20 +1799,23 @@ local function stepGpu(engine, dt)
 	local ev, contrast, colour = tune.light, tune.contrast, tune.colour
 	local detail = CFG.detail / 100 * tune.relief
 	local usual = on and mix(sense.usual, sense.mean, 0.6) or -3
-	setU("Ada", on and clamp((2 ^ (sense.mean + 0.6)) ^ (1 / 2.2), 0.16, 0.5) or 0.42, on and clamp(mix(-2.9, usual, 0.45), -5.2, -2.2) or -3, 0.30 * detail, (on and 0.26 or 0.12) + 0.22 * overcast)
+	local goal, pull = on and clamp(mix(-2.7, usual, 0.45), -5, -2.2) or -3, (on and 0.32 or 0.12) + 0.22 * overcast
+	-- Contrast turns around where the average ends up after all lifting. A middle above it would darken the whole picture.
+	local lands = sense.mean + ev + look[1] + clamp((goal - sense.mean) * pull, -1, 1.2)
+	setU("Ada", on and clamp((2 ^ lands) ^ (1 / 2.2) * 0.95, 0.10, 0.5) or 0.36, goal, 0.30 * detail, pull)
 	local rush = (1 - 0.5 * smooth(1.2, 4, engine.pace)) * smooth(0, 1, engine.settled) -- at a sprint the detail is unseen and its errors are not
-	setU("Srf", 1.5 * detail * rush, (CFG.light and 0.9 or 0) * (1 - overcast) * smooth(0, 1, engine.settled), on and clamp(2 ^ sense.mean, 0.012, 0.12) or 0.12, 0)
+	setU("Srf", 1.5 * detail * rush, (CFG.light and 0.9 or 0) * (1 - overcast) * smooth(0, 1, engine.settled), on and clamp(2 ^ sense.mean, 0.012, 0.12) or 0.12, 0.30 * min(sun.power * 1.4, 1) * (sun.night and 0 or 1) * (1 - overcast))
 	setU("Blm", on and clamp(2 ^ (sense.mean + 2.7), 0.16, 0.92) or 0.55, sun.night and 1.4 or clamp(1.1 - 2 ^ (sense.mean + 0.6) * 0.8, 0.45, 1), 0, 0)
 	setU("Gr0", look[1] + CFG.brightness / 100 + ev, (look[2] + contrast) * (1 + CFG.contrast / 125), (look[3] + colour) * (1 + CFG.colour / 60), look[4] + CFG.warmth / 60)
 	setU("Gr1", look[5][1], look[5][2], look[5][3], look[6])
 	setU("Gr2", look[7][1], look[7][2], look[7][3], look[8] * CFG.glow / 50 * tune.glow)
 	setU("Gr3", CFG.driverSharpen and 0 or CFG.sharpness / 100 * tune.sharp, look[9], CFG.grain and 1 or look[10], CFG.focus and 1 or 0)
 	setU("Mix", state.fade * CFG.strength / 100, CFG.compare and 1 or 0, engine.focus, 0)
-	setU("Sun2", sunX, sunY, engine.flare, 0)
+	setU("Sun2", sunX, sunY, engine.flare, engine.rays)
 
 	for index, pass in ipairs(engine.passes) do
 		local shader, wanted = pass.shader, true
-		if pass.on == "glow" then wanted = CFG.glow > 0 elseif pass.on == "falling" then wanted = state.rain + state.snow > 0.001 elseif pass.on then wanted = CFG[pass.on] end
+		if pass.on == "glow" then wanted = CFG.glow > 0 elseif pass.on == "rays" then wanted = engine.rays > 0.001 elseif pass.on == "falling" then wanted = state.rain + state.snow > 0.001 elseif pass.on then wanted = CFG[pass.on] end
 		if pass.name == "meter" then
 			wanted = CFG.adapt and (engine.metering or state.time > engine.meterAt - 0.12)
 		elseif pass.name == "follow" then
@@ -1856,7 +1892,7 @@ local function newGpu()
 	local engine = {
 		all = {}, res = {}, passes = {}, speed = 1, speedAt = 1, slow = 0, quick = 0, patience = 8, lock = 60, lockUntil = 0, queue = {}, swept = 0, jumpAt = -10, jumps = 0, settled = 1, waiting = false, freshFor = 0, frame = 0, cursor = 0, tick = 0, cast = 0, builds = 0, late = 0, reports = 0, reportAt = 0, castTick = 0, checked = 0, sentAt = -1, meterAt = 0, hidden = {}, known = {}, stamps = {}, reach = {}, pace = 0, trail = 0, owners = {}, at = {}, half = {},
 		sizes = 0, awake = 0, held = 0, stalls = 0, stallAt = 0, began = os.clock(),
-		plain = state.plain, live = 0, cpu = 0, lookAt = 0, checkAt = 0, focus = 60, focusGoal = 60, flare = 0, first = true, building = "Getting ready",
+		plain = state.plain, live = 0, cpu = 0, lookAt = 0, checkAt = 0, focus = 60, focusGoal = 60, flare = 0, rays = 0, first = true, building = "Getting ready",
 	}
 	if guard.crashes > 0 then engine.speed, engine.speedAt = 0.5, 4 end -- after a crash, start small and grow
 	local quality = QUALITY[CFG.quality]
@@ -1878,8 +1914,9 @@ function destroyNative()
 	for _, object in pairs(old.objects) do pcall(function() object:Destroy() end) end
 end
 local function newNative()
-	native = { objects = {}, covered = false, coverAt = 0 }
+	native = { objects = {}, covered = false, coverAt = 0, bare = Lighting:FindFirstChildOfClass("Atmosphere") == nil }
 	local function add(name, class, parent)
+		if not native then return end
 		local ok, object = pcall(Instance.new, class)
 		if not ok then return end
 		pcall(function() object.Parent = parent end)
@@ -1891,7 +1928,7 @@ local function newNative()
 	add("bloom", "BloomEffect", camera)
 	add("rays", "SunRaysEffect", camera)
 	add("focus", "DepthOfFieldEffect", camera)
-	if not Lighting:FindFirstChildOfClass("Atmosphere") then add("air", "Atmosphere", Lighting) end
+	native.add = add
 	add("cloud", "Part", camera)
 	local cloud = native.objects.cloud
 	if not cloud then return end
@@ -1925,22 +1962,32 @@ local function stepNative()
 		if o.grade.Parent ~= camera then
 			for _, name in ipairs({ "grade", "bloom", "rays", "focus", "cloud" }) do if o[name] then o[name].Parent = camera end end
 		end
-		o.grade.Brightness = ((look[1] + CFG.brightness / 100) * 0.35 - state.dim * 0.28 + state.flash * 0.35) * k
+		o.grade.Brightness = ((look[1] + CFG.brightness / 100) * 0.35 + max(look[2] - 1, 0) * 0.22 - state.dim * 0.28 + state.flash * 0.35) * k
 		o.grade.Contrast = ((look[2] - 1) * 0.9 + CFG.contrast / 125) * k
 		o.grade.Saturation = ((look[3] - 1) + CFG.colour / 60 - state.rain * 0.18 - state.fog * 0.12) * k
 		local tint = look[7]
-		o.grade.TintColor = Color3.new(1, 1, 1):Lerp(Color3.new(clamp(tint[1] * (1 + warmth * 0.12), 0, 1),
-			clamp(tint[2], 0, 1), clamp(tint[3] * (1 - warmth * 0.22), 0, 1)), k)
+		local most = max(tint[1] * (1 + warmth * 0.12), tint[2], tint[3] * (1 - warmth * 0.22)) -- a tint may only colour, not darken
+		o.grade.TintColor = Color3.new(1, 1, 1):Lerp(Color3.new(clamp(tint[1] * (1 + warmth * 0.12) / most, 0, 1),
+			clamp(tint[2] / most, 0, 1), clamp(tint[3] * (1 - warmth * 0.22) / most, 0, 1)), k)
 	end
-	if o.bloom then o.bloom.Intensity, o.bloom.Size, o.bloom.Threshold = 0.75 * look[8] * CFG.glow / 50 * tune.glow * k, 36, 1.35 end
-	if o.rays then o.rays.Intensity, o.rays.Spread = CFG.shafts and 0.11 * CFG.shaftAmount / 100 * tune.rays * sun.power * k or 0, 0.8 end
+	if o.bloom then o.bloom.Intensity, o.bloom.Size, o.bloom.Threshold = 0.75 * look[8] * CFG.glow / 50 * tune.glow * k, 40, 1.05 end
+	if o.rays then o.rays.Intensity, o.rays.Spread = CFG.shafts and 0.24 * CFG.shaftAmount / 100 * tune.rays * sun.beam * k or 0, 1 end
 	if o.focus then
 		o.focus.Enabled = CFG.focus and k > 0
 		o.focus.FarIntensity, o.focus.NearIntensity, o.focus.InFocusRadius, o.focus.FocusDistance = 0.35 * k, 0, 45, 25
 	end
+	-- Haze only in fog, rain and snow. In clear weather it lays grey over everything.
+	local murk = clamp(state.fog + state.rain * 0.3 + state.snow * 0.3, 0, 1)
+	if native.bare and murk > 0.02 and not o.air then
+		native.add("air", "Atmosphere", Lighting)
+	elseif o.air and murk <= 0.02 then
+		ours[o.air] = nil
+		o.air:Destroy()
+		o.air = nil
+	end
 	if o.air then
-		o.air.Density = (0.22 + state.fog * 0.42) * k
-		o.air.Haze = (0.6 + state.fog * 4) * k
+		o.air.Density = (0.10 + murk * 0.50) * k
+		o.air.Haze = murk * 4 * k
 		o.air.Color = Color3.new(clamp(sun.low[1], 0, 1), clamp(sun.low[2], 0, 1), clamp(sun.low[3], 0, 1))
 	end
 	if o.cloud then
@@ -2327,7 +2374,7 @@ local function buildGui()
 	W.toggle(light, { label = "Ray traced reflections", desc = "Metal, glass, water and puddles", key = "reflections" })
 	W.slider(light, { label = "Reflection amount", key = "reflectAmount", min = 0, max = 200, step = 5, fmt = percent })
 	W.section(light, "Sun beams")
-	W.toggle(light, { label = "Sun beams", desc = "Light through haze, stopped by walls and roofs", key = "shafts" })
+	W.toggle(light, { label = "Sun beams", desc = "Rays from the sun, cut by trees, walls and roofs", key = "shafts" })
 	W.slider(light, { label = "Sun beam amount", key = "shaftAmount", min = 0, max = 200, step = 5, fmt = percent })
 
 	local speed = pages.Speed
