@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-29.3 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-29.4 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-29.3"
+local BUILD_VERSION = "2026-12-29.4"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -140,6 +140,8 @@ local CFG = {
 	mode = "all", goalLevel = 45, goalMoney = 0, craftItem = "", craftCount = 1, farmNpc = "", alsoQuests = true,
 	playStory = true, newTrainers = true, stopAt = "",
 	eggs = true, release = false, releaseFrom = 0, autoCraft = true,
+	-- no plate left: gather what plates are made of, craft a stock, go on
+	farmPlates = false,
 	-- off: the party, its order and its held items stay as the user set them
 	autoTeam = true,
 	-- lost fights against Victrious: user|party|with this party|in all|when
@@ -155,7 +157,7 @@ local LIMITS = {
 local KEPT = { autoOn = true, autoUser = true, draft = true, huntFor = true, huntHad = true, huntBefore = true, huntHidden = true, huntRelease = true, huntFrom = true, watch = true, catchUncaught = true, shinyOnly = true, healAfter = true,
 	catchRare = true, espRare = true, espAll = true, espPlaces = true, battleSpeed = true, antiAfk = true,
 	mode = true, goalLevel = true, goalMoney = true, craftItem = true, craftCount = true, farmNpc = true, alsoQuests = true, playStory = true, newTrainers = true,
-	stopAt = true, eggs = true, release = true, releaseFrom = true, autoCraft = true, autoTeam = true, bossLog = true }
+	stopAt = true, eggs = true, release = true, releaseFrom = true, autoCraft = true, farmPlates = true, autoTeam = true, bossLog = true }
 pcall(function()
 	if not isfile(CONFIG_PATH) then return end
 	local saved = HttpService:JSONDecode(readfile(CONFIG_PATH))
@@ -5134,9 +5136,16 @@ function Story.card(vote)
 		local kind = option.Kind == "Boost" and option.Boost or option.Kind == "Party" and option.Effect and option.Effect.Kind or option.Kind
 		local value = (kind == "Heal" or kind == "Revive") and (partyHealth() < 60 and 10 or 1.5) or Story.CARDS[kind] or 0.5
 		if option.CanApply == false then value = 0 end
-		if Story.hunting() and Story.HUNTCARDS[kind] and option.CanApply ~= false then value = (Story.stage().kind == kind or kind == "Shiny" and CFG.shinyOnly and not S.autoHunt) and 9.8 or Story.HUNTCARDS[kind] end
-		-- 3082: each one adds half to the odds of a hidden passive, up to four times as many.
-		if kind == "HiddenPassive" and Story.sifting() and option.CanApply ~= false then value = 9.9 end
+		-- On a hunt these go before everything (user, 2026-12-29); only a team about to lose the run is healed first. Alone the
+		-- hidden passive card is offered three times a run at most (3842 calculatePartyCap), so the others still get their turn.
+		if Story.hunting() and option.CanApply ~= false then
+			if (kind == "Heal" or kind == "Revive") and partyHealth() < 30 then value = 20
+			elseif Story.HUNTCARDS[kind] then
+				value = kind ~= "HiddenPassive" and (Story.stage().kind == kind or kind == "Shiny" and CFG.shinyOnly and not S.autoHunt) and 14 or Story.HUNTCARDS[kind]
+			end
+			-- 3082: each one adds half to the odds of a hidden passive. Hunting for one, nothing comes before it.
+			if kind == "HiddenPassive" and Story.sifting() then value = 30 end
+		end
 		if value > bestValue then best, bestValue = option, value end
 	end
 	return best
@@ -5202,7 +5211,7 @@ function Story.huntBrew(credits)
 	list[#list + 1] = { "A1_T1_Plate", 20, 3 }
 	return list
 end
-Story.HUNTCARDS = { Mythical = 9.5, Legendary = 9, Shiny = 8.5, Rare = 6 }
+Story.HUNTCARDS = { HiddenPassive = 15, Mythical = 13, Legendary = 12.5, Shiny = 12, Rare = 11 }
 Story.tally = { runs = 0, battles = 0, met = 0, caught = 0, rank = 0 }
 function Story.hunting()
 	if S.autoHunt then return true end
@@ -5419,6 +5428,12 @@ function Story.quarry(species, depth)
 				end
 			else locked = route end
 		end
+		-- The cards that make hidden passives more common exist only in Route Survival: a route that has it wins.
+		if CFG.huntHidden then
+			local inRun = {}
+			for route, chance in routes do if Story.canRun(route) then inRun[route] = chance end end
+			if next(inRun) then routes = inRun end
+		end
 		if not any then return nil, string.format("%s lives on %s, which you have not unlocked yet", label, tostring((Story.route(locked) or {}).DisplayName or locked)) end
 		local best, most = Story.map(), 0
 		for route, chance in routes do if chance > most then best, most = route, chance end end
@@ -5451,6 +5466,9 @@ function Story.survivalDone()
 	local ok, n = pcall(function() return playerData().attributes.QuestCompletedTimes_A1_Survival end)
 	return ok and (tonumber(n) or 0) > 0
 end
+-- 3843 ELIGIBLE_ROUTES. Levelling uses only two of them (Job.runs): Route 1 pays too little.
+Story.RUNS = { G1_1_Forest_1 = true, G1_2_Forest = true, G1_3_Cave_Boss = true }
+function Story.canRun(route) return Story.RUNS[route] == true and Story.survivalDone() end
 function Story.huntStage()
 	local idle = { kind = "Catch", text = "", need = { album = "Catch", job = "album:hunt", seek = {}, catch = {}, foes = {}, routes = {}, mark = "hunt over", text = "" } }
 	if Story.gotIt or (Story.goalCount(CFG.huntFor) or 0) > CFG.huntHad then
@@ -5463,6 +5481,7 @@ function Story.huntStage()
 	local stage, why = Story.quarry(CFG.huntFor)
 	if stage and CFG.huntHidden then
 		stage.text = string.format("%s with %s, %d checked, %s", stage.text, tostring(Story.hiddenOf(CFG.huntFor)), Story.sifted or 0, Story.melder() and "looking with Mind Meld" or "catching to look")
+		if not Story.survivalDone() then stage.text = stage.text .. ", Survival opens after the main story" end
 		if stage.need then stage.need.text = stage.text end
 	end
 	if stage then return stage end
@@ -6038,10 +6057,17 @@ function Story.huntTick(root)
 	if rare and odds < 0.85 and not seek and Story.farm(root) then S.goal = "Rare hunt: plates first"; Story.wantRun = nil; return true end
 	if short and Story.earn(root) then S.goal = "Rare hunt: credits for plates"; Story.wantRun = nil; return true end
 	if stage.need then
-		-- The cards of a run make hidden passives up to four times as common, and its fights follow each other faster.
+		-- The cards of a run make hidden passives more common, and its fights follow each other faster.
 		local map = Story.map()
-		Story.wantRun = Story.sifting() and stage.kind == "Catch" and stage.need.routes[map] and Story.plates() >= 3 and Job.runs(map) and partyHealth() >= 75 and map or nil
-		return Story.fillAlbum(root, stage.need)
+		local run = Story.sifting() and stage.kind == "Catch" and stage.need.routes[map] and Story.canRun(map) and Story.plates() >= 3
+		if run and partyHealth() < 75 then
+			if now > (S.healHold or 0) then S.healing = true end
+			run = false
+		end
+		local busy = Story.fillAlbum(root, stage.need)
+		-- Plates are being farmed: a run now would only be left again.
+		Story.wantRun = run and not string.find(S.goal or "", "^Plates first") and map or nil
+		return busy
 	end
 	-- Live 23:08 a run begun at 30% met the Legendary, threw all 17 plates and lost it.
 	if short then
@@ -6966,8 +6992,9 @@ function Job.make(plan)
 	end
 	return true
 end
--- Gets the missing materials wherever they come in fastest: trainers who pay them, or the wild ones that drop them.
-function Job.gather(root, plan)
+-- Where the missing materials come in fastest (trainers who pay them, or the wild ones that drop them), what to look for
+-- in the grass, and whether only credits are missing.
+function Job.source(plan)
 	local seek, known, only = {}, false, true
 	for item in plan.missing do
 		if item ~= "Credits" then
@@ -6975,8 +7002,7 @@ function Job.gather(root, plan)
 			for species, chance in Story.droppers(item) do seek[species] = (seek[species] or 0) + chance; known = true end
 		end
 	end
-	Job.want({ mark = "gather " .. tostring(plan.short), seek = seek, plan = plan })
-	if only then return Job.earn(root) end
+	if only then return nil, seek, true end
 	-- One of what is short counts for more than one of what is needed by the dozen.
 	local function worth(row)
 		local loot, sum = Job.awards(row.id), 0
@@ -6988,9 +7014,78 @@ function Job.gather(root, plan)
 		for item, n in plan.missing do if item ~= "Credits" then sum = sum + math.min(1, (Story.droppers(item)[species] or 0) / n) end end
 		return sum
 	end
-	if Job.act(root, Job.choose("gather:" .. tostring(plan.short), worth, known and drops or nil), "Gathering") then return true end
+	return Job.choose("gather:" .. tostring(plan.short), worth, known and drops or nil), seek, false
+end
+function Job.gather(root, plan)
+	local pick, seek, only = Job.source(plan)
+	Job.want({ mark = "gather " .. tostring(plan.short), seek = seek, plan = plan })
+	if only then return Job.earn(root) end
+	if Job.act(root, pick, "Gathering") then return true end
 	S.jobNote = S.jobNote .. ". Waiting for a trainer or chest that has it"
 	return Story.tour(root)
+end
+-- "Farm plates when I run out": from the last plate until there is a stock again. Hexaplates need no workbench level; the
+-- better ones for rares are still made by Story.brew. Returns true while it owns movement.
+Job.STOCK = 10
+function Job.refill(root)
+	local now = os.clock()
+	local on = CFG.farmPlates and (S.autoHunt or Job.on() and CFG.mode ~= "craft" or not Job.on() and Story.hunting() and Story.main == false)
+		and now >= (Story.bad.refill or 0) and not Story.sinking() and not Story.inPuzzle() and inventory() ~= nil
+	-- The good plates are not thrown at one whose passive nobody knows yet.
+	local have = on and (Story.sifting() and Story.plain() or Story.plates()) or 0
+	if on and not Job.refilling and have == 0 and Story.storageLeft() > 0 then
+		Job.refilling, Job.need, Job.pick = true, nil, nil
+		Log.info("out of plates: farming materials for " .. Job.STOCK)
+	end
+	if not Job.refilling then return false end
+	local function over(why, wait)
+		Log.info("plate farming over: " .. why)
+		Job.refilling, Job.need, Job.pick, S.jobNote, S.patch, Story.stageAt, dueAt.study = nil, nil, nil, nil, nil, 0, nil
+		if wait then Story.bad.refill = now + wait end
+		return false
+	end
+	if not on then return over("something else goes first") end
+	if have >= Job.STOCK then return over(have .. " plates") end
+	-- Switched on by the user for exactly this, so it also crafts with "Auto craft" off.
+	local plan = Job.planFor("Hexaplate", Job.STOCK - have, true)
+	if plan.blocked then return over("the recipe is locked", 1800) end
+	local ready = next(plan.missing) == nil
+	if Story.running() then
+		-- 3842: nothing can be crafted in a run, and leaving ends it. Only when there is something to go for.
+		if not (ready or Job.source(plan) or plan.missing.Credits) or not due("refill-leave", 20) then return false end
+		Story.wantRun = nil
+		return Job.leaveRun()
+	end
+	Story.main, Story.cache, Story.recruit, Story.catch, Story.wantRun = false, nil, nil, nil, nil
+	S.jobNote = "Out of plates: " .. (ready and "crafting" or (string.gsub(tostring(plan.short), "^Gathering", "still needs")))
+	local function craft(what)
+		stopWalk()
+		if not due("refill-craft", 4) then return true end
+		S.goal = "Crafting plates"
+		local done, why = Job.make(what)
+		-- The bag needs a moment to show them.
+		return over(done and "crafted" or "refused, " .. tostring(why), done and 15 or 60)
+	end
+	if ready then return craft(plan) end
+	-- As many as there is enough for: a few plates now beat ten much later.
+	local function fewer()
+		for n = Job.STOCK - have - 1, 1, -1 do
+			local less = Story.planCraft({ { item = "Hexaplate", n = n } }, true)
+			if not less.blocked and next(less.missing) == nil then return less end
+		end
+		return nil
+	end
+	if plan.missing.Credits and next(plan.missing) == "Credits" and next(plan.missing, "Credits") == nil then
+		local less = fewer()
+		if less then return craft(less) end
+		local busy
+		if Job.on() then busy = Job.earn(root) else busy = Story.earn(root) end
+		return busy or over("no way to earn credits now", 300)
+	end
+	if Job.gather(root, plan) then return true end
+	local less = fewer()
+	if less then return craft(less) end
+	return over("nobody has the materials now", 300)
 end
 function Job.modes.craft(root)
 	local item = CFG.craftItem
@@ -7461,7 +7556,7 @@ function Story.study()
 	-- A run keeps the picked one too: without it the run went to the Lv 24-26 grass, where no Morfur lives (a friend's log, 2026-12-29).
 	local picked = S.autoHunt and Story.running() and Story.stage().kind == "Catch"
 	if Story.hunting() and not Story.main and (picked or not Story.surviving()) then need = Story.stage().need or need end
-	if Job.on() then need = Job.need end
+	if Job.on() or Job.refilling and Job.need then need = Job.need end
 	local old = Story.need
 	Story.need = need
 	if (need and need.mark) ~= (old and old.mark) then
@@ -8046,6 +8141,7 @@ function Story.tick(root)
 		end
 	end
 	if Story.goBack(level) then return true end
+	if Job.refill(root) then return true end
 	if Job.on() then return Job.tick(root, level) end
 	if (S.autoHunt or Story.main == false) and not Story.running() and not Story.recruiting() and Trip.full() and Job.eggTrip(root) then return true end
 	if S.autoHunt then
@@ -8851,7 +8947,7 @@ W.picker(taskPage, { placeholder = "Search places...", height = 220, refresh = 1
 	get = function() return CFG.stopAt end,
 	set = function(name) CFG.stopAt = name; Job.pick = nil; saveConfig() end })
 W.section(taskPage, "Crafting")
-W.toggle(taskPage, { label = "Auto craft", desc = "Off: nothing is crafted except the item you pick below", key = "autoCraft", fullRow = true, stateText = true,
+W.toggle(taskPage, { label = "Auto craft", desc = "Off: nothing is crafted except the item you pick below, and plates if the next switch is on", key = "autoCraft", fullRow = true, stateText = true,
 	get = function() return CFG.autoCraft end,
 	set = function(value)
 		CFG.autoCraft = value
@@ -8859,6 +8955,13 @@ W.toggle(taskPage, { label = "Auto craft", desc = "Off: nothing is crafted excep
 		Job.plan, Story.need, Story.cache, Story.stageAt, Story.bad.brew, dueAt.study = nil, nil, nil, 0, nil, nil
 		saveConfig()
 		Log.info("auto craft -> " .. tostring(value))
+	end })
+W.toggle(taskPage, { label = "Farm plates when I run out", desc = "During a hunt or task: gathers the materials, crafts 10 Hexaplates and goes on. Leaves a Survival run for it", key = "farmPlates", fullRow = true, stateText = true,
+	get = function() return CFG.farmPlates end,
+	set = function(value)
+		CFG.farmPlates, Story.bad.refill = value, nil
+		saveConfig()
+		Log.info("farm plates when out -> " .. tostring(value))
 	end })
 W.number(taskPage, { label = "How many", key = "craftCount", min = 1, max = 99, get = function() return CFG.craftCount end, set = function(value) CFG.craftCount = math.floor(value); Job.plan = nil; saveConfig() end })
 W.picker(taskPage, { placeholder = "Search items...", height = 260, refresh = 10, empty = "Waiting for the game",

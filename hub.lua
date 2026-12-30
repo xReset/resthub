@@ -1,4 +1,5 @@
--- R3ST Hub v2026-12-29.8 (2026-12-29)
+-- R3ST Hub v2026-12-29.9 (2026-12-29)
+-- 2026-12-29.9: Internal registry change.
 -- 2026-12-29.8: Shaders page: ray traced light, reflections, rain, snow, fog, time of day and looks in every game.
 -- 2026-12-29.7: register Eat Blobs autoplay, auto split, dodge, size colors and split ranges.
 -- 2026-12-29.6: Faster start: game covers are built when Home is opened, the theme is painted once, modules start one a frame.
@@ -38,7 +39,7 @@
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
 --!nocheck
-local BUILD_VERSION = "2026-12-29.8"
+local BUILD_VERSION = "2026-12-29.9"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
