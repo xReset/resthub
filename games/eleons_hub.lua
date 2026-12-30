@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-30.1 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-30.2 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-30.1"
+local BUILD_VERSION = "2026-12-30.2"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -5130,6 +5130,13 @@ Story.RUIN = "G1_2_Forest"
 function Story.surviving() return S.autoStory and (Story.survival == true and Story.map() == Story.RUIN or Story.running()) == true end
 -- Rarer finds first; experience is worth nothing at the level cap.
 Story.CARDS = { Shiny = 9, Mythical = 8, Legendary = 7, Rare = 6, HiddenPassive = 5, Material = 4, Activation = 3.5, Xp = 3, Euphoria = 3, AmbushRepel = 2, Energy = 2, Merchant = 1 }
+-- The rarity a hunt for one Eleon looks for; for an evolution that of the form it catches first.
+function Story.huntRarity()
+	local stage = Story.stage()
+	if stage.route then return stage.kind end
+	local info = lib("Data").findEleon(stage.need and next(stage.need.catch) or CFG.huntFor)
+	return info and info.rarity
+end
 function Story.card(vote)
 	local best, bestValue = nil, -1
 	for _, option in ipairs(vote.Options or {}) do
@@ -5145,6 +5152,10 @@ function Story.card(vote)
 			end
 			-- 3082: each one adds half to the odds of a hidden passive. Hunting for one, nothing comes before it.
 			if kind == "HiddenPassive" and Story.sifting() then value = 30 end
+			-- One picked Eleon: the boost of another rarity only brings Eleons nobody asked for. The first card is also the focus
+			-- (3842 createFocusOptions, createOptions): it takes one of the places in every later vote until it is full, so a
+			-- Mythical focus on a Morfur hunt cost five picks (session 1E7E40DB, 2026-12-30). Its own rarity first, then Shiny.
+			if S.autoHunt and (kind == "Mythical" or kind == "Legendary" or kind == "Rare") then value = Story.huntRarity() == kind and 14 or 0.3 end
 		end
 		if value > bestValue then best, bestValue = option, value end
 	end

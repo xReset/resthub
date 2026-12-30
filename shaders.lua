@@ -1,4 +1,7 @@
--- R3ST Shaders v2026-12-29.6 (2026-12-29)
+-- R3ST Shaders v2026-12-30.1 (2026-12-30)
+-- 2026-12-30.1: no more blinking on meshes, thin things and skylines, in every game: guessed surfaces fade and settle over time, reflections
+--   remember the last frames, a camera jump starts clean, attack effects and debris are left out, NPCs count as characters, a finer map.
+--   Stronger light, shade, reflections, sun beams, glow and colour.
 -- 2026-12-29.6: fast movement: samples are followed to where their point is seen now, and what slides most is looked at first.
 --   "Adapt to the game" sees the game's own effects, burnt whites, crushed blacks and busy textures, and says what it does.
 --   Fog and sun beams are back; .4 and .5 had lost them.
@@ -30,7 +33,7 @@
 --     3. every pixel picks the box or the raycast plane that fits it. That gives position, normal and material.
 --   Rays from there give bounce light, soft occlusion, reflections and light shafts. It runs in software on any GPU; no DXR.
 --!nocheck
-local BUILD_VERSION = "2026-12-29.6"
+local BUILD_VERSION = "2026-12-30.1"
 local GKEY = "__SHADERS"
 local G = getgenv()
 if type(G[GKEY]) == "table" and type(G[GKEY].destroy) == "function" then pcall(G[GKEY].destroy) end
@@ -164,10 +167,10 @@ local function setOwnGame(own)
 end
 -- exposure, contrast, saturation, warmth | shadow tint, lift | highlight tint, glow | vignette, grain
 local LOOKS = {
-	Natural = { 0.05, 1.14, 1.10, 0.03, { 0.96, 1.00, 1.05 }, 0.000, { 1.03, 1.00, 0.97 }, 0.60, 0.12, 0 },
-	Cinematic = { 0.00, 1.16, 0.98, 0.06, { 0.86, 1.00, 1.12 }, 0.004, { 1.08, 1.00, 0.90 }, 0.80, 0.42, 0.25 },
-	Vivid = { 0.10, 1.12, 1.34, 0.00, { 0.98, 1.00, 1.04 }, 0.000, { 1.02, 1.01, 0.99 }, 0.70, 0.10, 0 },
-	Golden = { 0.08, 1.08, 1.12, 0.34, { 1.00, 0.95, 0.98 }, 0.004, { 1.14, 1.02, 0.84 }, 0.95, 0.24, 0 },
+	Natural = { 0.06, 1.22, 1.20, 0.05, { 0.96, 1.00, 1.05 }, 0.000, { 1.03, 1.00, 0.97 }, 0.60, 0.12, 0 },
+	Cinematic = { 0.02, 1.26, 1.04, 0.08, { 0.86, 1.00, 1.12 }, 0.004, { 1.08, 1.00, 0.90 }, 0.80, 0.42, 0.25 },
+	Vivid = { 0.10, 1.20, 1.42, 0.00, { 0.98, 1.00, 1.04 }, 0.000, { 1.02, 1.01, 0.99 }, 0.70, 0.10, 0 },
+	Golden = { 0.08, 1.16, 1.18, 0.40, { 1.00, 0.95, 0.98 }, 0.004, { 1.14, 1.02, 0.84 }, 0.95, 0.24, 0 },
 	Moody = { -0.16, 1.20, 0.72, -0.10, { 0.88, 0.98, 1.10 }, 0.002, { 1.00, 1.00, 1.00 }, 0.60, 0.50, 0.35 },
 	Dream = { 0.12, 0.94, 1.12, 0.08, { 1.05, 0.96, 1.10 }, 0.020, { 1.08, 0.99, 1.04 }, 1.50, 0.20, 0 },
 }
@@ -184,7 +187,7 @@ local WEATHERS = {
 }
 -- trace scale, light rays, reflection steps, shaft steps, side of the direction map, boxes, raycast budget in ms
 local QUALITY = {
-	Fast = { 0.34, 1, 14, 8, 78, 128, 0.45 }, High = { 0.5, 1, 22, 12, 108, 256, 0.8 },
+	Fast = { 0.34, 1, 14, 8, 104, 192, 0.6 }, High = { 0.5, 1, 22, 12, 128, 320, 0.9 },
 	Ultra = { 0.5, 2, 32, 18, 144, 384, 1.2 }, Max = { 0.75, 3, 44, 26, 176, 512, 1.9 },
 }
 
@@ -220,7 +223,8 @@ float3 skyColour(float3 d){ float up = saturate(d.y); float3 c = lerp(SkyH.rgb, 
 	float s = saturate(dot(d, SunD.xyz)); c += SunC.rgb * SunD.w * (pow(s, 900.0) * 6.0 + pow(s, 24.0) * 0.22 + pow(s, 5.0) * 0.08);
 	return lerp(c, SkyH.rgb * 0.55, saturate(-d.y * 3.0)); }
 // G buffer: xy normal, z distance, w = exposure to the sky in 1/15 steps + reflectivity
-struct Surf { float3 p; float3 n; float dist; float open; float refl; float sky; };
+// + 16 when the surface is a guess from samples and not a box the tree knows
+struct Surf { float3 p; float3 n; float dist; float open; float refl; float sky; float guess; };
 ]==]
 
 -- Boxes: 4 float4 each. [centre, half x] [axis X, half y] [axis Y, half z] [linear colour, material].
@@ -278,7 +282,7 @@ float3 shadeHit(Hit h, float3 p){
 ]==]
 HLSL.surf = [==[
 Surf loadSurf(float2 uv){ Surf s; uint w, h; GBuf.GetDimensions(w, h); float4 g = GBuf.Load(int3(min(uv * float2(w, h), float2(w, h) - 1.0), 0));
-	s.n = octDec(g.xy); s.dist = g.z; s.sky = g.z >= FAR * 0.9 ? 1.0 : 0.0; s.open = floor(g.w + 0.002) / 15.0; s.refl = saturate(frac(g.w + 0.002)); s.p = CamP.xyz + viewRay(uv) * g.z; return s; }
+	s.n = octDec(g.xy); s.dist = g.z; s.sky = g.z >= FAR * 0.9 ? 1.0 : 0.0; s.guess = g.w > 15.99 ? 1.0 : 0.0; g.w -= 16.0 * s.guess; s.open = floor(g.w + 0.002) / 15.0; s.refl = saturate(frac(g.w + 0.002)); s.p = CamP.xyz + viewRay(uv) * g.z; return s; }
 ]==]
 
 -- The game's picture. No bindings: with any, Wave puts them in t0 instead.
@@ -346,10 +350,10 @@ float4 effect(float2 uv){
 		if (w > bw){ bw = w; bsky = false; bt = t; bn = dn > 0.0 ? -no : no; br = rf; } }
 	if (bw < 0.0 && !box){ Hit u; if (traceScene(ro, d, FAR * 0.8, false, true, u)){ h = u; box = true; } } } // not looked there yet: the rough box beats empty sky
 	bool useBox = box && !(bt < h.t * 0.97 - 0.3 && bw > 0.12 && !bsky);
-	if (!useBox && bsky) return float4(octEnc(-d), FAR, 0.0);
+	if (!useBox && bsky) return float4(octEnc(-d), FAR, 16.0);
 	float3 n = useBox ? h.n : bn; float t2 = useBox ? h.t : bt; float refl = useBox ? h.refl : br; float o = ow > 1e-4 ? saturate(open / ow) : 1.0;
 	if (useBox && Wx.w > 0.5){ Hit u; if (traceScene(ro + d * t2 + n * 0.06, float3(0.02, 1.0, 0.03), 220.0, true, false, u)) o = 0.0; else o = max(o, 0.75); }
-	return float4(octEnc(n), min(t2, FAR * 0.89), floor(o * 15.0 + 0.5) + min(refl, 0.95)); }
+	return float4(octEnc(n), min(t2, FAR * 0.89), floor(o * 15.0 + 0.5) + min(refl, 0.95) + (useBox && h.exact > 0.5 ? 0.0 : 16.0)); }
 ]==]
 -- Reads the game's own picture, so every game gets its own exposure and sky. Four pixels: [mean and mean square of log2 brightness,
 -- share of ground, colourfulness] [sky above, share] [sky at the horizon, share] [share too dark, share too bright, how busy the textures are, 1 = written]. The script reads them back.
@@ -361,6 +365,22 @@ float4 effect(float2 uv){ uint which = (uint)(uv.x * 4.0); float4 sum = 0.0; flo
 		else { float3 d = viewRay(at); if (!sky || dot(d, SunD.xyz) > 0.95 || (which == 1 ? d.y < 0.30 : abs(d.y - 0.08) > 0.14)) continue; sum.rgb += c; n += 1.0; } }
 	sum /= max(n, 1.0); if (which == 3) sum.a = 1.0; else if (which == 0) sum.b = n / 384.0; else sum.a = n / 384.0; return sum; }
 ]==]
+-- Meshes, terrain and thin things have guessed edges, and a guess changes from frame to frame. x = share of sky around a pixel, y = how much
+-- of the surroundings lies on the same surface; both follow the surface and settle over time. Every effect fades with them instead of blinking.
+HLSL.mask = [==[
+float4 effect(float2 uv){ Surf s = loadSurf(uv); float2 e = 1.06 / (Grid.x * CamP.w) * float2(1.0 / CamR.w, 1.0); float2 sum = float2(s.sky, 1.0); float n = 1.0;
+	[loop] for (int i = 0; i < 12; i++){ float2 at = uv + float2(cos(i * 2.39996), sin(i * 2.39996)) * sqrt((i + 0.5) / 12.0) * e; if (any(at < 0.0) || any(at > 1.0)) continue; Surf q = loadSurf(at); n += 1.0; sum.x += q.sky;
+		if (s.sky > 0.5 || q.sky > 0.5) sum.y += s.sky * q.sky; else sum.y += smoothstep(0.6, 0.9, dot(s.n, q.n)) * exp(-max(abs(dot(q.p - s.p, s.n)) - 0.1 - s.dist * 0.008, 0.0) / (0.1 + s.dist * 0.01)); }
+	float2 now = sum / n;
+]==]
+HLSL.maskend = "return float4(now, 0, 1); }"
+HLSL.maskold = [==[
+	if (Dyn.x > 0.5) return float4(now, 0, 1);
+	float3 v = s.p - OldP.xyz; float z = dot(v, OldF.xyz); if (z < 0.05) return float4(now, 0, 1);
+	float2 at = float2(0.5 + 0.5 * dot(v, OldR.xyz) / (z * OldP.w * OldR.w), 0.5 - 0.5 * dot(v, OldU.xyz) / (z * OldP.w)); if (any(at < 0.0) || any(at > 1.0)) return float4(now, 0, 1);
+	float2 old = Past.SampleLevel(PastSampler, at, 0).xy; float2 k = 1.0 - pow(float2(0.90, now.y < old.y ? 0.80 : 0.94), Grid.z); return float4(saturate(lerp(old, now, k)), 0, 1); } // doubt comes quickly, trust slowly
+]==]
+HLSL.trust = "float trust(float2 uv, Surf s){ return s.guess < 0.5 ? 1.0 : smoothstep(0.40, 0.88, Mask.SampleLevel(MaskSampler, uv, 0).y); }"
 HLSL.light = [==[
 float4 effect(float2 uv){
 	Surf s = loadSurf(uv); if (s.sky > 0.5 || s.dist > 700.0) return float4(0, 0, 0, 1);
@@ -378,7 +398,7 @@ float4 effect(float2 uv){
 	sum /= rays; occ /= rays; float sh = 0.0; float nl = saturate(dot(s.n, SunD.xyz));
 	if (nl * SunD.w > 0.03){ float2 r = frac(h22(floor(px) + 91.0) + float2(0.75487766, 0.56984029) * Dyn.w) * 2.0 - 1.0; Hit h;
 		if (traceScene(o, normalize(SunD.xyz + (tx * r.x + ty * r.y) * 0.035), 14.0, false, false, h)) sh = saturate(1.0 - h.t / 14.0) * 0.45 * SunD.w; }
-	return min(max(float4(sum, saturate(1.0 - occ) * (1.0 - sh)), 0.0), 16.0); }
+	return lerp(float4(0, 0, 0, 1), min(max(float4(sum, saturate(1.0 - occ) * (1.0 - sh)), 0.0), 16.0), trust(uv, s)); }
 ]==]
 HLSL.history = [==[
 float4 effect(float2 uv){
@@ -389,7 +409,7 @@ float4 effect(float2 uv){
 	float2 at = float2(0.5 + 0.5 * dot(v, OldR.xyz) / (z * OldP.w * OldR.w), 0.5 - 0.5 * dot(v, OldU.xyz) / (z * OldP.w));
 	if (any(at < 0.0) || any(at > 1.0)) return mean;
 	float4 span = (hi - lo) * 0.35 + 0.02; float4 old = clamp(Past.SampleLevel(PastSampler, at, 0), lo - span, hi + span);
-	float moved = saturate(length((at - uv) * Rt.zw) * 0.06); return min(max(lerp(old, now, lerp(0.05, 0.22, moved)), 0.0), 16.0); }
+	float moved = saturate(length((at - uv) * Rt.zw) * 0.06); return min(max(lerp(old, now, 1.0 - pow(1.0 - lerp(0.05, 0.13, moved), Grid.z)), 0.0), 16.0); }
 ]==]
 HLSL.keep = "float4 effect(float2 uv){ return Light.SampleLevel(LightSampler, uv, 0); }"
 HLSL.blur = [==[
@@ -423,19 +443,19 @@ float4 effect(float2 uv){
 	float fade = saturate(1.0 - s.dist / 60.0);
 	if (pud > 0.01 && Wx.x > 0.01){ float2 r = ripples(s.p.xz, CamF.w) * 0.10 * Wx.x * fade; n = normalize(n + float3(r.x, 0.0, r.y)); }
 	if (abs(s.refl - 0.6) < 0.03 && s.n.y > 0.97){ float2 g = waves(s.p.xz, CamF.w) * 0.075 * saturate(1.2 - s.dist / 220.0); n = normalize(n + float3(g.x, 0.0, g.y)); }
-	float cosv = saturate(-dot(v, n)), f5 = pow(1.0 - cosv, 5.0); float base = max(s.refl, damp); float amount = max(base * 0.34 + saturate(base * 6.0) * saturate(base * 2.5) * 0.55 * f5, pud * lerp(0.24, 0.94, f5));
-	amount *= saturate(1.5 - s.dist / 300.0); if (amount < 0.012) return 0.0;
+	float cosv = saturate(-dot(v, n)), f5 = pow(1.0 - cosv, 5.0); float base = max(s.refl, damp); float amount = max(base * 0.50 + saturate(base * 6.0) * saturate(base * 2.5 + 0.1) * 0.65 * f5, pud * lerp(0.24, 0.94, f5));
+	amount *= saturate(1.5 - s.dist / 300.0) * trust(uv, s); if (amount < 0.012) return 0.0;
 	float3 d = reflect(v, n); if (dot(d, s.n) < 0.02) d = normalize(d + s.n * (0.04 - dot(d, s.n)));
 	float rough = (1.0 - pud) * 0.045 * saturate(1.0 - s.refl); if (rough > 0.001) d = normalize(d + (float3(h22(uv * Rt.zw), h12(uv * Rt.zw + 5.0)) - 0.5) * rough);
-	float3 o = s.p + s.n * (0.05 + s.dist * 0.002); Hit h; bool box = traceScene(o, d, 400.0, false, true, h); float tmax = box ? h.t : 260.0; float3 col; bool found = false;
+	float3 o = s.p + s.n * (0.05 + s.dist * 0.002); Hit h; bool box = traceScene(o, d, 400.0, false, true, h); float tmax = box ? h.t : 260.0; float3 col = 0.0, seen0 = 0.0; float found = 0.0;
 	// Screen rays find what is not a box: characters, meshes, terrain.
 	int steps = clamp((int)Dyn.z, 4, 64); float t = 0.6 + ign(uv * Rt.zw) * 0.6, last = 0.0;
 	[loop] for (int i = 0; i < steps && t < tmax; i++){
 		float3 p = o + d * t; float3 at = project(p); if (at.z < 0.1 || any(at.xy < 0.0) || any(at.xy > 1.0)) break;
 		float here = length(p - CamP.xyz), there = loadSurf(at.xy).dist;
-		if (there < here - 0.05 && there > here - max(1.2, (t - last) * 1.5)){ col = toLin(Scene.SampleLevel(SceneSampler, at.xy, 0).rgb); found = true; break; }
+		if (there < here - 0.05 && there > here - max(1.2, (t - last) * 1.5)){ seen0 = toLin(Scene.SampleLevel(SceneSampler, at.xy, 0).rgb); float2 rim = smoothstep(0.0, 0.10, at.xy) * smoothstep(0.0, 0.10, 1.0 - at.xy); found = rim.x * rim.y; break; }
 		last = t; t *= 1.0 + 4.2 / steps; t += 0.12; }
-	if (!found){
+	if (found < 0.999){
 		if (box){ float3 p = o + d * h.t, at = project(p); bool seen = at.z > 0.1 && all(at.xy > 0.0) && all(at.xy < 1.0) && dot(h.n, v) < 0.25;
 			if (seen) seen = abs(loadSurf(at.xy).dist - length(p - CamP.xyz)) < 0.5 + 0.02 * at.z;
 			col = seen ? toLin(Scene.SampleLevel(SceneSampler, at.xy, 0).rgb) : shadeHit(h, p);
@@ -444,6 +464,7 @@ float4 effect(float2 uv){
 			if (seen){ float2 edge = smoothstep(0.0, 0.08, at.xy) * smoothstep(0.0, 0.08, 1.0 - at.xy); sky = lerp(sky, toLin(Scene.SampleLevel(SceneSampler, at.xy, 0).rgb), edge.x * edge.y); }
 			if (Wy2.z > 0.01) sky = lerp(sky, clouds(float3(d.x, abs(d.y), d.z)), Wy2.z);
 			col = sky; } }
+	col = lerp(col, seen0, found); // what leaves the picture fades out, it does not blink
 	return float4(min(max(col, 0.0), 6.0), saturate(amount)); }
 ]==]
 -- Rough surfaces get a rough reflection: neighbours on the same surface are averaged. Mirrors and puddles stay sharp.
@@ -494,9 +515,9 @@ float4 effect(float2 uv){ Surf s = loadSurf(uv); float3 d = viewRay(uv); float t
 	return float4(a, b, 0, 1); }
 ]==]
 HLSL.bright = [==[
-float4 effect(float2 uv){ float2 e = 1.0 / Rt.xy; float3 sum = 0.0; float w = 0.0; uint gw, gh; GBuf.GetDimensions(gw, gh); bool sky = GBuf.Load(int3(uv * float2(gw, gh), 0)).z >= FAR * 0.9;
+float4 effect(float2 uv){ float2 e = 1.0 / Rt.xy; float3 sum = 0.0; float w = 0.0; uint gw, gh; GBuf.GetDimensions(gw, gh); float4 g0 = GBuf.Load(int3(uv * float2(gw, gh), 0)); float sky = g0.w > 15.99 ? Mask.SampleLevel(MaskSampler, uv, 0).x : (g0.z >= FAR * 0.9 ? 1.0 : 0.0);
 	[unroll] for (int y = 0; y < 2; y++) [unroll] for (int x = 0; x < 2; x++){ float3 c = Scene.SampleLevel(SceneSampler, uv + (float2(x, y) * 2.0 - 1.0) * e, 0).rgb;
-		c = toLin(c); float m = max(c.r, max(c.g, c.b)); m *= 1.0 + 0.45 * (m - min(c.r, min(c.g, c.b))) / (m + 0.05); /* coloured light before white walls */ c *= smoothstep(Blm.x, Blm.x + 0.5, m) * (1.0 + 1.8 * m) * Blm.y; if (sky) c *= lerp(0.12, 1.0, smoothstep(0.94, 1.0, min(m, 1.0))); /* a bright sky must not veil the ground */ float k = 1.0 / (1.0 + luma(c)); sum += c * k; w += k; }
+		c = toLin(c); float m = max(c.r, max(c.g, c.b)); m *= 1.0 + 0.45 * (m - min(c.r, min(c.g, c.b))) / (m + 0.05); /* coloured light before white walls */ c *= smoothstep(Blm.x, Blm.x + 0.5, m) * (1.0 + 1.8 * m) * Blm.y; c *= lerp(1.0, lerp(0.12, 1.0, smoothstep(0.94, 1.0, min(m, 1.0))), sky); /* a bright sky must not veil the ground */ float k = 1.0 / (1.0 + luma(c)); sum += c * k; w += k; }
 	return float4(sum / w, 1.0); }
 ]==]
 HLSL.down = [==[
@@ -563,17 +584,17 @@ float4 effect(float2 uv0){
 		[loop] for (int i = 0; i < 24; i++){ float a = i * 2.39996323, r = sqrt((i + 0.5) / 24.0) * coc; float2 at = uv + float2(cos(a) / CamR.w, sin(a)) * r; float3 q = Scene.SampleLevel(SceneSampler, at, 0).rgb; float k = (loadSurf(at).dist > Mix.z * 0.7 ? 1.0 : 0.15) * (1.0 + 2.0 * pow(luma(q), 4.0)); sum += q * k; w += k; }
 		c = sum / w; } }
 	float3 lin = toLin(c); float here = log2(luma(lin) + 0.002); float m = max(lin.r, max(lin.g, lin.b)); lin /= max(1.0 - 0.8 * m, 0.2); // open up the highlights, closed again below
-	float4 tone = soft(Tone, ToneSampler, uv); float around = s.sky > 0.5 ? tone.z / max(tone.w, 1e-3) : tone.x / max(tone.y, 1e-3);
-	if ((s.sky > 0.5 ? tone.w : tone.y) < 0.02) around = here;
+	float sk = s.guess > 0.5 ? smoothstep(0.1, 0.9, Mask.SampleLevel(MaskSampler, uv, 0).x) : s.sky, tr = trust(uv, s);
+	float4 tone = soft(Tone, ToneSampler, uv); float around = lerp(tone.y < 0.02 ? here : tone.x / max(tone.y, 1e-3), tone.w < 0.02 ? here : tone.z / max(tone.w, 1e-3), sk);
 	[branch] if (s.sky < 0.5){
 		float hid = 0.0, l = luma(lin); float3 alb = lin / (l + Srf.z); alb /= max(1.0, max(alb.r, max(alb.g, alb.b)));
 		float4 li = float4(0, 0, 0, 1), r = 0.0; if (Amt.x + Amt.y > 0.001) join(uv, s, li, r);
-		if (Amt.x > 0.001){ float k = Amt.x * saturate(1.4 - s.dist / 500.0); lin = lin * lerp(1.0, li.a * li.a * 0.35 + li.a * 0.65, min(k, 1.0)) + alb * max(lerp(luma(li.rgb), li.rgb, 1.3), 0.0) * 0.55 * k; }
+		if (Amt.x > 0.001){ float k = Amt.x * saturate(1.4 - s.dist / 500.0); lin = lin * lerp(1.0, li.a * li.a * 0.75 + li.a * 0.25, min(k, 1.0)) + alb * max(lerp(luma(li.rgb), li.rgb, 1.45), 0.0) * 0.85 * k; }
 		// The picture's own texture as relief, and the sun's shine on it. Both fade out with distance.
-		float lift = Srf.x * saturate(1.3 - s.dist / 90.0); float2 bend = clamp(slope, -0.5, 0.5) * lift; float3 bump = normalize(s.n + (CamR.xyz * -bend.x + CamU.xyz * -bend.y) * 0.8);
+		float lift = Srf.x * tr * saturate(1.3 - s.dist / 90.0); float2 bend = clamp(slope, -0.5, 0.5) * lift; float3 bump = normalize(s.n + (CamR.xyz * -bend.x + CamU.xyz * -bend.y) * 0.8);
 		float nl = saturate(dot(s.n, SunD.xyz)), lit0 = SunD.w * smoothstep(0.04, 0.30, l); lin *= 1.0 + clamp(dot(bump - s.n, SunD.xyz) * 0.9 * lit0 * step(0.02, nl), -0.25, 0.35);
-		[branch] if (Srf.y * lit0 * nl > 0.004){ float gloss = lerp(14.0, 260.0, saturate(s.refl * 2.4)); float3 half0 = normalize(SunD.xyz - d); float f = 0.04 + 0.5 * s.refl + 0.6 * pow(1.0 - saturate(dot(half0, -d)), 5.0);
-			lin += SunC.rgb * min(pow(saturate(dot(bump, half0)), gloss) * (gloss + 8.0) / 25.0 * f * nl * lit0 * Srf.y, 3.0); }
+		[branch] if (Srf.y * lit0 * nl > 0.004){ float gloss = lerp(14.0, s.guess > 0.5 ? 40.0 : 260.0, saturate(s.refl * 2.4)); float3 half0 = normalize(SunD.xyz - d); float f = 0.04 + 0.5 * s.refl + 0.6 * pow(1.0 - saturate(dot(half0, -d)), 5.0);
+			lin += SunC.rgb * min(pow(saturate(dot(bump, half0)), gloss) * (gloss + 8.0) / 25.0 * f * nl * lit0 * Srf.y, 3.0) * tr * tr; }
 		[branch] if (Wx.z > 0.01 && Wy.z > 0.5){ float up = saturate(s.n.y * 0.7 + 0.5) * s.open; float pud = saturate(r.a * 2.5); float k = Wx.z * up; float g = luma(lin); lin = max(lerp(g, lin, 1.0 + 0.22 * k), 0.0) * (1.0 - 0.36 * k) * (1.0 - 0.22 * pud); }
 		[branch] if (Wx.x > 0.01 && Wy.z > 0.5 && s.n.y > 0.8 && s.dist < 60.0) lin += splash(s.p.xz, t) * s.open * Wx.x * saturate(1.3 - s.dist / 46.0) * (SkyH.rgb * 0.55 + 0.012);
 		[branch] if (Wy.x > 0.004){ float cover = Wy.x * s.open * smoothstep(0.52, 0.80, s.n.y + (fbm(s.p.xz * 0.45) - 0.5) * 0.35); cover *= smoothstep(1.05 - 1.2 * Wy.x, 1.25 - 1.1 * Wy.x, fbm(s.p.xz * 0.16 + 4.0) + 0.45);
@@ -582,18 +603,18 @@ float4 effect(float2 uv0){
 		if (Amt.y > 0.001){ float a = saturate(r.a * Amt.y) * (1.0 - hid); lin = lerp(lin, r.rgb * 0.92, a); } }
 	else [branch] if (SunC.w > 0.01 && d.y > 0.0) lin += stars(d, t) * SunC.w * smoothstep(0.0, 0.25, d.y) * saturate(1.0 - luma(lin) * 8.0);
 	// Local exposure: dark places open up, bright ones keep their colour, texture stands out against its surroundings.
-	float toGoal = Ada.y - around; lin *= exp2(clamp(toGoal * Ada.w * (toGoal > 0.0 ? 1.0 : 0.45) * (s.sky > 0.5 ? 0.3 : 1.0) + clamp(here - around, -2.0, 2.0) * Ada.z, -1.0, 1.2));
+	float toGoal = Ada.y - around; lin *= exp2(clamp(toGoal * Ada.w * (toGoal > 0.0 ? 1.0 : 0.45) * lerp(1.0, 0.3, sk) + clamp(here - around, -2.0, 2.0) * Ada.z, -1.0, 1.2));
 	[branch] if (s.sky > 0.5 && Wy2.z > 0.01) lin = lerp(lin, clouds(d), Wy2.z * smoothstep(-0.12, 0.02, d.y));
-	float4 v = float4(0, 0, 0, 1); [branch] if (Amt.z > 0.5){ [branch] if (Fog.z > 0.02) v = joinFog(uv, s); else v = Fogg.SampleLevel(FoggSampler, uv, 0); } /* thin haze has no edges to protect */ float keepSky = s.sky > 0.5 ? lerp(1.0, v.a, 0.75) : v.a; lin = lin * keepSky + v.rgb * (s.sky > 0.5 ? lerp(0.12, 1.0, saturate(Wy2.z * 2.0)) : 1.0);
-	float3 glow = Bloom.SampleLevel(BloomSampler, uv, 0).rgb; lin += glow * Gr2.w * 0.42;
+	float4 v = float4(0, 0, 0, 1); [branch] if (Amt.z > 0.5){ [branch] if (Fog.z > 0.02) v = joinFog(uv, s); else v = Fogg.SampleLevel(FoggSampler, uv, 0); } /* thin haze has no edges to protect */ float keepSky = lerp(v.a, lerp(1.0, v.a, 0.75), sk); lin = lin * keepSky + v.rgb * lerp(1.0, lerp(0.12, 1.0, saturate(Wy2.z * 2.0)), sk);
+	float3 glow = Bloom.SampleLevel(BloomSampler, uv, 0).rgb; lin += glow * Gr2.w * 0.60;
 	if (Sun2.z > 0.001){ float2 q = (uv - Sun2.xy) * float2(CamR.w, 1.0); float r = length(q); float3 fl = SunC.rgb * (0.10 * exp(-r * 5.0) + 0.05 * exp(-abs(q.y) * 90.0) * exp(-abs(q.x) * 2.2)); float2 g = uv - 0.5, k2 = (0.5 - Sun2.xy);
 		[unroll] for (int i = 0; i < 3; i++){ float2 z = (g - k2 * (0.35 + i * 0.42)) * float2(CamR.w, 1.0); float rr = 0.018 + 0.016 * i; fl += SunC.rgb * float3(0.6 + 0.2 * i, 0.8, 1.1 - 0.2 * i) * smoothstep(rr, rr * 0.6, length(z)) * 0.022; }
 		lin += fl * Sun2.z; }
 	[branch] if (Wx.x + Wx.y > 0.005){ float2 ab = Fall.SampleLevel(FallSampler, uv, 0).xy; float3 air = SkyH.rgb * 0.8 + SunC.rgb * SunD.w * 0.16 + 0.05; lin = lerp(lin, air * 1.25, saturate(ab.x)); lin = lerp(lin, air * 0.9 + 0.55, saturate(ab.y)); }
 	lin += shine * Wy.y * (SkyH.rgb + 0.08);
 	lin = lerp(luma(lin), lin, 1.0 - 0.24 * Wy2.z); // overcast light has less colour
-	lin *= 1.0 - Wy2.y * (s.sky > 0.5 ? 1.0 : 0.75); lin += lin * Wy2.x * 2.6 + Wy2.x * float3(0.03, 0.035, 0.05);
-	float air = s.sky > 0.5 ? 0.35 : 1.0; lin *= exp2(Gr0.x) * float3(1.0 + 0.22 * Gr0.w * air, 1.0 + 0.02 * Gr0.w * air, 1.0 - 0.24 * Gr0.w * air); // a warm look must not turn a blue sky green
+	lin *= 1.0 - Wy2.y * lerp(0.75, 1.0, sk); lin += lin * Wy2.x * 2.6 + Wy2.x * float3(0.03, 0.035, 0.05);
+	float air = lerp(1.0, 0.35, sk); lin *= exp2(Gr0.x) * float3(1.0 + 0.22 * Gr0.w * air, 1.0 + 0.02 * Gr0.w * air, 1.0 - 0.24 * Gr0.w * air); // a warm look must not turn a blue sky green
 	m = max(lin.r, max(lin.g, lin.b)); lin /= 1.0 + 0.8 * m; // exact inverse of the step above
 	float3 g = toSrgb(lin); g = saturate(g + Gr1.w * (1.0 - g)); /* S curve through this game's own middle */ { float p = Ada.x, q = max(1.0 + (Gr0.y - 1.0) * 1.5, 0.3), k = pow(p / (1.0 - p), q - 1.0); float3 up = pow(max(g, 1e-4), q), dn = pow(max(1.0 - g, 0.0), q); g = up / (up + dn * k); } float y = luma(g); float sat = max(g.r, max(g.g, g.b)) - min(g.r, min(g.g, g.b));
 	g = lerp(y, g, Gr0.z * lerp(1.0, 0.88, sat * step(1.0, Gr0.z))); g *= lerp(1.0, lerp(Gr1.rgb, Gr2.rgb, smoothstep(0.05, 0.75, y)), air);
@@ -891,7 +912,7 @@ local function linear(c) return c ^ 2.2 end
 
 local BOX_BYTES, DYNAMIC = 64, 96
 local GROUPS, HEAD_BYTES = 24, 13 * 64 -- the moving boxes start with a count and up to 24 balls of two rows each
-local world = { exact = {}, statics = 0, dynamic = {}, at = {}, order = {}, seen = {}, seenCount = 0 }
+local world = { exact = {}, statics = 0, dynamic = {}, at = {}, order = {}, seen = {}, seenCount = 0, characters = {}, crowd = {} }
 
 -- Writes one part as an oriented box. exact = the box is the part's true shape.
 local function writeBox(target, offset, part, exact, ball)
@@ -915,6 +936,16 @@ local function shapeOf(part)
 	end
 	return false, false
 end
+-- Attack effects, debris and shells come and go many times a second. For their first moment small new parts count as what is behind them.
+local born = setmetatable({}, { __mode = "k" })
+local YOUNG = 1.2
+local function young(part)
+	local at = born[part]
+	if not at then return false end
+	if state.time - at < YOUNG then return part.Size.Magnitude < 40 end
+	born[part] = nil
+	return false
+end
 local function usable(part)
 	return part:IsA("BasePart") and not part:IsA("Terrain") and part.Transparency < 0.6 and part.LocalTransparencyModifier < 0.5
 end
@@ -925,7 +956,7 @@ local function buildTree(eye, limit, rest)
 	params.MaxParts = 900
 	local found, score = {}, {}
 	local function consider(part, boost)
-		if score[part] or not usable(part) then return end
+		if score[part] or not usable(part) or young(part) then return end
 		local size = part.Size
 		local big, exact, ball = max(size.X, size.Y, size.Z), shapeOf(part)
 		if big < 0.6 or (not exact and big > 44) then return end
@@ -944,17 +975,34 @@ local function buildTree(eye, limit, rest)
 	table.sort(found, function(a, b) return a.score > b.score end)
 	rest()
 	local list, moving, characters, at, order = {}, {}, {}, {}, {}
-	for _, player in ipairs(Players:GetPlayers()) do
-		local character = player.Character
-		if character then
-			characters[character] = true
-			local root = character:FindFirstChild("HumanoidRootPart")
-			if root and (root.Position - eye).Magnitude < 150 then
-				for _, limb in ipairs(character:GetChildren()) do
-					if #moving < DYNAMIC and limb ~= root and usable(limb) then moving[#moving + 1] = { limb, false, false, character } end
-				end
-			end
+	-- Players and everything else with a Humanoid move all the time: boxes of their own, the nearest first, never samples.
+	local crowd, models = {}, {}
+	local function join(character)
+		if characters[character] then return end
+		characters[character] = true
+		local root = character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Torso")
+		local far = root and (root.Position - eye).Magnitude or math.huge
+		if far < 150 then crowd[#crowd + 1] = { character, root, world.crowd[character] and far - 12 or far } end
+	end
+	for _, player in ipairs(Players:GetPlayers()) do if player.Character then join(player.Character) end end
+	for _, row in ipairs(found) do
+		local model = row.part:FindFirstAncestorOfClass("Model")
+		if model and models[model] == nil then
+			models[model] = model:FindFirstChildOfClass("Humanoid") ~= nil
+			if models[model] then join(model) end
+			rest()
 		end
+	end
+	table.sort(crowd, function(a, b) return a[3] < b[3] end)
+	local near = {}
+	for _, row in ipairs(crowd) do
+		local limbs = {}
+		for _, limb in ipairs(row[1]:GetChildren()) do
+			if limb.Name ~= "HumanoidRootPart" and usable(limb) then limbs[#limbs + 1] = limb end
+		end
+		if #moving + #limbs > DYNAMIC then break end -- whole characters only, or limbs would blink
+		near[row[1]] = true
+		for _, limb in ipairs(limbs) do moving[#moving + 1] = { limb, false, false, row[1] } end
 	end
 	for _, row in ipairs(found) do
 		if #list >= limit then break end
@@ -1035,7 +1083,7 @@ local function buildTree(eye, limit, rest)
 	end
 	if count > 0 then split(1, count) end
 	buffer.writef32(nodes, 0, nodeCount) -- travels with the nodes, so the GPU never walks a tree that is not there yet
-	return { boxes = boxes, nodes = nodes, statics = count, dynamic = moving, exact = exact, at = at, order = order }
+	return { characters = characters, crowd = near, boxes = boxes, nodes = nodes, statics = count, dynamic = moving, exact = exact, at = at, order = order }
 end
 
 --==========================================================================
@@ -1061,15 +1109,19 @@ local PASSES = {
 	{ "cells", { "common", "grid", "cells" }, "Cells", { Hits = "Hits" } },
 	{ "follow", { "common", "grid", "follow" }, "Shift", { Hits = "Hits" } },
 	{ "gbuffer", { "common", "trace", "grid", "gbuffer" }, "GBuf", { Scene = "Scene", Cells = "Cells", Shift = "Shift", Boxes = "Boxes", Nodes = "Nodes", Movers = "Movers", Hits = "Hits" } },
+	{ "mask", { "common", "surf", "mask", "maskold" }, "Mask", { GBuf = "GBuf", Past = "PMask" } },
+	{ "maskkeep", { "keep" }, "PMask", { Light = "Mask" } },
 	{ "meter", { "common", "meter" }, "Meter", { Scene = "Scene", GBuf = "GBuf" } },
-	{ "light", { "common", "trace", "surf", "light" }, "Raw", { Scene = "Scene", GBuf = "GBuf", Boxes = "Boxes", Nodes = "Nodes", Movers = "Movers" }, on = "light" },
+	{ "light", { "common", "trace", "surf", "trust", "light" }, "Raw", { Mask = "Mask", Scene = "Scene", GBuf = "GBuf", Boxes = "Boxes", Nodes = "Nodes", Movers = "Movers" }, on = "light" },
 	{ "history", { "common", "surf", "history" }, "Acc", { Light = "Raw", Past = "Past", GBuf = "GBuf" }, on = "light" },
 	{ "keep", { "keep" }, "Past", { Light = "Acc" }, on = "light" },
 	{ "blur1", { "common", "surf", "blur" }, "BlurA", { Light = "Acc", GBuf = "GBuf" }, on = "light", step = 1 },
 	{ "blur2", { "common", "surf", "blur" }, "BlurB", { Light = "BlurA", GBuf = "GBuf" }, on = "light", step = 2.4 },
 	{ "blur3", { "common", "surf", "blur" }, "BlurC", { Light = "BlurB", GBuf = "GBuf" }, on = "light", step = 5.2 },
-	{ "reflect", { "common", "trace", "surf", "wet", "reflect" }, "Refl", { Scene = "Scene", GBuf = "GBuf", Boxes = "Boxes", Nodes = "Nodes", Movers = "Movers" }, on = "reflections" },
-	{ "reflsoft", { "common", "surf", "wet", "reflsoft" }, "Refs", { Light = "Refl", GBuf = "GBuf" }, on = "reflections" },
+	{ "reflect", { "common", "trace", "surf", "trust", "wet", "reflect" }, "Refl", { Mask = "Mask", Scene = "Scene", GBuf = "GBuf", Boxes = "Boxes", Nodes = "Nodes", Movers = "Movers" }, on = "reflections" },
+	{ "reflhistory", { "common", "surf", "history" }, "RAcc", { Light = "Refl", Past = "RPast", GBuf = "GBuf" }, on = "reflections" },
+	{ "reflkeep", { "keep" }, "RPast", { Light = "RAcc" }, on = "reflections" },
+	{ "reflsoft", { "common", "surf", "wet", "reflsoft" }, "Refs", { Light = "RAcc", GBuf = "GBuf" }, on = "reflections" },
 	{ "shafts", { "common", "trace", "surf", "shafts" }, "Fogg", { GBuf = "GBuf", Boxes = "Boxes", Nodes = "Nodes", Movers = "Movers" } },
 	{ "fogblur", { "common", "surf", "fogblur" }, "Fogs", { Beams = "Fogg", GBuf = "GBuf" } },
 	{ "roof", { "common", "trace", "roof" }, "Roof", { Boxes = "Boxes", Nodes = "Nodes", Movers = "Movers" }, on = "falling" },
@@ -1078,18 +1130,21 @@ local PASSES = {
 	{ "tone2", { "tonedown" }, "Tone2", { Glow = "Tone1" } },
 	{ "tone3", { "tonedown" }, "Tone3", { Glow = "Tone2" } },
 	{ "tonemix", { "soft", "tonemix" }, "Tone", { Tone2 = "Tone2", Tone3 = "Tone3" } },
-	{ "bright", { "common", "bright" }, "Glow1", { Scene = "Scene", GBuf = "GBuf" }, on = "glow" },
+	{ "bright", { "common", "bright" }, "Glow1", { Scene = "Scene", GBuf = "GBuf", Mask = "Mask" }, on = "glow" },
 	{ "down2", { "down" }, "Glow2", { Glow = "Glow1" }, on = "glow" },
 	{ "down3", { "down" }, "Glow3", { Glow = "Glow2" }, on = "glow" },
 	{ "down4", { "down" }, "Glow4", { Glow = "Glow3" }, on = "glow" },
 	{ "down5", { "down" }, "Glow5", { Glow = "Glow4" }, on = "glow" },
 	{ "bloom", { "soft", "bloom" }, "Bloom", { Glow1 = "Glow1", Glow2 = "Glow2", Glow3 = "Glow3", Glow4 = "Glow4", Glow5 = "Glow5" }, on = "glow" },
-	{ "final", { "common", "surf", "soft", "final" }, nil, { Scene = "Scene", GBuf = "GBuf", Lit = "BlurC", Refl = "Refs", Fogg = "Fogs",
+	{ "final", { "common", "surf", "trust", "soft", "final" }, nil, { Mask = "Mask", Scene = "Scene", GBuf = "GBuf", Lit = "BlurC", Refl = "Refs", Fogg = "Fogs",
 		Bloom = "Bloom", Fall = "Fall", Tone = "Tone" } },
 }
 -- Size: "full", "trace" (follows the quality setting), or a divider of the full picture.
 local TARGETS = { Scene = "full", GBuf = "geometry", Raw = "trace", Acc = "trace", Past = "trace", BlurA = "trace", BlurB = "trace", BlurC = "trace",
-	Refl = "trace", Refs = "trace", Fogg = 4, Fogs = 4, Roof = 4, Bloom = 4, Glow1 = 4, Glow2 = 8, Glow3 = 16, Glow4 = 32, Glow5 = 64, Tone1 = 8, Tone2 = 16, Tone3 = 32, Tone = 16, Fall = 2, Meter = "meter", Cells = "cells", Shift = "cells" }
+	Refl = "trace", Refs = "trace", RAcc = "trace", RPast = "trace", Mask = 3, PMask = 3, Fogg = 4, Fogs = 4, Roof = 4, Bloom = 4, Glow1 = 4, Glow2 = 8, Glow3 = 16, Glow4 = 32, Glow5 = 64, Tone1 = 8, Tone2 = 16, Tone3 = 32, Tone = 16, Fall = 2, Meter = "meter", Cells = "cells", Shift = "cells" }
+-- Passes that remember the last frame. Without them (engine.plain) the picture is only a little grainier.
+local MEMORY = { history = true, keep = true, reflhistory = true, reflkeep = true, maskkeep = true }
+local PLAIN = { Acc = "Raw", RAcc = "Refl" }
 local BASE_Z = -1000
 
 local function gpuSupported()
@@ -1192,12 +1247,12 @@ local function buildGpu(engine)
 		engine.res[name] = object
 	end
 	for index, spec in ipairs(PASSES) do
-		if engine.plain and (spec[1] == "history" or spec[1] == "keep") then continue end
+		if engine.plain and MEMORY[spec[1]] then continue end
 		engine.step = spec[1]
 		engine.building = string.format("Getting ready %d of %d", index, #PASSES)
 		pause()
 		local parts = {}
-		for i, piece in ipairs(spec[2]) do parts[i] = HLSL[piece] end
+		for i, piece in ipairs(spec[2]) do parts[i] = HLSL[engine.plain and piece == "maskold" and "maskend" or piece] end
 		local source = table.concat(parts, "\n")
 		local shader = make(engine, "Shader")
 		local pass = { name = spec[1], shader = shader, target = spec[3], on = spec.on, step = spec.step, uses = {}, sent = {}, glow = spec[4].Glow }
@@ -1210,7 +1265,8 @@ local function buildGpu(engine)
 		end
 		if string.find(source, "%f[%w]Step%f[%W]") then uniforms.Step, pass.stepped = { pass.step or 0, 0, 0, 0 }, true end
 		for name, resource in pairs(spec[4]) do
-			if engine.plain and resource == "Acc" then resource = "Raw" end
+			if engine.plain and name == "Past" then continue end
+			if engine.plain then resource = PLAIN[resource] or resource end
 			bindings[name] = engine.res[resource]
 			types[name] = TARGETS[resource] and { Type = "Texture" } or { Type = "Buffer", Element = "float4" }
 		end
@@ -1257,6 +1313,12 @@ local function refreshFilter(engine)
 			list[#list + 1] = player.Character
 		end
 	end
+	for character in pairs(world.characters) do
+		if character.Parent and not engine.known[character] then
+			engine.known[character] = true
+			list[#list + 1] = character
+		end
+	end
 	for _, row in ipairs(world.dynamic) do list[#list + 1] = row[1] end
 	engine.params = RaycastParams.new()
 	engine.params.FilterType = Enum.RaycastFilterType.Exclude
@@ -1285,8 +1347,19 @@ local function castGrid(engine, camera, deadline)
 	engine.pace = step.Magnitude < 25 and mix(engine.pace, step.Magnitude, 0.3) or 0 -- a jump that far is a teleport
 	local pace, slide = engine.pace, 1.4 / side
 	local running = pace > 0.12
+	-- A sample of something that is gone would hang in the air: look there again at once.
+	local queue, owned = engine.queue, side * side
+	for _ = 1, 160 do
+		engine.swept = (engine.swept + 1) % owned
+		local part = owners[engine.swept]
+		if part and (not part.Parent or part.Transparency >= 0.6) and #queue < 400 then
+			owners[engine.swept] = nil
+			queue[#queue + 1] = engine.swept
+		end
+	end
 	for try = 1, running and 2400 or 1200 do
 		if try % 8 == 0 and os.clock() > deadline then break end
+		local again = table.remove(queue)
 		-- An even spread of screen points that never repeats; each one names the map cell to look at.
 		cursor = (cursor + 1) % 1048576
 		local sx, sy = (cursor * 0.7548776662 % 1) * 2 - 1, (cursor * 0.5698402910 % 1) * 2 - 1
@@ -1298,7 +1371,8 @@ local function castGrid(engine, camera, deadline)
 		end
 		local cx, cy = clamp(floor((ox * 0.5 + 0.5) * side), 0, side - 1), clamp(floor((oy * 0.5 + 0.5) * side), 0, side - 1)
 		local cell = cy * side + cx
-		local last = stamps[cell]
+		if again then cell, cx, cy = again, again % side, again // side end
+		local last = not again and stamps[cell]
 		if last then
 			local age = tick - last
 			if age < (running and 3 or 6) or (running and age < 45 and pace * age < slide * (reach[cell] or 0)) then continue end
@@ -1317,8 +1391,10 @@ local function castGrid(engine, camera, deadline)
 			hit = workspace:Raycast(from, ray * 1800, params)
 			if not hit then clear = true break end
 			local part = hit.Instance
-			if part:IsA("Terrain") or (part.Transparency < 0.6 and part.LocalTransparencyModifier < 0.5) then break end
-			if #engine.hidden < 1500 then
+			if part:IsA("Terrain") then break end
+			local clearPart = part.Transparency >= 0.6 or part.LocalTransparencyModifier >= 0.5
+			if not clearPart and not young(part) then break end
+			if clearPart and #engine.hidden < 1500 then
 				params:AddToFilter(part)
 				engine.hidden[#engine.hidden + 1] = part
 			else
@@ -1374,6 +1450,16 @@ local function markOwners(engine)
 	end
 end
 
+-- The camera is suddenly somewhere else: a round starts, a respawn, a cutscene. Nothing seen before fits, so forget it, look around with
+-- several times the rays, and let the effects come back once most of the picture is known. Without this old samples blink for a second.
+local function jumped(engine, eye)
+	buffer.fill(engine.hits, 0, 0)
+	engine.stamps, engine.owners, engine.reach, engine.queue = {}, {}, {}, {}
+	engine.builder, engine.builtAt = nil, nil
+	world.seen, world.seenCount = {}, 0
+	engine.dirty, engine.force, engine.freshFor = true, true, 3
+	engine.jumpAt, engine.jumps, engine.settled, engine.waiting, engine.trail, engine.pace = state.time, engine.jumps + 1, 0, true, 0, 0
+end
 local function stepTree(engine, eye, budget)
 	local now = state.time
 	if not engine.builder and (not engine.builtAt or now - engine.builtAt > (engine.changed and 0.5 or 2.5) or (eye - engine.builtFrom).Magnitude > 25) then
@@ -1399,6 +1485,7 @@ local function stepTree(engine, eye, budget)
 			end
 			world.statics, world.dynamic, world.exact = result.statics, result.dynamic, result.exact
 			world.at, world.order, engine.checked, engine.builds = result.at, result.order, 0, engine.builds + 1
+			world.characters, world.crowd = result.characters, result.crowd
 			markOwners(engine)
 			engine.dirty, engine.force = true, true
 			refreshFilter(engine)
@@ -1532,8 +1619,8 @@ local function wake(engine, rawDt)
 	end
 	if engine.proven and engine.reports < 12 and state.time > engine.reportAt then
 		engine.reportAt, engine.reports = state.time + 30, engine.reports + 1
-		log(string.format("fps %.0f, ray size %d%%, %.0f rays a frame, %d boxes, %d moving, %d rebuilds, cpu %.2f ms, %d late cameras, weather %s", state.fps, engine.speed * 100,
-			engine.cast / max(engine.tick - engine.castTick, 1), world.statics, engine.live, engine.builds, engine.cpu, engine.late, state.weatherNow))
+		log(string.format("fps %.0f, ray size %d%%, %.0f rays a frame, %d boxes, %d moving, %d rebuilds, cpu %.2f ms, %d late cameras, %d jumps, weather %s", state.fps, engine.speed * 100,
+			engine.cast / max(engine.tick - engine.castTick, 1), world.statics, engine.live, engine.builds, engine.cpu, engine.late, engine.jumps, state.weatherNow))
 		engine.cast, engine.castTick = 0, engine.tick
 	end
 end
@@ -1630,8 +1717,12 @@ local function stepGpu(engine, dt)
 	setU("Wx", state.rain, state.snow, wet, (state.rain + state.snow + wet + state.cover) > 0.01 and 1 or 0)
 	local frame = os.clock()
 	if not engine.params then refreshFilter(engine) end
-	stepTree(engine, eye, quality[7] / 1000 * 0.45)
-	castGrid(engine, camera, os.clock() + quality[7] / 1000 * (engine.speed < 0.7 and 0.6 or 1) * (1 + 0.5 * smooth(0.3, 1.5, engine.pace)))
+	if engine.lastEye and (eye - engine.lastEye).Magnitude > 25 then jumped(engine, eye) end
+	local hurry = state.time - engine.jumpAt < 0.35 and 4 or 1
+	stepTree(engine, eye, quality[7] / 1000 * 0.45 * hurry)
+	castGrid(engine, camera, os.clock() + quality[7] / 1000 * (engine.speed < 0.7 and 0.6 or 1) * max(hurry, (1 + 0.5 * smooth(0.3, 1.5, engine.pace)) * clamp(dt * 90, 1, 1.5)))
+	if engine.waiting and (not engine.builder or state.time - engine.jumpAt > 0.6) and state.time - engine.jumpAt > 0.1 then engine.waiting = false end
+	if not engine.waiting then engine.settled = min(engine.settled + dt / 0.35, 1) end
 	engine.cpu = toward(engine.cpu, (os.clock() - frame) * 1000, dt, 0.5)
 
 	engine.frame = (engine.frame + 1) % 4096
@@ -1641,9 +1732,9 @@ local function stepGpu(engine, dt)
 	setU("SkyT", sun.top[1], sun.top[2], sun.top[3], 0)
 	setU("SkyH", sun.low[1], sun.low[2], sun.low[3], 0)
 	engine.trail = max(engine.pace, engine.trail * 0.95) -- old samples outlast the run
-	setU("Grid", engine.side, engine.trail > 0.12 and engine.trail or 0, 0, 0)
+	setU("Grid", engine.side, engine.trail > 0.12 and engine.trail or 0, clamp(dt * 60, 0.2, 3), 0) -- z: memory runs on time, not on frames
 	if engine.fresh ~= engine.sizes then engine.fresh, engine.freshFor = engine.sizes, 3 end
-	engine.freshFor = max(engine.freshFor - 1, 0)
+	engine.freshFor = max(engine.freshFor - (engine.waiting and 0 or 1), 0)
 	setU("Dyn", engine.freshFor > 0 and 1 or 0, quality[2], quality[3], engine.frame)
 	local trace = engine.res.Raw.Size
 	setU("Rt", width, height, trace.X, trace.Y)
@@ -1663,8 +1754,8 @@ local function stepGpu(engine, dt)
 	engine.flare = toward(engine.flare, inView and engine.sunClear and sun.power or 0, dt, 0.12)
 
 	local shaftsOn = CFG.shafts or state.fog > 0.01
-	setU("Fog", (CFG.shafts and 0.00050 or 0) * sense.haze * tune.rays * CFG.shaftAmount / 100 + state.fog * 0.0060, engine.floor, state.fog, quality[4])
-	local calm = 1 - 0.35 * smooth(1.2, 4, engine.pace)
+	setU("Fog", (CFG.shafts and 0.00085 or 0) * sense.haze * tune.rays * CFG.shaftAmount / 100 + state.fog * 0.0060, engine.floor, state.fog, quality[4])
+	local calm = (1 - 0.35 * smooth(1.2, 4, engine.pace)) * smooth(0, 1, engine.settled)
 	setU("Amt", CFG.light and CFG.lightAmount / 100 * calm or 0, CFG.reflections and CFG.reflectAmount / 100 * calm or 0, shaftsOn and 1 or 0, 0)
 	setU("Wy", state.cover, CFG.lensDrops and min(state.rain * weather, 1) or 0, CFG.wetGround and 1 or 0, state.wind)
 	setU("Wy2", state.flash, state.dim * (sun.night and 0.3 or 1), clamp(state.rain * 1.6 + state.snow * 1.25 + state.fog * 0.7, 0, 0.96), 0)
@@ -1676,8 +1767,8 @@ local function stepGpu(engine, dt)
 	local detail = CFG.detail / 100 * tune.relief
 	local usual = on and mix(sense.usual, sense.mean, 0.6) or -3
 	setU("Ada", on and clamp((2 ^ (sense.mean + 0.6)) ^ (1 / 2.2), 0.16, 0.5) or 0.42, on and clamp(mix(-2.9, usual, 0.45), -5.2, -2.2) or -3, 0.30 * detail, (on and 0.26 or 0.12) + 0.22 * overcast)
-	local rush = 1 - 0.5 * smooth(1.2, 4, engine.pace) -- at a sprint the detail is unseen and its errors are not
-	setU("Srf", 1.5 * detail * rush, (CFG.light and 0.9 or 0) * (1 - overcast), on and clamp(2 ^ sense.mean, 0.012, 0.12) or 0.12, 0)
+	local rush = (1 - 0.5 * smooth(1.2, 4, engine.pace)) * smooth(0, 1, engine.settled) -- at a sprint the detail is unseen and its errors are not
+	setU("Srf", 1.5 * detail * rush, (CFG.light and 0.9 or 0) * (1 - overcast) * smooth(0, 1, engine.settled), on and clamp(2 ^ sense.mean, 0.012, 0.12) or 0.12, 0)
 	setU("Blm", on and clamp(2 ^ (sense.mean + 2.7), 0.16, 0.92) or 0.55, sun.night and 1.4 or clamp(1.1 - 2 ^ (sense.mean + 0.6) * 0.8, 0.45, 1), 0, 0)
 	setU("Gr0", look[1] + CFG.brightness / 100 + ev, (look[2] + contrast) * (1 + CFG.contrast / 125), (look[3] + colour) * (1 + CFG.colour / 60), look[4] + CFG.warmth / 60)
 	setU("Gr1", look[5][1], look[5][2], look[5][3], look[6])
@@ -1763,7 +1854,7 @@ end
 
 local function newGpu()
 	local engine = {
-		all = {}, res = {}, passes = {}, speed = 1, speedAt = 1, slow = 0, quick = 0, patience = 8, lock = 60, lockUntil = 0, frame = 0, cursor = 0, tick = 0, cast = 0, builds = 0, late = 0, reports = 0, reportAt = 0, castTick = 0, checked = 0, sentAt = -1, meterAt = 0, hidden = {}, known = {}, stamps = {}, reach = {}, pace = 0, trail = 0, owners = {}, at = {}, half = {},
+		all = {}, res = {}, passes = {}, speed = 1, speedAt = 1, slow = 0, quick = 0, patience = 8, lock = 60, lockUntil = 0, queue = {}, swept = 0, jumpAt = -10, jumps = 0, settled = 1, waiting = false, freshFor = 0, frame = 0, cursor = 0, tick = 0, cast = 0, builds = 0, late = 0, reports = 0, reportAt = 0, castTick = 0, checked = 0, sentAt = -1, meterAt = 0, hidden = {}, known = {}, stamps = {}, reach = {}, pace = 0, trail = 0, owners = {}, at = {}, half = {},
 		sizes = 0, awake = 0, held = 0, stalls = 0, stallAt = 0, began = os.clock(),
 		plain = state.plain, live = 0, cpu = 0, lookAt = 0, checkAt = 0, focus = 60, focusGoal = 60, flare = 0, first = true, building = "Getting ready",
 	}
@@ -1771,6 +1862,7 @@ local function newGpu()
 	local quality = QUALITY[CFG.quality]
 	engine.hits, engine.moving = buffer.create(quality[5] * quality[5] * 16), buffer.create(HEAD_BYTES + DYNAMIC * BOX_BYTES)
 	world.statics, world.dynamic, world.seen, world.seenCount, world.exact, world.at, world.order = 0, {}, {}, 0, {}, {}, {}
+	world.characters, world.crowd = {}, {}
 	return engine
 end
 
@@ -1905,7 +1997,7 @@ function startGpu()
 	task.spawn(function()
 		local ok, reason = pcall(buildGpu, engine)
 		if mine ~= starting or gpu ~= engine then return end
-		if not ok and not engine.plain and (engine.step == "history" or engine.step == "keep") then
+		if not ok and not engine.plain and (MEMORY[engine.step] or engine.step == "mask") then
 			-- These two passes feed each other. Without them the light is only a little grainier.
 			state.plain = true
 			log("light history is off: " .. tostring(reason))
@@ -1971,6 +2063,9 @@ local function start()
 	elseif gpuSupported() then startGpu() else useNative("no GPU shader support") end
 	RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value + 1000000, frame)
 	bound = true
+	lateConnections[#lateConnections + 1] = workspace.DescendantAdded:Connect(function(part)
+		if part:IsA("BasePart") then born[part] = state.time end
+	end)
 	for _, name in ipairs({ "RenderStepped", "PreAnimation" }) do
 		pcall(function()
 			lateConnections[#lateConnections + 1] = RunService[name]:Connect(function()
