@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-30.3 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2026-12-30.4 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-30.3"
+local BUILD_VERSION = "2026-12-30.4"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -9208,7 +9208,7 @@ W.statusRow(hunt, function()
 	if CFG.huntFor == "" then return (S.huntSays and S.huntSays .. "  •  " or "") .. "Every rare Eleon, one after the other" end
 	return S.huntSays or not Trip.full() and "Switch on Autoplay to hunt " .. tostring(asGame(Story.nameOf, CFG.huntFor)) or "Starting"
 end)
-W.toggle(hunt, { label = "Legendary, Mythical: only catch shiny", desc = "Beats the others without a plate. The Eleon picked below and the names in Settings are still caught", key = "shinyOnly", fullRow = true, stateText = true,
+W.toggle(hunt, { label = "Only catch shiny rares", desc = "Beats other Legendary and Mythical ones without a plate. The Eleon picked below and the names in Settings are still caught", key = "shinyOnly", fullRow = true, stateText = true,
 	get = function() return CFG.shinyOnly end,
 	set = function(value)
 		CFG.shinyOnly = value

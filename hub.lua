@@ -1,4 +1,6 @@
--- R3ST Hub v2026-12-29.9 (2026-12-29)
+-- R3ST Hub v2026-12-30.2 (2026-12-30)
+-- 2026-12-30.2: An update that cannot be downloaded keeps the running Hub and offers another try.
+-- 2026-12-30.1: A new version asks in the bottom right corner of the screen, also while the window is hidden: Reload or Later.
 -- 2026-12-29.9: Internal registry change.
 -- 2026-12-29.8: Shaders page: ray traced light, reflections, rain, snow, fog, time of day and looks in every game.
 -- 2026-12-29.7: register Eat Blobs autoplay, auto split, dodge, size colors and split ranges.
@@ -39,7 +41,7 @@
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
 --!nocheck
-local BUILD_VERSION = "2026-12-29.9"
+local BUILD_VERSION = "2026-12-30.2"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -2370,6 +2372,7 @@ destroy = function(force)
 	for _, c in ipairs(connections) do
 		pcall(function() c:Disconnect() end)
 	end
+	if shared.corner then pcall(function() shared.corner.gui:Destroy() end) end
 	if screen then pcall(function() screen:Destroy() end) end
 	if blur then pcall(function() blur:Destroy() end) end
 	if G[GKEY] and G[GKEY].destroy == destroy then G[GKEY] = nil end
@@ -2414,6 +2417,67 @@ local function reloadHub()
 	end
 	return reloadResult("OK hub ready build " .. tostring(successor.build))
 end
+-- The question in the bottom right corner of the screen when a new release is out. It has its own layer,
+-- because the Hub's own one is switched off while the window is hidden. Modes: ask, busy, failed, done, hide.
+function shared.updateCard(mode, text)
+	local c = shared.corner
+	local dur = (state.reduceMotion or UIKit.reduceMotion) and 0 or MOTION.slow
+	if not c then
+		if mode ~= "ask" and mode ~= "done" then return end
+		local gui = mk("ScreenGui", { Name = "R3ST_Update", ResetOnSpawn = false, IgnoreGuiInset = true,
+			ZIndexBehavior = Enum.ZIndexBehavior.Global, DisplayOrder = 2147483647 }, screen.Parent)
+		-- A Hub that takes over after a crash removes whatever carries this mark.
+		pcall(function() gui:SetAttribute("R3STHubScreen", BUILD_VERSION) end)
+		local camera = workspace.CurrentCamera
+		local width = math.clamp((camera and camera.ViewportSize.X or 1280) - 2 * SPACE.lg, 240, 340)
+		c = { gui = gui, ticket = 0, hidden = UDim2.new(1, width + 48, 1, -SPACE.xl), rest = UDim2.new(1, -SPACE.xl, 1, -SPACE.xl) }
+		if width < 340 then c.rest = UDim2.new(1, -SPACE.lg, 1, -SPACE.lg) end
+		c.width = width
+		c.holder = mk("Frame", { Name = "R3ST_UpdateCard", AnchorPoint = Vector2.new(1, 1), Position = c.hidden,
+			Size = UDim2.fromOffset(width, 136), BackgroundTransparency = 1, BorderSizePixel = 0 }, gui)
+		if UIKit.art and UIKit.art.ids.shadow then
+			mk("ImageLabel", { BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.new(0.5, 0, 0.5, 6), Size = UDim2.new(1, 72, 1, 72), Image = UIKit.art.ids.shadow, ImageTransparency = 0.45,
+				ScaleType = Enum.ScaleType.Slice, SliceCenter = Rect.new(72, 72, 88, 88) }, c.holder)
+		end
+		local box = mk("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.raised, BorderSizePixel = 0,
+			ClipsDescendants = true, Active = true }, c.holder)
+		round(box, UIKit.RADIUS.card)
+		stroke(box)
+		c.moon = UIKit.sprite(box, "moon", { size = 32, pos = UDim2.fromOffset(SPACE.lg, SPACE.lg) })
+		if not c.moon then icon(box, "refresh", 24, C.accentText, UDim2.fromOffset(20, 20)) end
+		c.title = label(box, "", UDim2.new(1, -76, 0, 20), UDim2.fromOffset(60, 14), UIKit.TYPE.body, C.text, true)
+		c.body = label(box, "", UDim2.new(1, -76, 0, 36), UDim2.fromOffset(60, 37), UIKit.TYPE.small, C.dim)
+		c.body.TextWrapped, c.body.TextYAlignment = true, Enum.TextYAlignment.Top
+		c.later = button(box, "Later", UDim2.fromOffset(76, 32), UDim2.new(1, -212, 0, 88))
+		c.go = primaryButton(box, "Reload", UDim2.fromOffset(112, 32), UDim2.new(1, -128, 0, 88))
+		c.later.Name, c.go.Name = "R3ST_UpdateLater", "R3ST_UpdateReload"
+		connect(c.later.Activated, function() shared.updateCard("hide") end)
+		connect(c.go.Activated, function() shared.reloadLatest() end)
+		shared.corner = c
+	end
+	c.ticket += 1
+	local mine = c.ticket
+	if mode == "hide" then
+		shared.corner = nil
+		c.later.Active, c.go.Active = false, false
+		tween(c.holder, { Position = c.hidden }, dur, "in")
+		if dur == 0 then c.gui:Destroy() else task.delay(dur + 0.05, function() c.gui:Destroy() end) end
+		return
+	end
+	local asks = mode == "ask" or mode == "failed"
+	c.title.Text = ({ ask = "Update ready", busy = "Updating", failed = "Update did not load", done = "Hub updated" })[mode]
+	c.body.Text = text or ({ ask = "Reload the Hub now? What you switched on comes back by itself.",
+		busy = "Loading the new version...", failed = "Nothing changed, the Hub keeps running. Try again?", done = "You have the newest version." })[mode]
+	c.later.Visible, c.go.Visible = asks, asks
+	c.go.Text = mode == "failed" and "Try again" or "Reload"
+	tween(c.holder, { Size = UDim2.fromOffset(c.width, asks and 136 or 84), Position = c.rest }, dur, "out")
+	if mode == "busy" then UIKit.play(c.moon, { from = 0, fps = 20, loop = "swing" })
+	else UIKit.play(c.moon, { from = 0, to = 15, fps = 26 }) end
+	if mode == "done" then
+		task.delay(4, function() if shared.corner == c and c.ticket == mine then shared.updateCard("hide") end end)
+	end
+end
 -- Reload button: the whole Hub at its newest version. A PC with the Hub installed locally
 -- runs those files (Wave cannot read ../scripts, so tools/ship.py leaves a marker file there). Everyone else gets the latest public release; the
 -- loader verifies it before it replaces anything, and this Hub stays if it cannot.
@@ -2429,8 +2493,11 @@ function shared.reloadLatest(source)
 	if shared.reloading then return end
 	shared.reloading = true
 	if source then source.Text = "Loading..." end
+	shared.updateCard("busy")
+	-- Playing with the window hidden: the new Hub must not open one in the middle of the game.
+	local hidden = not root.Visible
 	task.spawn(function()
-		local before, result = G[GKEY], nil
+		local before, result, stale = G[GKEY], nil, false
 		local own = pcall(readfile, "../scripts/hub.lua") or pcall(readfile, "r3st_local.txt")
 		if own or type(httpget) ~= "function" then
 			result = reloadHub()
@@ -2440,17 +2507,24 @@ function shared.reloadLatest(source)
 				result = reloadResult("OK hub ready build " .. tostring(G[GKEY] and G[GKEY].build) .. " from the public release")
 			else
 				hubLog("warn", "public release not loaded: " .. tostring(why))
-				result = reloadHub()
+				stale = true
+				-- With an update waiting the saved copy is no newer than this Hub: keep playing instead.
+				if shared.updateShown then result = reloadResult("FAILED the new version could not be downloaded")
+				else result = reloadHub() end
 			end
 		end
 		shared.reloading = false
 		local now = G[GKEY]
 		if now and now ~= before and now.notify then
-			now.notify(now.build == BUILD_VERSION and "Reloaded. You have the newest version."
-				or ("Updated to " .. tostring(now.build)), false)
+			if hidden and now.show then pcall(now.show, false) end
+			local text = stale and "Reloaded the saved copy. The new version could not be downloaded."
+				or now.build == BUILD_VERSION and "Reloaded. You have the newest version." or ("Updated to " .. tostring(now.build))
+			now.notify(text, stale)
+			if shared.updateShown and not stale and now.updated then pcall(now.updated) end
 		elseif alive then
-			if source and source.Parent then source.Text = "Reload" end
+			if source and source.Parent then source.Text = shared.updateShown and "Update" or "Reload" end
 			setLaunchToast("Reload failed: " .. tostring(result):gsub("^FAILED ", ""), true)
+			shared.updateCard("failed")
 		end
 	end)
 end
@@ -2559,6 +2633,7 @@ local api = {
 		setPage(name)
 		if name == "Shaders" and mountShaders then mountShaders(false) end
 	end,
+	show = function(on) toggleShown(on) end, updated = function() shared.updateCard("done") end,
 	reloadLatest = shared.reloadLatest, updateReady = function(release)
 		-- Called by the public loader when a newer release appears while playing.
 		if not alive or shared.updateShown == release then return end
@@ -2568,7 +2643,7 @@ local api = {
 		for _, record in pairs(hostPages) do
 			record.reload.Text, record.reload.TextColor3 = "Update", C.accentText
 		end
-		setLaunchToast("A new version is ready. Press Update on the game page.", false)
+		if not shared.reloading then shared.updateCard("ask") end
 	end, handoff = function() return handoff.status(state.teleportRecovery) end,
 }
 do
