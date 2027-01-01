@@ -1,4 +1,6 @@
--- R3ST Admin v2026-12-31.2
+-- R3ST Admin v2027-01-01.1
+-- 2027-01-01.1: Voice keepalive verifies the mic is really open and retries, covers
+-- every local AudioDeviceInput, and rejoins voice if switched off during a refresh.
 -- 2026-12-31.2: Voice has its own tab: clearer status, what it blocks, and a button that turns it off and mutes you.
 -- 2026-12-31.1: Voice session keepalive on the Admin page and `voice` command: keeps the voice
 -- channel connected, restores it when it drops, and saves the switch. No extra script needed.
@@ -29,7 +31,7 @@
 -- Generic renderer settings, not a game-specific behaviour adapter. Effects may
 -- carry gameplay cues; use normalquality to restore them. FPS gains need live measurement.
 -- Changelog: 2026-11-02.1-freecam-restore Return from freecam without leaving an elevated camera.
-local BUILD_VERSION = "2026-12-31.2"
+local BUILD_VERSION = "2027-01-01.1"
 if not game:IsLoaded() then game.Loaded:Wait() end
 local ADMIN_LOG_FILE = "logs/admin.log"
 
@@ -196,9 +198,11 @@ local vcSession = (function()
         alive = true, enabled = false, runId = 0, busy = false, pending = false, scheduled = false,
         refreshing = false, sawJoined = false,
         vciConns = {}, vciBound = {}, coreConns = {}, coreConnSet = {}, ownFns = {},
-        adiConns = {}, adiBound = {}, eventObserver = nil, eventObserverFn = nil,
+        adiConns = {}, adiBound = {}, adiTracked = {},
+        eventObserver = nil, eventObserverFn = nil,
         eventObserverFailed = false, groupId = nil, lastGroupId = nil,
         lastRecoverAt = -1e9, lastEventLogAt = -1e9, lastScanAt = -1e9, lastMuteLogAt = -1e9,
+        lastPublishFailAt = -1e9, leftForRefresh = false,
         lastState = "?",
         stats = { eventsHeld = 0, reconnects = 0, joinOk = 0, joinFail = 0, groupOk = 0, groupFail = 0,
             muteFixed = 0, connsHeld = 0 },
@@ -252,19 +256,44 @@ local vcSession = (function()
 
     local function publishOn(reason)
         local ok, result = callMethod(VCI, "PublishPause", false)
+        if (not ok or result == false) and VCS then
+            local ok2, result2 = callMethod(VCS, "PublishPause", false)
+            if ok2 and result2 ~= false then ok, result = ok2, result2 end
+        end
         local okPaused, paused = callMethod(VCI, "IsPublishPaused")
-        local done = ok and (result ~= false or (okPaused and paused == false))
-        if not done then note("open mic failed reason=" .. tostring(reason)) end
+        if (not okPaused or type(paused) ~= "boolean") and VCS then
+            local ok2, paused2 = callMethod(VCS, "IsPublishPaused")
+            if ok2 then okPaused, paused = ok2, paused2 end
+        end
+        local pausedKnown = okPaused and type(paused) == "boolean"
+        local done = pausedKnown and paused == false or (not pausedKnown and ok and result ~= false)
+        if not done then
+            local now = os.clock()
+            if now - V.lastPublishFailAt >= 2.0 then
+                V.lastPublishFailAt = now
+                note("open mic failed reason=" .. tostring(reason) .. " paused=" .. tostring(paused))
+            end
+        end
         return done
+    end
+
+    local function isLocalAdi(adi)
+        if not adi then return false end
+        local ok, isAdi = pcall(function() return adi:IsA("AudioDeviceInput") end)
+        if not (ok and isAdi) then return false end
+        if adi.Parent == lp then return true end
+        if read(adi, "Player") == lp then return true end
+        local parent = adi.Parent
+        if parent and parent:IsA("Player") and parent.UserId == lp.UserId then return true end
+        return false
     end
 
     local function localAdis()
         local out, seen = {}, {}
         local function add(adi)
-            if adi and not seen[adi] then
-                local ok, isAdi = pcall(function() return adi:IsA("AudioDeviceInput") end)
-                if ok and isAdi then seen[adi] = true; out[#out + 1] = adi end
-            end
+            if not adi or seen[adi] or not isLocalAdi(adi) then return end
+            seen[adi] = true
+            out[#out + 1] = adi
         end
         local okFirst, first = pcall(function() return lp:FindFirstChildOfClass("AudioDeviceInput") end)
         if okFirst then add(first) end
@@ -272,6 +301,11 @@ local vcSession = (function()
         if okChildren and type(children) == "table" then
             for _, child in ipairs(children) do add(child) end
         end
+        local okDesc, descendants = pcall(function() return lp:GetDescendants() end)
+        if okDesc and type(descendants) == "table" then
+            for _, child in ipairs(descendants) do add(child) end
+        end
+        for adi in pairs(V.adiTracked) do add(adi) end
         return out
     end
 
@@ -303,28 +337,51 @@ local vcSession = (function()
             end)
         end)
         if okBeat and beat then V.adiConns[#V.adiConns + 1] = beat end
-        for _, adi in ipairs(localAdis()) do
-            if not V.adiBound[adi] then
-                V.adiBound[adi] = true
-                local okSig, sig = pcall(function() return adi:GetPropertyChangedSignal("Muted") end)
-                if okSig and typeof(sig) == "RBXScriptSignal" then
-                    local okConn, conn = pcall(function()
-                        return sig:Connect(function()
-                            if V.alive and V.enabled and read(adi, "Muted") == true then
-                                restoreMute("change")
-                            end
-                        end)
-                    end)
-                    if okConn and conn then V.adiConns[#V.adiConns + 1] = conn end
-                end
+        local okAll, all = pcall(function() return game:GetDescendants() end)
+        if okAll and type(all) == "table" then
+            for _, d in ipairs(all) do
+                local okA, isAdi = pcall(function() return d:IsA("AudioDeviceInput") end)
+                if okA and isAdi then V.adiTracked[d] = true end
             end
         end
+        local function bind(adi)
+            if not adi or V.adiBound[adi] then return end
+            V.adiBound[adi] = true
+            local okSig, sig = pcall(function() return adi:GetPropertyChangedSignal("Muted") end)
+            if okSig and typeof(sig) == "RBXScriptSignal" then
+                local okConn, conn = pcall(function()
+                    return sig:Connect(function()
+                        if V.alive and V.enabled and read(adi, "Muted") == true then
+                            restoreMute("change")
+                        end
+                    end)
+                end)
+                if okConn and conn then V.adiConns[#V.adiConns + 1] = conn end
+            end
+        end
+        for _, adi in ipairs(localAdis()) do bind(adi) end
         local okAdded, added = pcall(function()
             return lp.ChildAdded:Connect(function(child)
-                if V.alive and V.enabled and child:IsA("AudioDeviceInput") then startAdiWatch() end
+                if V.alive and V.enabled and child:IsA("AudioDeviceInput") then
+                    V.adiTracked[child] = true
+                    startAdiWatch()
+                end
             end)
         end)
         if okAdded and added then V.adiConns[#V.adiConns + 1] = added end
+        local okGame, gameConn = pcall(function()
+            return game.DescendantAdded:Connect(function(child)
+                if not (V.alive and V.enabled) then return end
+                local okA, isAdi = pcall(function() return child:IsA("AudioDeviceInput") end)
+                if not (okA and isAdi) then return end
+                V.adiTracked[child] = true
+                if isLocalAdi(child) then
+                    note("mic found")
+                    startAdiWatch()
+                end
+            end)
+        end)
+        if okGame and gameConn then V.adiConns[#V.adiConns + 1] = gameConn end
         restoreMute("start")
     end
 
@@ -565,7 +622,8 @@ local vcSession = (function()
         publishOn("begin")
 
         if initial and currentState() == "joined" then
-            callMethod(VCS, "leaveVoice")
+            local okLeave, left = callMethod(VCS, "leaveVoice")
+            if okLeave and left ~= false then V.leftForRefresh = true end
             if V.runId == runId then task.wait(CONFIG.LEAVE_JOIN_WAIT) end
             if V.runId == runId then gid = getGroupId("after leave") or gid end
         end
@@ -620,6 +678,21 @@ local vcSession = (function()
         end
     end
 
+    local function restoreVoiceAfterStop(reason)
+        if currentState() == "joined" then return true end
+        local gid = getGroupId("stop " .. tostring(reason)) or V.lastGroupId
+        note("reconnect after stop (" .. tostring(reason) .. ") state=" .. currentState())
+        if gid then joinGroupCalls(gid, 1, "off") end
+        joinVoice("off")
+        if currentState() ~= "joined" then
+            if gid then joinGroupCalls(gid, 1, "off retry") end
+            joinVoice("off retry")
+        end
+        publishOn("off")
+        note("reconnect after stop done state=" .. currentState())
+        return currentState() == "joined"
+    end
+
     queueReconnect = function(reason, initial, delay)
         if not V.alive or not V.enabled then return end
         if V.busy then V.pending = true; return end
@@ -664,6 +737,7 @@ local vcSession = (function()
         if on then
             V.runId = V.runId + 1
             V.busy, V.pending, V.scheduled, V.refreshing = false, false, false, false
+            V.leftForRefresh = false
             V.lastRecoverAt = -1e9
             V.lastState = currentState()
             V.sawJoined = V.lastState == "joined"
@@ -681,6 +755,8 @@ local vcSession = (function()
             restoreHolds(reason)
             table.clear(V.ownFns)
             stopAdiWatch()
+            if currentState() ~= "joined" then restoreVoiceAfterStop(reason) end
+            V.leftForRefresh = false
             note("off (" .. tostring(reason) .. ")")
         end
     end
@@ -703,6 +779,11 @@ local vcSession = (function()
                 end
                 restoreMute("poll")
                 if not V.busy and not V.refreshing then
+                    local okPaused, paused = callMethod(VCI, "IsPublishPaused")
+                    if okPaused and paused == true then
+                        publishOn("poll")
+                        restoreMute("poll")
+                    end
                     local word = currentState()
                     if word == "joined" then
                         V.sawJoined = true
@@ -724,6 +805,16 @@ local vcSession = (function()
         statusText = statusText,
         snapshot = snapshot,
         isEnabled = function() return V.enabled end,
+        muteLocalMics = function()
+            local found, open = 0, 0
+            for _, adi in ipairs(localAdis()) do
+                found = found + 1
+                pcall(function() adi.Muted = true end)
+                local ok, muted = pcall(function() return adi.Muted end)
+                if not ok or muted ~= true then open = open + 1 end
+            end
+            return found, open
+        end,
     }
 end)()
 
@@ -3491,15 +3582,7 @@ end
 -- Keepalive reopens the mic, so it has to be off before a mute can last.
 function S.voiceMute()
     S.setVoiceSession(false, "mute")
-    local found, open = 0, 0
-    for _, child in ipairs(lp:GetChildren()) do
-        if child:IsA("AudioDeviceInput") then
-            found = found + 1
-            pcall(function() child.Muted = true end)
-            local ok, muted = pcall(function() return child.Muted end)
-            if not ok or muted ~= true then open = open + 1 end
-        end
-    end
+    local found, open = vcSession.muteLocalMics()
     if found == 0 then return "Keepalive is off. No mic found to mute." end
     if open > 0 then return "Keepalive is off, but the mic did not mute. Mute it in Roblox." end
     return "Keepalive is off and your mic is muted"
