@@ -1,4 +1,5 @@
--- R3ST Admin v2027-01-01.1
+-- R3ST Admin v2027-01-01.2
+-- 2027-01-01.2: Mic lookup no longer scans LocalPlayer descendants every frame.
 -- 2027-01-01.1: Voice keepalive verifies the mic is really open and retries, covers
 -- every local AudioDeviceInput, and rejoins voice if switched off during a refresh.
 -- 2026-12-31.2: Voice has its own tab: clearer status, what it blocks, and a button that turns it off and mutes you.
@@ -31,7 +32,7 @@
 -- Generic renderer settings, not a game-specific behaviour adapter. Effects may
 -- carry gameplay cues; use normalquality to restore them. FPS gains need live measurement.
 -- Changelog: 2026-11-02.1-freecam-restore Return from freecam without leaving an elevated camera.
-local BUILD_VERSION = "2027-01-01.1"
+local BUILD_VERSION = "2027-01-01.2"
 if not game:IsLoaded() then game.Loaded:Wait() end
 local ADMIN_LOG_FILE = "logs/admin.log"
 
@@ -288,6 +289,16 @@ local vcSession = (function()
         return false
     end
 
+    local function scanAllAdis()
+        local okAll, all = pcall(function() return game:GetDescendants() end)
+        if okAll and type(all) == "table" then
+            for _, d in ipairs(all) do
+                local okA, isAdi = pcall(function() return d:IsA("AudioDeviceInput") end)
+                if okA and isAdi then V.adiTracked[d] = true end
+            end
+        end
+    end
+
     local function localAdis()
         local out, seen = {}, {}
         local function add(adi)
@@ -300,10 +311,6 @@ local vcSession = (function()
         local okChildren, children = pcall(function() return lp:GetChildren() end)
         if okChildren and type(children) == "table" then
             for _, child in ipairs(children) do add(child) end
-        end
-        local okDesc, descendants = pcall(function() return lp:GetDescendants() end)
-        if okDesc and type(descendants) == "table" then
-            for _, child in ipairs(descendants) do add(child) end
         end
         for adi in pairs(V.adiTracked) do add(adi) end
         return out
@@ -337,13 +344,7 @@ local vcSession = (function()
             end)
         end)
         if okBeat and beat then V.adiConns[#V.adiConns + 1] = beat end
-        local okAll, all = pcall(function() return game:GetDescendants() end)
-        if okAll and type(all) == "table" then
-            for _, d in ipairs(all) do
-                local okA, isAdi = pcall(function() return d:IsA("AudioDeviceInput") end)
-                if okA and isAdi then V.adiTracked[d] = true end
-            end
-        end
+        scanAllAdis()
         local function bind(adi)
             if not adi or V.adiBound[adi] then return end
             V.adiBound[adi] = true
@@ -806,6 +807,7 @@ local vcSession = (function()
         snapshot = snapshot,
         isEnabled = function() return V.enabled end,
         muteLocalMics = function()
+            scanAllAdis()
             local found, open = 0, 0
             for _, adi in ipairs(localAdis()) do
                 found = found + 1
