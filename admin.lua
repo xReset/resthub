@@ -1,4 +1,5 @@
--- R3ST Admin v2026-12-31.1
+-- R3ST Admin v2026-12-31.2
+-- 2026-12-31.2: Voice has its own tab: clearer status, what it blocks, and a button that turns it off and mutes you.
 -- 2026-12-31.1: Voice session keepalive on the Admin page and `voice` command: keeps the voice
 -- channel connected, restores it when it drops, and saves the switch. No extra script needed.
 -- 2026-12-29.2: `shaders` command and View rows for the Shaders page.
@@ -28,7 +29,7 @@
 -- Generic renderer settings, not a game-specific behaviour adapter. Effects may
 -- carry gameplay cues; use normalquality to restore them. FPS gains need live measurement.
 -- Changelog: 2026-11-02.1-freecam-restore Return from freecam without leaving an elevated camera.
-local BUILD_VERSION = "2026-12-31.1"
+local BUILD_VERSION = "2026-12-31.2"
 if not game:IsLoaded() then game.Loaded:Wait() end
 local ADMIN_LOG_FILE = "logs/admin.log"
 
@@ -2583,7 +2584,7 @@ local COMMANDS = {
     { name = "shaders",   aliases = { "shader", "rtx" },
       help = "shaders on|off|menu|<look, weather, time or quality> -- ray traced light and weather" },
     { name = "voice",     aliases = { "voicechat", "vcsession" },
-      help = "voice on|off|status|refresh -- keep the voice channel connected" },
+      help = "voice on|off|mute|status|refresh -- keep voice connected; mute turns it off first" },
     { name = "spectate",  aliases = { "spec" },
       help = "spectate <name>|off        -- camera follow player" },
     { name = "unspectate", aliases = { "unspec" },
@@ -3005,14 +3006,17 @@ local function runCommand(text)
             log("voice session: reconnecting")
             return true
         elseif sub == "status" then
-            log("voice session: " .. vcSession.statusText())
+            log("voice session: " .. S.voiceStatus():gsub("\n", ". "))
+            return true
+        elseif sub == "mute" then
+            log("voice session: " .. S.voiceMute())
             return true
         elseif sub == "" or sub == "on" or sub == "true" or sub == "1" then
             S.setVoiceSession(true, "command")
             log("voice session: on")
             return true
         end
-        log("usage: voice on|off|status|refresh")
+        log("usage: voice on|off|mute|status|refresh")
         return false
     end
 
@@ -3074,7 +3078,7 @@ local function runCommand(text)
     end
 
     if cmd == "menu" or cmd == "panel" or cmd == "ui" or cmd == "hub" then
-        local tab = ({ bind = "Keys", binds = "Keys", keybind = "Keys", help = "Commands", players = "Players", view = "View" })[(arg or ""):lower():match("%S*")]
+        local tab = ({ bind = "Keys", binds = "Keys", keybind = "Keys", help = "Commands", voice = "Voice", players = "Players", view = "View" })[(arg or ""):lower():match("%S*")]
         return S.openPage(tab)
     end
 
@@ -3475,6 +3479,32 @@ function S.setVoiceSession(on, reason)
     return true
 end
 
+-- Page and command text only: reads the keepalive's own snapshot, never drives it.
+function S.voiceStatus()
+    local snap = vcSession.snapshot()
+    if not snap.enabled then return "Off" end
+    local text = ({ joined = "Connected to voice", joining = "Joining voice", ["?"] = "Waiting for voice",
+        idle = "Waiting for voice" })[snap.state] or "Voice dropped, reconnecting"
+    return string.format("%s\nNotices blocked: %d. Reconnects: %d.", text, snap.eventsHeld, snap.reconnects)
+end
+
+-- Keepalive reopens the mic, so it has to be off before a mute can last.
+function S.voiceMute()
+    S.setVoiceSession(false, "mute")
+    local found, open = 0, 0
+    for _, child in ipairs(lp:GetChildren()) do
+        if child:IsA("AudioDeviceInput") then
+            found = found + 1
+            pcall(function() child.Muted = true end)
+            local ok, muted = pcall(function() return child.Muted end)
+            if not ok or muted ~= true then open = open + 1 end
+        end
+    end
+    if found == 0 then return "Keepalive is off. No mic found to mute." end
+    if open > 0 then return "Keepalive is off, but the mic did not mute. Mute it in Roblox." end
+    return "Keepalive is off and your mic is muted"
+end
+
 function S.getHealthSnapshot()
     return {
         ready = S._ready == true,
@@ -3514,7 +3544,7 @@ function S.mount(host)
     S.pageConns = {}
     local shell = kit.moduleShell({
         id = "admin", title = "Admin", version = BUILD_VERSION, subtitle = "Works in every game",
-        hostGlobal = host, conns = S.pageConns, tabs = { "Main", "Players", "View", "Keys", "Commands" },
+        hostGlobal = host, conns = S.pageConns, tabs = { "Main", "Voice", "Players", "View", "Keys", "Commands" },
         icon = "terminal", onUnload = function() return S.destroy() end,
     })
     S.shell = shell
@@ -3564,14 +3594,24 @@ function S.mount(host)
     W.button(main, "Respawn here", "Resets you and puts you back on this spot", function() runCommand("respawn") end, true)
     W.button(main, "Refresh my avatar", "Rejoins, then puts you back on this spot", function() runCommand("respawn fresh") end, true)
     W.button(main, "Rejoin this server", nil, function() runCommand("rejoin") end, true)
-    W.section(main, "Voice chat")
-    toggle(main, "Session keepalive", "Keeps voice chat connected and restores the channel if it drops",
+
+    local voice = shell.page("Voice")
+    W.section(voice, "Voice keepalive")
+    toggle(voice, "Session keepalive", "Keeps you in voice chat and rejoins if it drops",
         function() return S.voiceSessionOn == true end, function(on) S.setVoiceSession(on, "page") end)
-    W.statusRow(main, function() return vcSession.statusText() end)
-    W.button(main, "Reconnect voice", "Rejoins the voice channel now", function()
+    W.statusRow(voice, S.voiceStatus)
+    W.button(voice, "Reconnect voice", "Rejoins now. Turns keepalive on if it is off.", function()
         if not S.voiceSessionOn then S.setVoiceSession(true, "reconnect") end
         vcSession.reconnect("page")
+        hubNotify("Reconnecting voice")
     end, true)
+    W.section(voice, "Microphone")
+    W.note(voice, "Keepalive holds your mic open, so muting in Roblox does not last. Use this button to go silent.")
+    W.button(voice, "Turn off and mute me", "Stops keepalive, then mutes your mic.", function() hubNotify(S.voiceMute()) end, true)
+    W.section(voice, "Good to know")
+    W.note(voice, "While on, Roblox voice moderation notices and other Roblox notifications are blocked. "
+        .. "Limits on your account still apply when you rejoin.")
+    W.note(voice, "After a Hub teleport, open the Admin page once to start keepalive again.")
 
     local people = shell.page("Players")
     W.section(people, "Players")
