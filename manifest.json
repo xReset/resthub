@@ -1,11 +1,11 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-30.2117",
-    "revision":  "4ce61ec8388bb262b25c37f5483fba42bcfa50d2",
+    "release":  "2026-12-31.1924",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
-                                  "sha256":  "089053626b40f31c3c90fd26e8a0d502ed73bf1e46acc21bb6a729db023dca0a",
+                                  "sha256":  "047f6e7a89132c335999f7f07c011bdda13fd66327481228ea32a2e59e59b8f1",
                                   "localName":  "hub.lua"
                               },
                   "r3st_runtime.lua":  {
@@ -59,6 +59,10 @@
                   "games/the_survival_games_hub.lua":  {
                                                            "sha256":  "d972ff8f5d6ce4a0f2bb7eb9b412a96086748b0120434a0c5db6ed426dfeb27f",
                                                            "localName":  "the_survival_games_hub.lua"
+                                                       },
+                  "games/ninja_civilization_hub.lua":  {
+                                                           "sha256":  "c6808e7ca1f60a5ef41b843ec5a9a4029b1dc05b34a64beab1b334db9ad53316",
+                                                           "localName":  "ninja_civilization_hub.lua"
                                                        },
                   "games/primal_evolved_hub.lua":  {
                                                        "sha256":  "6ee634bb26921e776f4d0dfa41965a0365ca063b5ed794899ceaecceeaaf1909",
@@ -285,6 +289,12 @@
                         "gameId":  10773741560,
                         "placeId":  72106829458460,
                         "path":  "games/the_survival_games_hub.lua"
+                    },
+                    {
+                        "id":  "ninja-civilization",
+                        "gameId":  10779272649,
+                        "placeId":  136461034864876,
+                        "path":  "games/ninja_civilization_hub.lua"
                     },
                     {
                         "id":  "primal-evolved",

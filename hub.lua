@@ -1,4 +1,5 @@
--- R3ST Hub v2026-12-30.2 (2026-12-30)
+-- R3ST Hub v2026-12-31.1 (2026-12-31)
+-- 2026-12-31.1: register Ninja Civilization markers, target details, alerts and gathering in reach.
 -- 2026-12-30.2: An update that cannot be downloaded keeps the running Hub and offers another try.
 -- 2026-12-30.1: A new version asks in the bottom right corner of the screen, also while the window is hidden: Reload or Later.
 -- 2026-12-29.9: Internal registry change.
@@ -41,7 +42,7 @@
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
 --!nocheck
-local BUILD_VERSION = "2026-12-30.2"
+local BUILD_VERSION = "2026-12-31.1"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -290,6 +291,11 @@ local REGISTRY = {
 		placeId = 72106829458460, gameId = 10773741560,
 		file = "the_survival_games_hub.lua", embed = true, gkey = "__SURVIVAL_GAMES_HUB",
 		desc = "See players, friends and health. Parry help, soft aim and landing camera.",
+	},
+	{ id = "ninja-civilization", moduleKey = "NinjaCivilization", name = "Ninja Civilization", cat = "RPG",
+		placeId = 136461034864876, gameId = 10779272649,
+		file = "ninja_civilization_hub.lua", embed = true, gkey = "__NINJA_CIV_HUB",
+		desc = "See ninjas, their cooldowns, bosses and resources. Warnings, and gathers what is next to you.",
 	},
 	{ id = "primal-evolved", moduleKey = "PrimalEvolved", name = "PRIMAL: EVOLVED CLOVER", cat = "Survival",
 		placeId = 125045292314887, gameId = 10775092853,
