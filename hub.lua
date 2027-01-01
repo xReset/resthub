@@ -2931,7 +2931,9 @@ do
 	if not handoffBoot and not adminKicks then
 		pcall(function()
 			local raw = readfile("admin_settings.txt")
-			keepVoice = type(raw) == "string" and raw:find("voiceSessionOn=true", 1, true) ~= nil
+			for line in tostring(raw or ""):gmatch("[^\r\n]+") do
+				if line == "voiceSessionOn=true" then keepVoice = true break end
+			end
 		end)
 	end
 	-- An Admin that already runs only gets its page back.
