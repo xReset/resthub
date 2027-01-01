@@ -1,4 +1,5 @@
--- R3ST Hub v2027-01-01.1 (2027-01-01)
+-- R3ST Hub v2027-01-01.2 (2027-01-01)
+-- 2027-01-01.2: register ABA fight assists, a learning Auto Bot and autoplay.
 -- 2027-01-01.1: Servers page: your last 5 public servers, each with Rejoin and Copy link.
 -- 2026-12-31.2: Admin gains Voice session keepalive (bundled, no extra script).
 -- 2026-12-31.1: register Ninja Civilization markers, target details, alerts and gathering in reach.
@@ -44,7 +45,7 @@
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
 --!nocheck
-local BUILD_VERSION = "2027-01-01.1"
+local BUILD_VERSION = "2027-01-01.2"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -373,6 +374,11 @@ local REGISTRY = {
 		placeId = 8246089782, gameId = 3163813433, file = "cs_admin.lua", embed = true,
 		gkey = "__CS_ADMIN",
 		desc = "Projectile guidance per class, ally assist and command bar.",
+	},
+	{ id = "aba", moduleKey = "Aba", name = "ABA", cat = "Fighting",
+		placeId = 1458767429, gameId = 578392296, file = "aba_hub.lua", embed = true,
+		gkey = "__ABA_HUB",
+		desc = "Fight assists, a learning Auto Bot and autoplay that joins matches for you.",
 	},
 	{ id = "gakuran", moduleKey = "Gakuran", name = "Gakuran", cat = "Fighting",
 		placeId = 128736949265057, gameId = 9199655655, file = "gakuran_autoparry.lua",

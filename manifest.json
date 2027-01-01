@@ -1,11 +1,11 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2027-01-01.0121",
-    "revision":  "000e8bdf442f3ef4814c0dc698996e6665b6211c",
+    "release":  "2027-01-01.1838",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
-                                  "sha256":  "d85a94d3738ac7d58ef18111c2176c6633289aa972297d8c7d54d9e5c83ce510",
+                                  "sha256":  "815646cd6b6f29de55afe369c879d4491a7d860aee83aaac7bbfcbd349d5036b",
                                   "localName":  "hub.lua"
                               },
                   "r3st_runtime.lua":  {
@@ -120,6 +120,50 @@
                                              "sha256":  "4b76e8cdee34a642e8c1011acb22e0bc7d86ee115901b766b5b9dd37e76ea638",
                                              "localName":  "cs_admin.lua"
                                          },
+                  "games/aba_hub.lua":  {
+                                            "sha256":  "2522600527357c59daa7e93e19ed53e0e7a487ccd0347042ea2e41fcaa8151e7",
+                                            "localName":  "aba_hub.lua"
+                                        },
+                  "games/aba_facts.json":  {
+                                               "sha256":  "870a875e570dab361c4ca8f1e694fdcf289aaad5a11cdefd90ab32f58f059d0e",
+                                               "localName":  "aba_facts.json"
+                                           },
+                  "games/aba_open.json":  {
+                                              "sha256":  "d1f6988cf22f8d5e140fbb82e9d2f15155469264808afc69f0e3aaec530446b7",
+                                              "localName":  "aba_open.json"
+                                          },
+                  "games/aba_seed.json":  {
+                                              "sha256":  "28acb8d36ffbb4d018d15cbb48acd05ff421dcf95017d6f41e66a9e1084eeed2",
+                                              "localName":  "aba_seed.json"
+                                          },
+                  "games/aba_knobs.json":  {
+                                               "sha256":  "fb0fcaca711997c73e2cdf22febb0c82336bba0169bec97bceafac9a850417ac",
+                                               "localName":  "aba_knobs.json"
+                                           },
+                  "games/aba_policy.json":  {
+                                                "sha256":  "b4ff59a1e0a9baf7c031e4fd1cd6541fb587c45f12856c2db62f3fed53f98a95",
+                                                "localName":  "aba_policy.json"
+                                            },
+                  "games/aba_policy_gilgamesh.json":  {
+                                                          "sha256":  "ae87872a62fc93adba5dd71120ca295f1e8bb1d8c5f996da09b9d6c23e9cec00",
+                                                          "localName":  "aba_policy_gilgamesh.json"
+                                                      },
+                  "games/aba_policy_makasoul.json":  {
+                                                         "sha256":  "0684cdb93597b46b6e946e55c58a76bc8230c41fe038e2928227e5b9a08e25b1",
+                                                         "localName":  "aba_policy_makasoul.json"
+                                                     },
+                  "games/aba_policy_meruem.json":  {
+                                                       "sha256":  "a45047dc3cfb1c8239a26a035bf62582ebea38256fe96452c8edb774aa000580",
+                                                       "localName":  "aba_policy_meruem.json"
+                                                   },
+                  "games/aba_policy_toji.json":  {
+                                                     "sha256":  "325ff66b6dc8f0b1e33733695a95450660a41500bf53da715dfc1bfd635240db",
+                                                     "localName":  "aba_policy_toji.json"
+                                                 },
+                  "games/aba_policy_yujiitadori.json":  {
+                                                            "sha256":  "82ef70a7e5227370131154de92e5fa40560a63cda4dd2bab20a3272343e49477",
+                                                            "localName":  "aba_policy_yujiitadori.json"
+                                                        },
                   "games/gakuran_autoparry.lua":  {
                                                       "sha256":  "26c219a47189e12c6391aec841afb410383a8e8b918edf14f9a6541602d30cc8",
                                                       "localName":  "gakuran_autoparry.lua"
@@ -385,6 +429,24 @@
                         "gameId":  3163813433,
                         "placeId":  8246089782,
                         "path":  "games/cs_admin.lua"
+                    },
+                    {
+                        "id":  "aba",
+                        "gameId":  578392296,
+                        "placeId":  1458767429,
+                        "path":  "games/aba_hub.lua",
+                        "data":  [
+                                     "games/aba_facts.json",
+                                     "games/aba_open.json",
+                                     "games/aba_seed.json",
+                                     "games/aba_knobs.json",
+                                     "games/aba_policy.json",
+                                     "games/aba_policy_gilgamesh.json",
+                                     "games/aba_policy_makasoul.json",
+                                     "games/aba_policy_meruem.json",
+                                     "games/aba_policy_toji.json",
+                                     "games/aba_policy_yujiitadori.json"
+                                 ]
                     },
                     {
                         "id":  "gakuran",
