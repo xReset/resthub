@@ -1,11 +1,11 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2026-12-31.2008",
-    "revision":  "f86bf8d39babee8b45435dcc575a9b8da2369e18",
+    "release":  "2027-01-01.0056",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
-                                  "sha256":  "2499cffba7a0a591fda0f06cf3362f28ab7f9125b4d0de4e98e44b6db2918676",
+                                  "sha256":  "d85a94d3738ac7d58ef18111c2176c6633289aa972297d8c7d54d9e5c83ce510",
                                   "localName":  "hub.lua"
                               },
                   "r3st_runtime.lua":  {

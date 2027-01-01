@@ -1,4 +1,5 @@
--- R3ST Hub v2026-12-31.2 (2026-12-31)
+-- R3ST Hub v2027-01-01.1 (2027-01-01)
+-- 2027-01-01.1: Servers page: your last 5 public servers, each with Rejoin and Copy link.
 -- 2026-12-31.2: Admin gains Voice session keepalive (bundled, no extra script).
 -- 2026-12-31.1: register Ninja Civilization markers, target details, alerts and gathering in reach.
 -- 2026-12-30.2: An update that cannot be downloaded keeps the running Hub and offers another try.
@@ -43,7 +44,7 @@
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
 --!nocheck
-local BUILD_VERSION = "2026-12-31.2"
+local BUILD_VERSION = "2027-01-01.1"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -1548,6 +1549,120 @@ do
 		refreshPage("Recent")
 	end)
 end
+-- Servers: the last public servers this PC was in, for going back to the same one.
+-- The file stays on this PC, and server ids never go to a log: logs can be sent.
+do
+	local FILE, KEEP = "r3st_servers.json", 6 -- this server and five before it
+	local page = newPage("Servers")
+	pageHeader(page, "Servers", "Your last 5 public servers where the Hub was loaded, newest first.")
+	local list = scrollList(page, UDim2.fromOffset(24, 96), UDim2.new(1, -48, 1, -120))
+	local player, teleport = game:GetService("Players").LocalPlayer, game:GetService("TeleportService")
+	local joining
+	local function read()
+		local out = {}
+		local ok, saved = pcall(function() return HttpService:JSONDecode(readfile(FILE)) end)
+		for _, item in ipairs(ok and type(saved) == "table" and saved or {}) do
+			if #out < KEEP and type(item) == "table" and type(item.at) == "number"
+				and type(item.place) == "string" and item.place:match("^%d+$")
+				and type(item.job) == "string" and #item.job == 36 and item.job:match("^[%x%-]+$") then
+				out[#out + 1] = { place = item.place, job = item.job, at = item.at,
+					game = type(item.game) == "string" and item.game:match("^%d+$") or "0",
+					name = type(item.name) == "string" and item.name:sub(1, 80) or "Roblox game" }
+			end
+		end
+		return out
+	end
+	local function ago(at)
+		local minutes = math.max(0, os.time() - at) // 60
+		if minutes < 1 then return "just now" end
+		if minutes < 60 then return minutes .. " min ago" end
+		if minutes < 1440 then return minutes // 60 .. " h ago" end
+		return minutes // 1440 .. " d ago"
+	end
+	local function rejoin(server)
+		if joining then return end
+		local mine = {}
+		joining = mine
+		setLaunchToast("Joining " .. server.name .. "...", false)
+		local ok, why = pcall(function() teleport:TeleportToPlaceInstance(tonumber(server.place), server.job, player) end)
+		if not ok then
+			joining = nil
+			hubLog("warn", "rejoin refused: " .. (tostring(why):gsub("%x+%-%x+%-%x+%-%x+%-%x+", "[server]")))
+			setLaunchToast("The jump did not start. Use Copy link and open it in a browser.", true)
+			return
+		end
+		task.delay(20, function() if joining == mine then joining = nil end end)
+	end
+	pcall(function()
+		connect(teleport.TeleportInitFailed, function(who, result)
+			if who ~= player or not joining then return end
+			joining = nil
+			local kind = typeof(result) == "EnumItem" and result.Name or tostring(result)
+			local text = kind == "GameFull" and "That server is full. Try again in a moment."
+				or (kind == "GameEnded" or kind == "GameNotFound") and "That server has closed."
+				or kind == "Flooded" and "Too many tries. Wait a little, then try again."
+				or "Roblox blocked the jump from this game. Use Copy link and open it in a browser."
+			-- After the handoff's own general message, so this clearer one stays.
+			task.defer(function() if alive then setLaunchToast(text, true) end end)
+		end)
+	end)
+	painters.Servers, stale.Servers = function()
+		for _, child in ipairs(list:GetChildren()) do child:Destroy() end
+		pruneConnections()
+		local servers = read()
+		for i, server in ipairs(servers) do
+			local here = server.job == game.JobId
+			local row = card(list, UDim2.new(1, -SPACE.sm, 0, 76), UDim2.fromOffset(0, (i - 1) * 86))
+			row.Name = "R3ST_Server"
+			local art = mk("ImageLabel", { Size = UDim2.fromOffset(52, 52), Position = UDim2.fromOffset(12, 12),
+				BackgroundColor3 = C.row, BorderSizePixel = 0, ScaleType = Enum.ScaleType.Crop }, row)
+			round(art, 10)
+			applyThumbnail(art, { gameId = server.game })
+			label(row, server.name, UDim2.new(1, -310, 0, 22), UDim2.fromOffset(78, 15), 16, C.text, true).TextTruncate =
+				Enum.TextTruncate.AtEnd
+			label(row, (here and "You are here, joined " or "Joined ") .. ago(server.at), UDim2.new(1, -310, 0, 18),
+				UDim2.fromOffset(78, 40), 13, here and C.dawn or C.dim)
+			local copy = button(row, "Copy link", UDim2.fromOffset(100, 36), UDim2.new(1, -222, 0, 20))
+			connect(copy.Activated, function()
+				local link = "https://www.roblox.com/games/start?placeId=" .. server.place .. "&gameInstanceId=" .. server.job
+				local copied = type(setclipboard) == "function" and pcall(setclipboard, link)
+				setLaunchToast(copied and "Link copied. Open it in a browser to join that server."
+					or "This executor cannot copy text.", not copied)
+			end)
+			local go = button(row, "Rejoin", UDim2.fromOffset(100, 36), UDim2.new(1, -112, 0, 20))
+			connect(go.Activated, function() rejoin(server) end)
+		end
+		list.CanvasSize = UDim2.fromOffset(0, math.max(#servers * 86, 160))
+		if #servers == 0 then
+			emptyState(list, "No servers yet", "Public servers appear here once the Hub has loaded in them.", "refresh")
+		end
+	end, true
+	-- Read again right before writing: another client or the old Hub may have added one.
+	function shared.noteServer()
+		local known, private = pcall(function() return game.PrivateServerId end)
+		if #game.JobId ~= 36 or (known and private and private ~= "") then return end
+		local name = activeEntry and activeEntry.name
+		if not name then
+			local ok, info = pcall(function()
+				return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
+			end)
+			name = ok and type(info) == "table" and type(info.Name) == "string" and info.Name or "Roblox game"
+		end
+		if not alive then return end
+		local out = { { place = ("%d"):format(game.PlaceId), game = ("%d"):format(game.GameId), job = game.JobId,
+			name = name, at = os.time() } }
+		for _, server in ipairs(read()) do
+			if server.job == game.JobId then
+				out[1].at = server.at -- a reload is not a new visit
+			elseif #out < KEEP then
+				out[#out + 1] = server
+			end
+		end
+		local ok, why = pcall(function() writefile(FILE, HttpService:JSONEncode(out)) end)
+		if not ok then hubLog("warn", "server list not saved: " .. tostring(why)) end
+		refreshPage("Servers")
+	end
+end
 -- Finder and setups for the mounted game module. Both read the kit's shell, so a
 -- module gets them without any code of its own.
 do
@@ -2108,6 +2223,7 @@ do
 	}
 	-- Newest first; keep it to what a player would notice.
 	local news = {
+		"Servers page: go back to one of your last 5 public servers, or copy its link.",
 		"Problems now report themselves: errors, kicks, freezes, settings and buttons used go to the developer.",
 		"A new look: calm graphite, bright moonlight, and game covers instead of a long list.",
 		"Reload now loads the newest version of the whole Hub.",
@@ -2193,7 +2309,7 @@ do
 		navOrder[#navOrder + 1] = { "dot", activeEntry.name }
 	end
 	for _, group in ipairs({
-		{ "Library", { "home", "Home" }, { "starOn", "Favorites" }, { "clock", "Recent" } },
+		{ "Library", { "home", "Home" }, { "starOn", "Favorites" }, { "clock", "Recent" }, { "refresh", "Servers" } },
 		{ "Tools", { "terminal", "Admin" }, { "anims", "Anims" }, mountShaders and { "eye", "Shaders" } or nil },
 		{ "Hub", { "gear", "Settings" }, { "info", "About" } },
 	}) do
@@ -3006,6 +3122,7 @@ function scope.afterTakeover()
 	end
 end
 api.ready = true
+task.spawn(shared.noteServer)
 -- If the swap still fails, release gives the queued loader back to the resident Hub.
 if state.teleportRecovery and armHandoff() then scope.own(handoff.release) end
 if handoffBoot then
