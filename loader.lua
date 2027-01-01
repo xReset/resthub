@@ -1,4 +1,5 @@
--- R3ST Hub remote loader v2026-12-29.1
+-- R3ST Hub remote loader v2027-01-01.1
+-- 2027-01-01.1: also downloads the data files a game module needs.
 -- 2026-12-29.1: also downloads the Shaders page.
 -- 2026-12-24.3: a failure that was already sent says so instead of asking the person to pass it on.
 -- 2026-12-24.2: startup steps and failures reach the developer (asks once); a failed start retries when a fix is out.
@@ -8,7 +9,7 @@
 -- 2026-12-23.2: downloads only changed files, all at once; shows progress and failures; announces new releases.
 -- Rung 2: distribution/bootstrap only; no game state or Roblox remotes touched.
 
-local LOADER_VERSION = 11
+local LOADER_VERSION = 12
 local OWNER, REPO, CHANNEL = "xReset", "resthub", "main"
 local RAW_ROOT = ("https://raw.githubusercontent.com/%s/%s/"):format(OWNER, REPO)
 local MANIFEST_URL = RAW_ROOT .. CHANNEL .. "/manifest.json"
@@ -334,6 +335,11 @@ if manifest.files["r3st_errors.lua"] then optional[#optional + 1] = "r3st_errors
 if manifest.files["r3st_art.lua"] then optional[#optional + 1] = "r3st_art.lua" end
 if manifest.files["admin.lua"] then optional[#optional + 1] = "admin.lua" end
 if manifest.files["shaders.lua"] then optional[#optional + 1] = "shaders.lua" end
+-- Data a module reads at runtime: verified and cached like code, never compiled. Without it the module still starts.
+local data = {}
+if selected and type(selected.data) == "table" then
+    for _, remotePath in ipairs(selected.data) do data[remotePath] = true; optional[#optional + 1] = remotePath end
+end
 local releaseRoot = RAW_ROOT .. manifest.revision .. "/"
 local staged = {}
 local specs = {}
@@ -351,6 +357,7 @@ local function validateSpec(remotePath)
         or spec.localName:find("[/\\]") or not spec.localName:match("^[%w%._%-]+$") then
         fail("unsafe cache filename for " .. remotePath)
     end
+    if data[remotePath] and not spec.localName:match("%.json$") then fail("unsafe data file " .. remotePath) end
     specs[remotePath] = spec
     return spec
 end
@@ -410,6 +417,7 @@ end
 -- Compile every executable before publishing the staged release to cache.
 local compiled = {}
 for remotePath, item in pairs(staged) do
+    if data[remotePath] then continue end
     local chunk, compileError = loadstring(item.body, "=resthub/" .. remotePath)
     if not chunk then
         if not table.find(optional, remotePath) then fail("compile failed for " .. remotePath .. ": " .. tostring(compileError)) end

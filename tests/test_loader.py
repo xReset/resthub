@@ -283,6 +283,19 @@ assert(coroutine.resume(watcher)); assert(coroutine.status(watcher)=="dead" and 
                 self.run_loader(page, f'assert(ok,err); assert(hubRan and cache["{name}"])')
                 self.run_loader(page + f'bodies["{name}"]="corrupt"', f'assert(ok,err); assert(hubRan and not cache["{name}"])')
 
+    def test_module_data_is_cached_not_compiled_and_only_for_its_game(self):
+        setup = """
+for _,m in ipairs(manifest.modules) do if m.id=="%s" then m.data={"games/d.json"} end end
+manifest.files["games/d.json"]={sha256=string.rep("b",64),localName="d.json"}
+bodies["games/d.json"]="{}"; digests["{}"]=string.rep("b",64)
+local plain=env.loadstring
+env.loadstring=function(body,name) assert(body~="{}","data compiled"); return plain(body,name) end
+"""
+        self.run_loader(setup % "bizarre-day-classic", 'assert(ok,err); assert(hubRan and cache["d.json"]=="{}")')
+        self.run_loader(setup % "bizarre-day-classic" + 'bodies["games/d.json"]="corrupt"',
+                        'assert(ok,err); assert(hubRan and not cache["d.json"])')
+        self.run_loader(setup % "clover", 'assert(ok,err); assert(hubRan and not fetched["games/d.json"])')
+
     def test_a_hub_that_refuses_to_start_is_reported(self):
         self.run_loader('hubSilent=true; cache["logs/r3st_reload.log"]="FAILED takeover blocked\\n"', '''
 assert(not ok and tostring(err):find("takeover blocked",1,true),tostring(err)); assert(g.__RESTHUB_LOADER.running==false)

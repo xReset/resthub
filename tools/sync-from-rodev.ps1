@@ -34,6 +34,10 @@ $LocalNames = [ordered]@{
 foreach ($module in $Modules) {
     $Copies[$module.source] = $module.path
     $LocalNames[$module.path] = $module.localName
+    foreach ($file in $module.data) {
+        $Copies[$file.source] = $file.path
+        $LocalNames[$file.path] = $file.localName
+    }
 }
 foreach ($pair in $Copies.GetEnumerator()) {
     $from = Join-Path $Source $pair.Key
@@ -46,7 +50,7 @@ foreach ($pair in $Copies.GetEnumerator()) {
 }
 # Drop mirrored game modules that left the canonical registry so stale code is never served.
 $released = @($LocalNames.Keys)
-Get-ChildItem (Join-Path $Root "games") -Filter *.lua | ForEach-Object {
+Get-ChildItem (Join-Path $Root "games") -File | Where-Object { $_.Extension -in ".lua", ".json" } | ForEach-Object {
     if ($released -notcontains "games/$($_.Name)") {
         Remove-Item -LiteralPath $_.FullName
         Write-Host "PRUNED games/$($_.Name)"
@@ -65,7 +69,9 @@ $Manifest = [ordered]@{
     revision = $Revision
     files = $Files
     modules = @($Modules | ForEach-Object {
-        [ordered]@{ id = $_.id; gameId = $_.gameId; placeId = $_.placeId; path = $_.path }
+        $row = [ordered]@{ id = $_.id; gameId = $_.gameId; placeId = $_.placeId; path = $_.path }
+        if (@($_.data).Count -gt 0) { $row.data = [string[]]@($_.data | ForEach-Object { $_.path }) }
+        $row
     })
 }
 $json = $Manifest | ConvertTo-Json -Depth 8

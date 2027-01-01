@@ -14,7 +14,8 @@ This repo is public executable distribution. Stop if a diff contains credentials
 RoDev is canonical; resthub is a generated distribution. `tools/sync-from-rodev.ps1`
 copies `scripts/{hub,r3st_runtime,r3st_ui,r3st_errors,r3st_art,anims,admin,shaders}.lua`, `lib/log.lua` and every module in the
 canonical Hub registry (via `tools/registry.py`) into `games/`, and prunes mirrored modules that
-left the registry. There is no hand-maintained file list.
+left the registry. There is no hand-maintained file list. A game that reads data files lists them in
+RoDev's `games/<game>/release_data.json`; they become `data` of its manifest row and the loader caches them.
 
 For mirrored Luau: load RoDev's required skills, edit canonical source, pass `ship-luau`, then run `tools/sync-from-rodev.ps1`. Never fix only the mirror.
 

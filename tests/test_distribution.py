@@ -21,10 +21,11 @@ class DistributionTests(unittest.TestCase):
         modules = registry.modules(SOURCE)
         self.assertEqual(manifest["modules"], [
             {k: row[k] for k in ("id", "gameId", "placeId", "path")}
+            | ({"data": [f["path"] for f in row["data"]]} if row["data"] else {})
             for row in modules
         ])
-        for row in modules:
-            with self.subTest(module=row["id"]):
+        for row in modules + [f for m in modules for f in m["data"]]:
+            with self.subTest(module=row["path"]):
                 expected = (SOURCE / row["source"]).read_text(encoding="utf-8").encode("utf-8")
                 self.assertEqual((ROOT / row["path"]).read_bytes(), expected)
                 self.assertEqual(manifest["files"][row["path"]], {
