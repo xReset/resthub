@@ -1,4 +1,6 @@
--- R3ST Admin v2027-01-01.2
+-- R3ST Admin v2027-01-01.3
+-- 2027-01-01.3: Keep core StateChanged listeners; sync ADI.Active + SetUserActive so
+-- the mic is live on the new audio API.
 -- 2027-01-01.2: Mic lookup no longer scans LocalPlayer descendants every frame.
 -- 2027-01-01.1: Voice keepalive verifies the mic is really open and retries, covers
 -- every local AudioDeviceInput, and rejoins voice if switched off during a refresh.
@@ -32,7 +34,7 @@
 -- Generic renderer settings, not a game-specific behaviour adapter. Effects may
 -- carry gameplay cues; use normalquality to restore them. FPS gains need live measurement.
 -- Changelog: 2026-11-02.1-freecam-restore Return from freecam without leaving an elevated camera.
-local BUILD_VERSION = "2027-01-01.2"
+local BUILD_VERSION = "2027-01-01.3"
 if not game:IsLoaded() then game.Loaded:Wait() end
 local ADMIN_LOG_FILE = "logs/admin.log"
 
@@ -194,6 +196,7 @@ local vcSession = (function()
     local VCS = proxyService("VoiceChatService")
     local VCI = proxyService("VoiceChatInternal")
     local NotificationService = findService("NotificationService")
+    local RobloxReplicatedStorage = findService("RobloxReplicatedStorage")
 
     local V = {
         alive = true, enabled = false, runId = 0, busy = false, pending = false, scheduled = false,
@@ -203,7 +206,7 @@ local vcSession = (function()
         eventObserver = nil, eventObserverFn = nil,
         eventObserverFailed = false, groupId = nil, lastGroupId = nil,
         lastRecoverAt = -1e9, lastEventLogAt = -1e9, lastScanAt = -1e9, lastMuteLogAt = -1e9,
-        lastPublishFailAt = -1e9, leftForRefresh = false,
+        lastPublishFailAt = -1e9, lastMicLiveNote = "", leftForRefresh = false,
         lastState = "?",
         stats = { eventsHeld = 0, reconnects = 0, joinOk = 0, joinFail = 0, groupOk = 0, groupFail = 0,
             muteFixed = 0, connsHeld = 0 },
@@ -255,6 +258,8 @@ local vcSession = (function()
         return stateWord(value)
     end
 
+    local setMicLive
+
     local function publishOn(reason)
         local ok, result = callMethod(VCI, "PublishPause", false)
         if (not ok or result == false) and VCS then
@@ -268,7 +273,9 @@ local vcSession = (function()
         end
         local pausedKnown = okPaused and type(paused) == "boolean"
         local done = pausedKnown and paused == false or (not pausedKnown and ok and result ~= false)
-        if not done then
+        if done then
+            if setMicLive then setMicLive(true) end
+        else
             local now = os.clock()
             if now - V.lastPublishFailAt >= 2.0 then
                 V.lastPublishFailAt = now
@@ -314,6 +321,31 @@ local vcSession = (function()
         end
         for adi in pairs(V.adiTracked) do add(adi) end
         return out
+    end
+
+    -- New Audio API: CoreVoiceManager marks the local mic live by setting
+    -- ADI.Active and firing SetUserActive. PublishPause alone leaves it silent.
+    setMicLive = function(active)
+        if read(VCS, "UseNewAudioApi") ~= true then return 0, false end
+        local want = active == true
+        local touched = 0
+        for _, adi in ipairs(localAdis()) do
+            if pcall(function() adi.Active = want end) then touched = touched + 1 end
+        end
+        local fired = false
+        if RobloxReplicatedStorage then
+            local okF, ev = pcall(function() return RobloxReplicatedStorage:FindFirstChild("SetUserActive") end)
+            if okF and ev then
+                local okFire = pcall(function() ev:FireServer(want) end)
+                fired = okFire and true or false
+            end
+        end
+        local line = "active=" .. tostring(want) .. " adis=" .. tostring(touched) .. " remote=" .. tostring(fired)
+        if line ~= V.lastMicLiveNote then
+            V.lastMicLiveNote = line
+            note("mic " .. line)
+        end
+        return touched, fired
     end
 
     local function restoreMute(reason)
@@ -486,8 +518,9 @@ local vcSession = (function()
             end
         end
         if VCI then
+            -- StateChanged stays connected: CoreVoiceManager's handler syncs the mic
+            -- (ADI.Active + SetUserActive) on Joined. Only moderation is held.
             holdConnectionsOn(read(VCI, "LocalPlayerModerated"), "session notices", reason)
-            holdConnectionsOn(read(VCI, "StateChanged"), "session state", reason)
         end
     end
 
@@ -808,12 +841,20 @@ local vcSession = (function()
         isEnabled = function() return V.enabled end,
         muteLocalMics = function()
             scanAllAdis()
+            local newApi = read(VCS, "UseNewAudioApi") == true
             local found, open = 0, 0
             for _, adi in ipairs(localAdis()) do
                 found = found + 1
-                pcall(function() adi.Muted = true end)
+                pcall(function()
+                    adi.Muted = true
+                    if newApi then adi.Active = false end
+                end)
                 local ok, muted = pcall(function() return adi.Muted end)
                 if not ok or muted ~= true then open = open + 1 end
+            end
+            if found > 0 and newApi and RobloxReplicatedStorage then
+                local okF, ev = pcall(function() return RobloxReplicatedStorage:FindFirstChild("SetUserActive") end)
+                if okF and ev then pcall(function() ev:FireServer(false) end) end
             end
             return found, open
         end,

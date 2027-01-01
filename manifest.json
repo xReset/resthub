@@ -1,8 +1,8 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2027-01-01.0102",
-    "revision":  "2118371d85b7731b291c59d6ad3806e0253733fb",
+    "release":  "2027-01-01.0121",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
                                   "sha256":  "d85a94d3738ac7d58ef18111c2176c6633289aa972297d8c7d54d9e5c83ce510",
@@ -29,7 +29,7 @@
                                     "localName":  "anims.lua"
                                 },
                   "admin.lua":  {
-                                    "sha256":  "5da23e3b9aebf49b53c67aef541df498ad70c07e0372160bda998ebfa51b8391",
+                                    "sha256":  "141642510488bc12fccd64f69eab7a13012f893b41a4ea5f8b868c2b6077279c",
                                     "localName":  "admin.lua"
                                 },
                   "shaders.lua":  {
