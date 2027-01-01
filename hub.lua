@@ -1,4 +1,5 @@
--- R3ST Hub v2026-12-31.1 (2026-12-31)
+-- R3ST Hub v2026-12-31.2 (2026-12-31)
+-- 2026-12-31.2: Admin gains Voice session keepalive (bundled, no extra script).
 -- 2026-12-31.1: register Ninja Civilization markers, target details, alerts and gathering in reach.
 -- 2026-12-30.2: An update that cannot be downloaded keeps the running Hub and offers another try.
 -- 2026-12-30.1: A new version asks in the bottom right corner of the screen, also while the window is hidden: Reload or Later.
@@ -42,7 +43,7 @@
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
 --!nocheck
-local BUILD_VERSION = "2026-12-31.1"
+local BUILD_VERSION = "2026-12-31.2"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -551,7 +552,7 @@ local GENERAL = {
 		desc = "Animation packs: 21 custom, 35 Roblox, 57 UGC. Mix them per slot.",
 	},
 	{ id = "admin", name = "Admin", file = "admin.lua", embed = true, gkey = "Admin",
-		desc = "Speed, teleport, players, camera and light for every game, plus the ] command bar.",
+		desc = "Speed, teleport, players, camera, light and voice session keepalive for every game, plus the ] command bar.",
 	},
 	{ id = "shaders", name = "Shaders", file = "shaders.lua", embed = true, gkey = "__SHADERS",
 		desc = "Ray traced light, reflections, weather, time of day and colour looks.",
@@ -2924,8 +2925,19 @@ do
 	-- One after the other also keeps them off each other's module lock.
 	local order = { "anims", mountShaders and "shaders" or nil }
 	if activeEntry then table.insert(order, 1, activeEntry.id) end
+	-- Keep voice session keepalive available from the Hub even when Admin's
+	-- own auto-start is switched off: if it was left on, start Admin for it.
+	local keepVoice = false
+	if not handoffBoot and not adminKicks then
+		pcall(function()
+			local raw = readfile("admin_settings.txt")
+			keepVoice = type(raw) == "string" and raw:find("voiceSessionOn=true", 1, true) ~= nil
+		end)
+	end
 	-- An Admin that already runs only gets its page back.
-	if resident or (not handoffBoot and state.autoAdmin ~= false and not adminKicks) then order[#order + 1] = "admin" end
+	if resident or keepVoice or (not handoffBoot and state.autoAdmin ~= false and not adminKicks) then
+		order[#order + 1] = "admin"
+	end
 	local at = 0
 	local function step(i)
 		if not alive or i <= at or not order[i] then return end

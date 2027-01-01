@@ -1,4 +1,6 @@
--- R3ST Admin v2026-12-29.2
+-- R3ST Admin v2026-12-31.1
+-- 2026-12-31.1: Voice session keepalive on the Admin page and `voice` command: keeps the voice
+-- channel connected, restores it when it drops, and saves the switch. No extra script needed.
 -- 2026-12-29.2: `shaders` command and View rows for the Shaders page.
 -- 2026-12-24.1: Admin is one file and lives on its Hub page. The separate loader, core and rejoin files
 -- are gone, so it works wherever the Hub works. Walk speed is only written while Speed is on, and the
@@ -26,7 +28,7 @@
 -- Generic renderer settings, not a game-specific behaviour adapter. Effects may
 -- carry gameplay cues; use normalquality to restore them. FPS gains need live measurement.
 -- Changelog: 2026-11-02.1-freecam-restore Return from freecam without leaving an elevated camera.
-local BUILD_VERSION = "2026-12-29.2"
+local BUILD_VERSION = "2026-12-31.1"
 if not game:IsLoaded() then game.Loaded:Wait() end
 local ADMIN_LOG_FILE = "logs/admin.log"
 
@@ -98,6 +100,7 @@ S.clickTpArmed   = false
 S.noclipOn       = false
 S.antiVoidOn     = false
 S.airwalkOn      = false
+S.voiceSessionOn = false
 S.tpYOffset      = 3
 S.bindCapture    = nil       -- action name when UI waits for key press
 S.binds          = {
@@ -147,6 +150,581 @@ local function clearConns()
     for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
     table.clear(S.conns)
 end
+
+-- ---------- voice session keepalive ----------
+-- Keeps an active voice channel connected and restores it if the session ends.
+-- Self-contained so the Hub and Admin need no extra script.
+local vcSession = (function()
+    local CONFIG = {
+        LEAVE_JOIN_WAIT = 2.5,
+        JOIN_GROUP_CALLS = 3,
+        JOIN_GROUP_FALLBACK_CALLS = 1,
+        RECOVER_COOLDOWN = 2.0,
+        RECOVER_ATTEMPTS = 3,
+        RECOVER_VERIFY_WAIT = 0.9,
+        RECOVER_RETRY_WAIT = 0.6,
+        POLL_SEC = 0.5,
+        RESCAN_SEC = 2.0,
+        EVENT_LOG_GAP = 0.1,
+    }
+
+    local function findService(name)
+        local ok, value = pcall(function() return game:GetService(name) end)
+        if ok and value then return value end
+        ok, value = pcall(function() return game:FindService(name) end)
+        if ok then return value end
+        return nil
+    end
+
+    local function proxyService(name)
+        local raw = findService(name)
+        if not raw then return nil end
+        if type(cloneref) == "function" then
+            local ok, clone = pcall(cloneref, raw)
+            if ok and clone then return clone end
+        end
+        return raw
+    end
+
+    local EventHttp = game:GetService("HttpService")
+    local VCS = proxyService("VoiceChatService")
+    local VCI = proxyService("VoiceChatInternal")
+    local NotificationService = findService("NotificationService")
+
+    local V = {
+        alive = true, enabled = false, runId = 0, busy = false, pending = false, scheduled = false,
+        refreshing = false, sawJoined = false,
+        vciConns = {}, vciBound = {}, coreConns = {}, coreConnSet = {}, ownFns = {},
+        adiConns = {}, adiBound = {}, eventObserver = nil, eventObserverFn = nil,
+        eventObserverFailed = false, groupId = nil, lastGroupId = nil,
+        lastRecoverAt = -1e9, lastEventLogAt = -1e9, lastScanAt = -1e9, lastMuteLogAt = -1e9,
+        lastState = "?",
+        stats = { eventsHeld = 0, reconnects = 0, joinOk = 0, joinFail = 0, groupOk = 0, groupFail = 0,
+            muteFixed = 0, connsHeld = 0 },
+    }
+
+    local function note(text) Log.info("voice: " .. tostring(text)) end
+
+    local function read(inst, key)
+        if not inst then return nil end
+        local ok, value = pcall(function() return inst[key] end)
+        if ok then return value end
+        if type(gethiddenproperty) == "function" then
+            ok, value = pcall(gethiddenproperty, inst, key)
+            if ok then return value end
+        end
+        return nil
+    end
+
+    local function callMethod(obj, key, ...)
+        if not obj then return false, "missing" end
+        local okRead, fn = pcall(function() return obj[key] end)
+        if not okRead or type(fn) ~= "function" then
+            fn = nil
+            if type(gethiddenproperty) == "function" then
+                local okHidden, hidden = pcall(gethiddenproperty, obj, key)
+                if okHidden and type(hidden) == "function" then fn = hidden end
+            end
+        end
+        if type(fn) ~= "function" then return false, "missing" end
+        local args = table.pack(...)
+        return pcall(function() return fn(obj, table.unpack(args, 1, args.n)) end)
+    end
+
+    local function stateWord(value)
+        local text = tostring(value or "")
+        if text == "" then return "?" end
+        if text:find("Joining", 1, true) then return "joining" end
+        if text:find("Joined", 1, true) then return "joined" end
+        if text:find("Leaving", 1, true) then return "leaving" end
+        if text:find("Ended", 1, true) then return "ended" end
+        if text:find("Failed", 1, true) then return "failed" end
+        if text:find("Idle", 1, true) then return "idle" end
+        return text
+    end
+
+    local function currentState()
+        local value = read(VCI, "VoiceChatState")
+        if value == nil then value = read(VCS, "VoiceChatState") end
+        return stateWord(value)
+    end
+
+    local function publishOn(reason)
+        local ok, result = callMethod(VCI, "PublishPause", false)
+        local okPaused, paused = callMethod(VCI, "IsPublishPaused")
+        local done = ok and (result ~= false or (okPaused and paused == false))
+        if not done then note("open mic failed reason=" .. tostring(reason)) end
+        return done
+    end
+
+    local function localAdis()
+        local out, seen = {}, {}
+        local function add(adi)
+            if adi and not seen[adi] then
+                local ok, isAdi = pcall(function() return adi:IsA("AudioDeviceInput") end)
+                if ok and isAdi then seen[adi] = true; out[#out + 1] = adi end
+            end
+        end
+        local okFirst, first = pcall(function() return lp:FindFirstChildOfClass("AudioDeviceInput") end)
+        if okFirst then add(first) end
+        local okChildren, children = pcall(function() return lp:GetChildren() end)
+        if okChildren and type(children) == "table" then
+            for _, child in ipairs(children) do add(child) end
+        end
+        return out
+    end
+
+    local function restoreMute(reason)
+        if not V.alive or not V.enabled then return end
+        for _, adi in ipairs(localAdis()) do
+            if read(adi, "Muted") == true then
+                local canLog = (os.clock() - V.lastMuteLogAt) >= 0.25
+                if canLog then V.lastMuteLogAt = os.clock() end
+                if pcall(function() adi.Muted = false end) then
+                    V.stats.muteFixed = V.stats.muteFixed + 1
+                    if canLog then note("mic active again reason=" .. tostring(reason)) end
+                end
+            end
+        end
+    end
+
+    local function stopAdiWatch()
+        for _, conn in ipairs(V.adiConns) do pcall(function() conn:Disconnect() end) end
+        table.clear(V.adiConns)
+        table.clear(V.adiBound)
+    end
+
+    local function startAdiWatch()
+        stopAdiWatch()
+        local okBeat, beat = pcall(function()
+            return RunService.Heartbeat:Connect(function()
+                if V.alive and V.enabled then restoreMute("tick") end
+            end)
+        end)
+        if okBeat and beat then V.adiConns[#V.adiConns + 1] = beat end
+        for _, adi in ipairs(localAdis()) do
+            if not V.adiBound[adi] then
+                V.adiBound[adi] = true
+                local okSig, sig = pcall(function() return adi:GetPropertyChangedSignal("Muted") end)
+                if okSig and typeof(sig) == "RBXScriptSignal" then
+                    local okConn, conn = pcall(function()
+                        return sig:Connect(function()
+                            if V.alive and V.enabled and read(adi, "Muted") == true then
+                                restoreMute("change")
+                            end
+                        end)
+                    end)
+                    if okConn and conn then V.adiConns[#V.adiConns + 1] = conn end
+                end
+            end
+        end
+        local okAdded, added = pcall(function()
+            return lp.ChildAdded:Connect(function(child)
+                if V.alive and V.enabled and child:IsA("AudioDeviceInput") then startAdiWatch() end
+            end)
+        end)
+        if okAdded and added then V.adiConns[#V.adiConns + 1] = added end
+        restoreMute("start")
+    end
+
+    local function eventField(event, key)
+        if event == nil then return nil end
+        local ok, value = pcall(function() return event[key] end)
+        if ok then return value end
+        return nil
+    end
+
+    local function decodeDetail(detail)
+        if type(detail) ~= "string" or detail == "" then return nil end
+        local ok, decoded = pcall(function() return EventHttp:JSONDecode(detail) end)
+        if ok and type(decoded) == "table" then return decoded end
+        return nil
+    end
+
+    local EVENT_NAMESPACES = { VoiceModeration = true, VoiceNotifications = true }
+    local INTERVENTION_NAMESPACES = { FeatureIntervention = true, ExperienceIntervention = true }
+
+    local function isChannelEvent(event)
+        local nsValue = eventField(event, "namespace")
+        if nsValue == nil then return false, nil, nil end
+        local namespace = tostring(nsValue)
+        local detail = eventField(event, "detail")
+        if EVENT_NAMESPACES[namespace] then
+            local decoded = decodeDetail(detail)
+            local kind = type(decoded) == "table" and tostring(decoded.type or "?") or "?"
+            return true, namespace, kind
+        end
+        if INTERVENTION_NAMESPACES[namespace] then
+            local decoded = decodeDetail(detail)
+            if type(decoded) == "table" and tostring(decoded.abuseVector or "") == "voice" then
+                return true, namespace, tostring(decoded.type or "?")
+            end
+        end
+        return false, namespace, nil
+    end
+
+    local function ensureEventObserver(sig)
+        if V.eventObserver or V.eventObserverFailed then return end
+        local fn = function(event)
+            if not V.alive or not V.enabled then return end
+            local held, namespace, kind = isChannelEvent(event)
+            if not held then return end
+            local now = os.clock()
+            if (now - V.lastEventLogAt) >= CONFIG.EVENT_LOG_GAP then
+                V.lastEventLogAt = now
+                V.stats.eventsHeld = V.stats.eventsHeld + 1
+                note("channel notice held: " .. tostring(namespace) .. "/" .. tostring(kind))
+            end
+            task.spawn(function()
+                if V.alive and V.enabled then publishOn("channel notice") end
+            end)
+        end
+        V.ownFns[fn] = true
+        local ok, conn = pcall(function() return sig:Connect(fn) end)
+        if ok and conn then
+            V.eventObserver = conn
+            V.eventObserverFn = fn
+        else
+            V.eventObserverFailed = true
+            note("channel observer unavailable")
+        end
+    end
+
+    local function holdConnectionsOn(sig, label, reason)
+        if typeof(sig) ~= "RBXScriptSignal" or type(getconnections) ~= "function" then return 0 end
+        local ok, list = pcall(getconnections, sig)
+        if not ok or type(list) ~= "table" then return 0 end
+        local held = 0
+        for _, conn in ipairs(list) do
+            if not V.coreConnSet[conn] then
+                local fn = nil
+                pcall(function() fn = conn.Function end)
+                if not V.ownFns[fn] then
+                    local active = true
+                    pcall(function() active = conn.Enabled end)
+                    if active == true then
+                        local disabled = pcall(function() conn:Disable() end)
+                        if disabled then
+                            V.coreConnSet[conn] = true
+                            V.coreConns[#V.coreConns + 1] = { conn = conn, label = label }
+                            V.stats.connsHeld = V.stats.connsHeld + 1
+                            held = held + 1
+                        end
+                    end
+                end
+            end
+        end
+        if held > 0 then note("listener holds n=" .. held .. " " .. tostring(label) .. " (" .. tostring(reason) .. ")") end
+        return held
+    end
+
+    local function applyHolds(reason)
+        if NotificationService then
+            local eventSignal = read(NotificationService, "RobloxEventReceived")
+            if typeof(eventSignal) == "RBXScriptSignal" then
+                ensureEventObserver(eventSignal)
+                holdConnectionsOn(eventSignal, "channel events", reason)
+            end
+        end
+        if VCI then
+            holdConnectionsOn(read(VCI, "LocalPlayerModerated"), "session notices", reason)
+            holdConnectionsOn(read(VCI, "StateChanged"), "session state", reason)
+        end
+    end
+
+    local function restoreHolds(reason)
+        local count = 0
+        for i = #V.coreConns, 1, -1 do
+            local row = V.coreConns[i]
+            if pcall(function() row.conn:Enable() end) then count = count + 1 end
+        end
+        table.clear(V.coreConns)
+        table.clear(V.coreConnSet)
+        if count > 0 then note("listener holds released n=" .. count .. " (" .. tostring(reason) .. ")") end
+    end
+
+    local function dropEventObserver(reason)
+        if V.eventObserver then
+            pcall(function() V.eventObserver:Disconnect() end)
+            V.eventObserver = nil
+            V.eventObserverFn = nil
+            note("channel observer released (" .. tostring(reason) .. ")")
+        end
+    end
+
+    local function unbindVciSignals()
+        for _, conn in ipairs(V.vciConns) do pcall(function() conn:Disconnect() end) end
+        table.clear(V.vciConns)
+        table.clear(V.vciBound)
+    end
+
+    local reconnectVoice
+    local queueReconnect
+
+    local function bindVciSignal(name, fn)
+        if not VCI or V.vciBound[name] then return end
+        local sig = read(VCI, name)
+        if typeof(sig) ~= "RBXScriptSignal" then return end
+        local ok, conn = pcall(function() return sig:Connect(fn) end)
+        if ok and conn then
+            V.vciConns[#V.vciConns + 1] = conn
+            V.vciBound[name] = true
+        end
+    end
+
+    local function bindVciSignals()
+        unbindVciSignals()
+        if not VCI then return end
+        local onNotice = function(...)
+            if not V.alive or not V.enabled then return end
+            local args = { ... }
+            local text = {}
+            for i = 1, math.min(#args, 4) do text[i] = tostring(args[i]) end
+            note("session notice " .. table.concat(text, ","))
+            queueReconnect("session notice", false, 0.75)
+        end
+        V.ownFns[onNotice] = true
+        bindVciSignal("LocalPlayerModerated", onNotice)
+
+        local onState = function(_, newState)
+            if not V.alive or not V.enabled then return end
+            local nextWord = stateWord(newState)
+            if nextWord ~= V.lastState then
+                V.lastState = nextWord
+                note("state " .. nextWord)
+            end
+            if nextWord == "joined" then
+                V.sawJoined = true
+                if not V.busy then
+                    task.spawn(function()
+                        if V.alive and V.enabled and not V.busy then publishOn("joined") end
+                    end)
+                end
+            elseif (nextWord == "ended" or nextWord == "failed" or nextWord == "leaving")
+                and V.sawJoined and not V.busy then
+                queueReconnect("state " .. nextWord, false, 0.25)
+            end
+        end
+        V.ownFns[onState] = true
+        bindVciSignal("StateChanged", onState)
+    end
+
+    local function getGroupId(reason)
+        if not VCI then return nil end
+        local ok, gid = callMethod(VCI, "GetGroupId")
+        if ok and type(gid) == "string" and gid ~= "" then
+            if V.lastGroupId ~= gid then
+                V.lastGroupId = gid
+                note("group " .. gid .. " (" .. tostring(reason) .. ")")
+            end
+            V.groupId = gid
+            return gid
+        end
+        return nil
+    end
+
+    local function joinGroupCalls(gid, calls, reason)
+        if not gid or gid == "" or calls <= 0 then return 0, 0 end
+        local okCount, failCount = 0, 0
+        for _ = 1, calls do
+            local ok, result = callMethod(VCI, "JoinByGroupIdToken", gid, false, true)
+            if not ok or result == false then
+                ok, result = callMethod(VCI, "JoinByGroupId", gid, false)
+            end
+            if ok and result ~= false then okCount = okCount + 1 else failCount = failCount + 1 end
+        end
+        V.stats.groupOk = V.stats.groupOk + okCount
+        V.stats.groupFail = V.stats.groupFail + failCount
+        if failCount > 0 then
+            note("group join " .. tostring(reason) .. " ok=" .. okCount .. " fail=" .. failCount)
+        end
+        return okCount, failCount
+    end
+
+    local function joinVoice(reason)
+        local ok, result = callMethod(VCS, "joinVoice")
+        if ok and result ~= false then
+            V.stats.joinOk = V.stats.joinOk + 1
+            return true
+        end
+        V.stats.joinFail = V.stats.joinFail + 1
+        note("join failed " .. tostring(reason) .. " " .. tostring(result))
+        return false
+    end
+
+    reconnectVoice = function(reason, initial, runId)
+        runId = runId or V.runId
+        if not V.alive or not V.enabled or V.runId ~= runId then return end
+        V.busy, V.refreshing, V.pending = true, true, false
+        V.stats.reconnects = V.stats.reconnects + 1
+        V.lastRecoverAt = os.clock()
+        local started = os.clock()
+        note("reconnect begin (" .. tostring(reason) .. ") state=" .. currentState())
+        local gid = getGroupId("begin")
+        publishOn("begin")
+
+        if initial and currentState() == "joined" then
+            callMethod(VCS, "leaveVoice")
+            if V.runId == runId then task.wait(CONFIG.LEAVE_JOIN_WAIT) end
+            if V.runId == runId then gid = getGroupId("after leave") or gid end
+        end
+
+        if V.alive and V.enabled and V.runId == runId and not gid then
+            joinVoice("no group")
+            task.wait(0.35)
+            if V.runId == runId then gid = getGroupId("after join") end
+        end
+
+        local attempts = initial and 1 or CONFIG.RECOVER_ATTEMPTS
+        for attempt = 1, attempts do
+            if not V.alive or not V.enabled or V.runId ~= runId then break end
+            local label = tostring(reason) .. "#" .. attempt
+            if gid then joinGroupCalls(gid, attempt == 1 and CONFIG.JOIN_GROUP_CALLS or 1, label) end
+            task.wait(0.1)
+            if not V.alive or not V.enabled or V.runId ~= runId then break end
+            joinVoice(label)
+            task.wait(0.1)
+            if gid and V.runId == runId then
+                joinGroupCalls(gid, CONFIG.JOIN_GROUP_FALLBACK_CALLS, label .. ":post")
+            end
+            publishOn("reconnect")
+            restoreMute("reconnect")
+            task.wait(CONFIG.RECOVER_VERIFY_WAIT)
+            if not V.alive or not V.enabled or V.runId ~= runId then break end
+            local word = currentState()
+            if word == "joined" or word == "?" then
+                V.sawJoined = true
+                break
+            end
+            if attempt < attempts then
+                note("reconnect retry state=" .. word)
+                task.wait(CONFIG.RECOVER_RETRY_WAIT)
+            end
+        end
+
+        if V.alive and V.enabled and V.runId == runId then
+            publishOn("done")
+            restoreMute("done")
+            local word = currentState()
+            if word == "joined" or word == "?" then V.sawJoined = true end
+            note("reconnect done state=" .. word .. " elapsed=" .. string.format("%.2f", os.clock() - started))
+        end
+
+        if V.runId == runId then
+            V.busy, V.refreshing = false, false
+            if V.alive and V.enabled and V.pending then
+                V.pending = false
+                queueReconnect("queued", false, CONFIG.RECOVER_COOLDOWN)
+            end
+        end
+    end
+
+    queueReconnect = function(reason, initial, delay)
+        if not V.alive or not V.enabled then return end
+        if V.busy then V.pending = true; return end
+        if V.scheduled then return end
+        V.scheduled = true
+        local runId = V.runId
+        task.spawn(function()
+            if delay and delay > 0 then task.wait(delay) end
+            if V.runId ~= runId then return end
+            V.scheduled = false
+            if V.busy then V.pending = true; return end
+            if not initial then
+                local waitFor = CONFIG.RECOVER_COOLDOWN - (os.clock() - V.lastRecoverAt)
+                if waitFor > 0 then task.wait(waitFor) end
+            end
+            if not V.alive or not V.enabled or V.runId ~= runId then return end
+            if V.busy then V.pending = true; return end
+            reconnectVoice(reason, initial, runId)
+        end)
+    end
+
+    local function statusText()
+        if not V.enabled then return "Off" end
+        local word = currentState()
+        local held = V.stats.eventsHeld
+        local suffix = held > 0 and (" - " .. held .. " channel notices held") or ""
+        if word == "joined" then return "Connected to voice" .. suffix end
+        if word == "?" then return "Waiting for voice" .. suffix end
+        return "Reconnecting (" .. word .. ")" .. suffix
+    end
+
+    local function snapshot()
+        return { enabled = V.enabled, state = currentState(), group = V.groupId,
+            eventsHeld = V.stats.eventsHeld, reconnects = V.stats.reconnects }
+    end
+
+    local function setEnabled(on, reason)
+        if not V.alive then return end
+        on = on == true
+        if V.enabled == on then return end
+        V.enabled = on
+        if on then
+            V.runId = V.runId + 1
+            V.busy, V.pending, V.scheduled, V.refreshing = false, false, false, false
+            V.lastRecoverAt = -1e9
+            V.lastState = currentState()
+            V.sawJoined = V.lastState == "joined"
+            note("on (" .. tostring(reason) .. ") state=" .. V.lastState)
+            applyHolds("start")
+            bindVciSignals()
+            startAdiWatch()
+            publishOn("start")
+            queueReconnect(tostring(reason or "start"), true, 0)
+        else
+            V.runId = V.runId + 1
+            V.busy, V.pending, V.scheduled, V.refreshing, V.sawJoined = false, false, false, false, false
+            unbindVciSignals()
+            dropEventObserver(reason)
+            restoreHolds(reason)
+            table.clear(V.ownFns)
+            stopAdiWatch()
+            note("off (" .. tostring(reason) .. ")")
+        end
+    end
+
+    local function destroy()
+        if not V.alive then return end
+        if V.enabled then setEnabled(false, "unload") end
+        V.alive = false
+    end
+
+    task.spawn(function()
+        while V.alive do
+            task.wait(CONFIG.POLL_SEC)
+            if not V.alive then break end
+            if V.enabled then
+                local now = os.clock()
+                if (now - V.lastScanAt) >= CONFIG.RESCAN_SEC then
+                    V.lastScanAt = now
+                    applyHolds("rescan")
+                end
+                restoreMute("poll")
+                if not V.busy and not V.refreshing then
+                    local word = currentState()
+                    if word == "joined" then
+                        V.sawJoined = true
+                    elseif (word == "ended" or word == "failed") and V.sawJoined
+                        and (now - V.lastRecoverAt) >= CONFIG.RECOVER_COOLDOWN then
+                        queueReconnect("poll " .. word, false, 0)
+                    end
+                end
+            end
+        end
+    end)
+
+    return {
+        setEnabled = setEnabled,
+        destroy = destroy,
+        reconnect = function(reason)
+            if V.alive and V.enabled then queueReconnect(reason or "manual", false, 0) end
+        end,
+        statusText = statusText,
+        snapshot = snapshot,
+        isEnabled = function() return V.enabled end,
+    }
+end)()
 
 -- ---------- character helpers ----------
 local function getChar() return lp.Character end
@@ -1040,6 +1618,7 @@ function S.savePersistedState()
         "noclipOn=" .. tostring(S.noclipOn),
         "airwalkOn=" .. tostring(S.airwalkOn == true),
         "antiVoidOn=" .. tostring(S.antiVoidOn == true),
+        "voiceSessionOn=" .. tostring(S.voiceSessionOn == true),
     }
     -- Set only by `respawn fresh`, consumed once on the next load. Roblox caches
     -- a player's character appearance for the whole session, so a death-respawn
@@ -1120,6 +1699,8 @@ local function applyPersistedState()
     if data.noclipOn == "true" then setNoclip(true) end
     if data.airwalkOn == "true" and S.setAirwalk then S.setAirwalk(true) end
     if data.antiVoidOn == "true" and S.setAntiVoid then S.setAntiVoid(true) end
+    S.voiceSessionOn = data.voiceSessionOn == "true"
+    if S.voiceSessionOn and vcSession then vcSession.setEnabled(true, "restore") end
 
     for k, v in pairs(data) do
         local action = k:match("^bind_(.+)$")
@@ -2001,6 +2582,8 @@ local COMMANDS = {
       help = "nofog on|off               -- remove fog" },
     { name = "shaders",   aliases = { "shader", "rtx" },
       help = "shaders on|off|menu|<look, weather, time or quality> -- ray traced light and weather" },
+    { name = "voice",     aliases = { "voicechat", "vcsession" },
+      help = "voice on|off|status|refresh -- keep the voice channel connected" },
     { name = "spectate",  aliases = { "spec" },
       help = "spectate <name>|off        -- camera follow player" },
     { name = "unspectate", aliases = { "unspec" },
@@ -2409,6 +2992,29 @@ local function runCommand(text)
     if cmd == "help" then return S.openPage("Commands") end
 
     if aliasSetOf["shaders"][cmd] then return S.shaders(arg) end
+
+    if aliasSetOf["voice"][cmd] then
+        local sub = (arg or ""):lower():match("^%s*(.-)%s*$")
+        if sub == "off" or sub == "false" or sub == "0" then
+            S.setVoiceSession(false, "command")
+            log("voice session: off")
+            return true
+        elseif sub == "refresh" or sub == "reconnect" or sub == "rejoin" then
+            if not S.voiceSessionOn then S.setVoiceSession(true, "command") end
+            vcSession.reconnect("command")
+            log("voice session: reconnecting")
+            return true
+        elseif sub == "status" then
+            log("voice session: " .. vcSession.statusText())
+            return true
+        elseif sub == "" or sub == "on" or sub == "true" or sub == "1" then
+            S.setVoiceSession(true, "command")
+            log("voice session: on")
+            return true
+        end
+        log("usage: voice on|off|status|refresh")
+        return false
+    end
 
     if cmd == "respawn" or cmd == "re" then
         local hrp = getHRP()
@@ -2837,6 +3443,8 @@ S.destroy = function()
     S.clickTpArmed = false
     setFpsEnabled(false)
     setAfk(false)
+    if vcSession then pcall(vcSession.destroy) end
+    S.voiceSessionOn = false
     S.fullbrightOn = false
     S.nofogOn = false
     applyLightingState()
@@ -2859,6 +3467,14 @@ S.placeId = game.PlaceId
 S.jobId = game.JobId
 S._screen = screen
 
+function S.setVoiceSession(on, reason)
+    local want = on == true
+    S.voiceSessionOn = want
+    if vcSession then vcSession.setEnabled(want, reason or "toggle") end
+    pcall(S.savePersistedState)
+    return true
+end
+
 function S.getHealthSnapshot()
     return {
         ready = S._ready == true,
@@ -2872,6 +3488,8 @@ function S.getHealthSnapshot()
         hasVirtualUser = VirtualUser ~= nil,
         isGakuran = isGakuran,
         isCriticalStrike = isCriticalStrike,
+        voiceSessionOn = S.voiceSessionOn == true,
+        voiceSession = vcSession and vcSession.snapshot() or nil,
     }
 end
 
@@ -2946,6 +3564,14 @@ function S.mount(host)
     W.button(main, "Respawn here", "Resets you and puts you back on this spot", function() runCommand("respawn") end, true)
     W.button(main, "Refresh my avatar", "Rejoins, then puts you back on this spot", function() runCommand("respawn fresh") end, true)
     W.button(main, "Rejoin this server", nil, function() runCommand("rejoin") end, true)
+    W.section(main, "Voice chat")
+    toggle(main, "Session keepalive", "Keeps voice chat connected and restores the channel if it drops",
+        function() return S.voiceSessionOn == true end, function(on) S.setVoiceSession(on, "page") end)
+    W.statusRow(main, function() return vcSession.statusText() end)
+    W.button(main, "Reconnect voice", "Rejoins the voice channel now", function()
+        if not S.voiceSessionOn then S.setVoiceSession(true, "reconnect") end
+        vcSession.reconnect("page")
+    end, true)
 
     local people = shell.page("Players")
     W.section(people, "Players")
