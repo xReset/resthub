@@ -1,11 +1,11 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2027-01-01.2037",
-    "revision":  "fd829aec62e07fc195f6d8f076fb5e692e6264b1",
+    "release":  "2027-01-01.2046",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
-                                  "sha256":  "4a54ebe195e277b7a2b70e9bf68982b10cd59e4b6c08e5f3f70ec5b76bb73258",
+                                  "sha256":  "4039b13ea4d3ce04a7233d09352b74ae46c02cc81958c21662f2d77bca1c3556",
                                   "localName":  "hub.lua"
                               },
                   "r3st_runtime.lua":  {
@@ -60,10 +60,6 @@
                                                            "sha256":  "d972ff8f5d6ce4a0f2bb7eb9b412a96086748b0120434a0c5db6ed426dfeb27f",
                                                            "localName":  "the_survival_games_hub.lua"
                                                        },
-                  "games/ninja_civilization_hub.lua":  {
-                                                           "sha256":  "c6808e7ca1f60a5ef41b843ec5a9a4029b1dc05b34a64beab1b334db9ad53316",
-                                                           "localName":  "ninja_civilization_hub.lua"
-                                                       },
                   "games/primal_evolved_hub.lua":  {
                                                        "sha256":  "6ee634bb26921e776f4d0dfa41965a0365ca063b5ed794899ceaecceeaaf1909",
                                                        "localName":  "primal_evolved_hub.lua"
@@ -72,26 +68,10 @@
                                                    "sha256":  "55402b51e117a020e585dcc308f6dad6027856ba10408b2da8aa816ac68a90a4",
                                                    "localName":  "seresgenus_hub.lua"
                                                },
-                  "games/bey_rivals_hub.lua":  {
-                                                   "sha256":  "ebcfdd639c560fdcdb61048a7074a80e6ee15d55f4f4139484c2aff5803b0fe3",
-                                                   "localName":  "bey_rivals_hub.lua"
-                                               },
-                  "games/playground_basketball.lua":  {
-                                                          "sha256":  "f227e7ae8e26dc5082b6d08b645efc7cc302eaba08ccdb2adb0b14c6001238b9",
-                                                          "localName":  "playground_basketball.lua"
-                                                      },
-                  "games/drive_highway_hub.lua":  {
-                                                      "sha256":  "a5334d229dd9ead855f30e63d8552651f977690d4ca2c83ea7d13dfef1fdf7eb",
-                                                      "localName":  "drive_highway_hub.lua"
-                                                  },
                   "games/rochess_hub.lua":  {
                                                 "sha256":  "62f3a1ed256e474de7cb004257f32e787a1308633230d291beaee2f6c3c7dbd6",
                                                 "localName":  "rochess_hub.lua"
                                             },
-                  "games/bike_universe_hub.lua":  {
-                                                      "sha256":  "1bb8cb22af0d52aa2a680881d72237419a532da0795c485b96a26658bfa6d852",
-                                                      "localName":  "bike_universe_hub.lua"
-                                                  },
                   "games/backseat_rally_hub.lua":  {
                                                        "sha256":  "7ea63ac3995b14e07b6489f7e52dab33493561a24fa64f0f74be75b2ffce8523",
                                                        "localName":  "backseat_rally_hub.lua"
@@ -108,14 +88,6 @@
                                             "sha256":  "f4ddeef9af78484aea4086cd3d8144e345cd679d1270b0bacf79986a44404598",
                                             "localName":  "blr_hub.lua"
                                         },
-                  "games/vbl_hub.lua":  {
-                                            "sha256":  "dd9f179410f66906656c3b296c2c51d97c343b66ee2a1cb5040f4ead77e50993",
-                                            "localName":  "vbl_hub.lua"
-                                        },
-                  "games/azure_latch_hub.lua":  {
-                                                    "sha256":  "0b338555d70acb50d67fd1650ac5b6a8a565a203aac1425f487eb86e3a4660a1",
-                                                    "localName":  "azure_latch_hub.lua"
-                                                },
                   "games/cs_admin.lua":  {
                                              "sha256":  "4b76e8cdee34a642e8c1011acb22e0bc7d86ee115901b766b5b9dd37e76ea638",
                                              "localName":  "cs_admin.lua"
@@ -168,18 +140,10 @@
                                                       "sha256":  "26c219a47189e12c6391aec841afb410383a8e8b918edf14f9a6541602d30cc8",
                                                       "localName":  "gakuran_autoparry.lua"
                                                   },
-                  "games/bab_hub.lua":  {
-                                            "sha256":  "d4bfc130e9ee76679a33eefae8cc421530f3b9b8b8977b739c61ba47796b50a4",
-                                            "localName":  "bab_hub.lua"
-                                        },
                   "games/fisch_hub.lua":  {
                                               "sha256":  "cf6b615cc787ce643e92f753db6e25f72f44dce953aff0bf380c72aa66220824",
                                               "localName":  "fisch_hub.lua"
                                           },
-                  "games/sell_ores_hub.lua":  {
-                                                  "sha256":  "540df72133a2c1ece8be761e23be31a4d4362c3e197cdae47033f629714941f8",
-                                                  "localName":  "sell_ores_hub.lua"
-                                              },
                   "games/spts_hub.lua":  {
                                              "sha256":  "2d24f8e109c6b73cf894bdf06025fde28711b226fdda0ce26c183ae35816ddb1",
                                              "localName":  "spts_hub.lua"
@@ -208,10 +172,6 @@
                                                        "sha256":  "e6b8783d8c935e81732d63cb0e250227bdd10b680215c4c2198c65de250db22f",
                                                        "localName":  "parkour_reborn_hub.lua"
                                                    },
-                  "games/overhang_hub.lua":  {
-                                                 "sha256":  "eeb57de2d743bfe6c659d18777e36f416aca70385e7a9bd0fb403c5b6997d4c7",
-                                                 "localName":  "overhang_hub.lua"
-                                             },
                   "games/bizarre_run_hub.lua":  {
                                                     "sha256":  "f5cd7323b0c4787f4f8f35b111480df0eea1cb6fe56409bd09c1199bfa9ad7c1",
                                                     "localName":  "bizarre_run_hub.lua"
@@ -220,14 +180,6 @@
                                                        "sha256":  "528bc1a469a6b3d53eeefc19008c69a857b0a3bddea4ef5641bd60f6dd4e4204",
                                                        "localName":  "illegal_soccer_hub.lua"
                                                    },
-                  "games/runaways.lua":  {
-                                             "sha256":  "05f5da899d1f8cd7d2117e63244f6eb892fdb5db14be508797822f6ccec23e5d",
-                                             "localName":  "runaways.lua"
-                                         },
-                  "games/mafia_hub.lua":  {
-                                              "sha256":  "d0c0d03051c00be5c177331e9bd52a6c553ae76ac75c577e94fdbb2c492dd351",
-                                              "localName":  "mafia_hub.lua"
-                                          },
                   "games/violence_district_hub.lua":  {
                                                           "sha256":  "a3f9d5891f58b0125398752ce8ae5c1ddf2faf172ead467e1e80c7fc1f80804a",
                                                           "localName":  "violence_district_hub.lua"
@@ -268,10 +220,6 @@
                                                       "sha256":  "8b98c52ed7ea70259a218abf950e7f63073b0e3a7d977154b3bc9dd1a34f723b",
                                                       "localName":  "flee_facility_esp.lua"
                                                   },
-                  "games/dqr_hub.lua":  {
-                                            "sha256":  "defb88f4cfca2d44fccaf12d612041b7619349b20fe305d65c73d1fcb90965c0",
-                                            "localName":  "dqr_hub.lua"
-                                        },
                   "games/rivals_esp.lua":  {
                                                "sha256":  "127a3f33e2fd2cc0191e8dd20b75f36f9b96210a4860912118665b25132d8322",
                                                "localName":  "rivals_esp.lua"
@@ -280,10 +228,6 @@
                                                 "sha256":  "05dc8e3baa20ed79bfbf8cbc7e95b6a731af6d407268e96d60f2b846827454e0",
                                                 "localName":  "arsenal_esp.lua"
                                             },
-                  "games/ps2_hub.lua":  {
-                                            "sha256":  "23f78300d141bb670cbf71de5a0bfa3984c01a12b6b2604e9c94fb752c62085b",
-                                            "localName":  "ps2_hub.lua"
-                                        },
                   "games/abd_item_esp.lua":  {
                                                  "sha256":  "82138f411e00241569fd55a0aef90940455f79f542a1dd9926c307d88c040e69",
                                                  "localName":  "abd_item_esp.lua"
@@ -300,10 +244,6 @@
                                             "sha256":  "5c007342a77bffef86d950397516ccc047ed7a63835f30d13d95e288f2e92bc8",
                                             "localName":  "rt2_hub.lua"
                                         },
-                  "games/clover_hub.lua":  {
-                                               "sha256":  "49631c34dca187a5f553220c9976723581f7febcb32048f7d8af2f8808a3f96a",
-                                               "localName":  "clover_hub.lua"
-                                           },
                   "games/twisted_hub.lua":  {
                                                 "sha256":  "efd22d07b496301d69f7e0fdae9aff693fb16cb3acb9ae05533e70097303ef53",
                                                 "localName":  "twisted_hub.lua"
@@ -335,12 +275,6 @@
                         "path":  "games/the_survival_games_hub.lua"
                     },
                     {
-                        "id":  "ninja-civilization",
-                        "gameId":  10779272649,
-                        "placeId":  136461034864876,
-                        "path":  "games/ninja_civilization_hub.lua"
-                    },
-                    {
                         "id":  "primal-evolved",
                         "gameId":  10775092853,
                         "placeId":  125045292314887,
@@ -353,40 +287,10 @@
                         "path":  "games/seresgenus_hub.lua"
                     },
                     {
-                        "id":  "bey-rivals",
-                        "gameId":  10770254650,
-                        "placeId":  79726149410614,
-                        "path":  "games/bey_rivals_hub.lua"
-                    },
-                    {
-                        "id":  "basketball-aero",
-                        "gameId":  7529591378,
-                        "placeId":  119587547774646,
-                        "path":  "games/playground_basketball.lua"
-                    },
-                    {
-                        "id":  "playground-basketball",
-                        "gameId":  6260656796,
-                        "placeId":  119734765127607,
-                        "path":  "games/playground_basketball.lua"
-                    },
-                    {
-                        "id":  "drive-highway",
-                        "gameId":  10768476566,
-                        "placeId":  120511086614436,
-                        "path":  "games/drive_highway_hub.lua"
-                    },
-                    {
                         "id":  "rochess",
                         "gameId":  10768845402,
                         "placeId":  139717576471404,
                         "path":  "games/rochess_hub.lua"
-                    },
-                    {
-                        "id":  "bike-universe",
-                        "gameId":  10768284407,
-                        "placeId":  98628861455414,
-                        "path":  "games/bike_universe_hub.lua"
                     },
                     {
                         "id":  "backseat-rally",
@@ -411,18 +315,6 @@
                         "gameId":  6325068386,
                         "placeId":  18668065416,
                         "path":  "games/blr_hub.lua"
-                    },
-                    {
-                        "id":  "volleyball-legends",
-                        "gameId":  6931042565,
-                        "placeId":  73956553001240,
-                        "path":  "games/vbl_hub.lua"
-                    },
-                    {
-                        "id":  "azure-latch",
-                        "gameId":  6945584306,
-                        "placeId":  94647229517154,
-                        "path":  "games/azure_latch_hub.lua"
                     },
                     {
                         "id":  "critical-strike",
@@ -455,22 +347,10 @@
                         "path":  "games/gakuran_autoparry.lua"
                     },
                     {
-                        "id":  "build-a-base-rng",
-                        "gameId":  10253235584,
-                        "placeId":  99108783264633,
-                        "path":  "games/bab_hub.lua"
-                    },
-                    {
                         "id":  "fisch",
                         "gameId":  5750914919,
                         "placeId":  131716211654599,
                         "path":  "games/fisch_hub.lua"
-                    },
-                    {
-                        "id":  "sell-ores",
-                        "gameId":  10336278580,
-                        "placeId":  122572082932179,
-                        "path":  "games/sell_ores_hub.lua"
                     },
                     {
                         "id":  "super-power-training-simulator",
@@ -515,12 +395,6 @@
                         "path":  "games/parkour_reborn_hub.lua"
                     },
                     {
-                        "id":  "overhang",
-                        "gameId":  9878210988,
-                        "placeId":  125633828844867,
-                        "path":  "games/overhang_hub.lua"
-                    },
-                    {
                         "id":  "bizarre-run",
                         "gameId":  9867225552,
                         "placeId":  108055619068945,
@@ -531,18 +405,6 @@
                         "gameId":  10155360168,
                         "placeId":  126987974021910,
                         "path":  "games/illegal_soccer_hub.lua"
-                    },
-                    {
-                        "id":  "runaways",
-                        "gameId":  7585140258,
-                        "placeId":  117311404196294,
-                        "path":  "games/runaways.lua"
-                    },
-                    {
-                        "id":  "mafia",
-                        "gameId":  7497471789,
-                        "placeId":  83705601973004,
-                        "path":  "games/mafia_hub.lua"
                     },
                     {
                         "id":  "violence-district",
@@ -605,12 +467,6 @@
                         "path":  "games/flee_facility_esp.lua"
                     },
                     {
-                        "id":  "dungeon-quest-reborn",
-                        "gameId":  9931749389,
-                        "placeId":  77649408247578,
-                        "path":  "games/dqr_hub.lua"
-                    },
-                    {
                         "id":  "rivals",
                         "gameId":  6035872082,
                         "placeId":  117398147513099,
@@ -621,12 +477,6 @@
                         "gameId":  111958650,
                         "placeId":  286090429,
                         "path":  "games/arsenal_esp.lua"
-                    },
-                    {
-                        "id":  "project-slayers-2",
-                        "gameId":  5595353122,
-                        "placeId":  136406881576517,
-                        "path":  "games/ps2_hub.lua"
                     },
                     {
                         "id":  "bizarre-day-classic",
@@ -651,12 +501,6 @@
                         "gameId":  2092410051,
                         "placeId":  5865858426,
                         "path":  "games/rt2_hub.lua"
-                    },
-                    {
-                        "id":  "clover-rpg",
-                        "gameId":  3164482049,
-                        "placeId":  8248288152,
-                        "path":  "games/clover_hub.lua"
                     },
                     {
                         "id":  "twisted",
