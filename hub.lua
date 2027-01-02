@@ -1,4 +1,5 @@
--- R3ST Hub v2027-01-01.4 (2027-01-01)
+-- R3ST Hub v2027-01-01.5 (2027-01-01)
+-- 2027-01-01.5: Reload names the version you got and says so when it is not the newest one.
 -- 2027-01-01.4: Reload and Update really download the new version in every executor; before, some got the saved copy again.
 -- 2027-01-01.3: The update question also comes after a server change, and stays until you answer it.
 -- 2027-01-01.2: register ABA fight assists, a learning Auto Bot and autoplay.
@@ -47,7 +48,7 @@
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
 --!nocheck
-local BUILD_VERSION = "2027-01-01.4"
+local BUILD_VERSION = "2027-01-01.5"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -2680,7 +2681,10 @@ function shared.reloadLatest(source)
 	-- Playing with the window hidden: the new Hub must not open one in the middle of the game.
 	local hidden = not root.Visible
 	task.spawn(function()
-		local before, result, stale = G[GKEY], nil, false
+		local before, result, stale, behind = G[GKEY], nil, false, false
+		-- A start of the loader that is still going on would make this one do nothing.
+		local busy, since = G.__RESTHUB_LOADER, os.clock()
+		while type(busy) == "table" and busy.running == true and G.__RESTHUB_LOADER == busy and os.clock() - since < 60 do task.wait(0.5) end
 		local own = shared.ownFiles()
 		hubLog("info", "reload from " .. (own and "this PC's own files" or "the public release"))
 		if own then
@@ -2688,6 +2692,9 @@ function shared.reloadLatest(source)
 		else
 			local ok, why = pcall(function() assert(loadstring(shared.download(LOADER_URL), "=resthub"))() end)
 			if ok and G[GKEY] ~= before then
+				-- Downloaded and started, but older than the one offered: say so instead of "newest".
+				local got, offered = type(G.__RESTHUB_LOADER) == "table" and G.__RESTHUB_LOADER.release, shared.updateShown
+				behind = type(got) == "string" and type(offered) == "string" and got < offered
 				result = reloadResult("OK hub ready build " .. tostring(G[GKEY] and G[GKEY].build) .. " from the public release")
 			else
 				hubLog("warn", "public release not loaded: " .. tostring(why))
@@ -2702,9 +2709,10 @@ function shared.reloadLatest(source)
 		if now and now ~= before and now.notify then
 			if hidden and now.show then pcall(now.show, false) end
 			local text = stale and "Reloaded the saved copy. The new version could not be downloaded."
+				or behind and "The new version is not out everywhere yet. Press Reload again in a few minutes."
 				or now.build == BUILD_VERSION and "Reloaded. You have the newest version." or ("Updated to " .. tostring(now.build))
-			now.notify(text, stale)
-			if shared.updateShown and not stale and now.updated then pcall(now.updated) end
+			now.notify(text, stale or behind)
+			if shared.updateShown and not stale and not behind and now.updated then pcall(now.updated) end
 		elseif alive then
 			if source and source.Parent then source.Text = shared.updateShown and "Update" or "Reload" end
 			setLaunchToast("Reload failed: " .. tostring(result):gsub("^FAILED ", ""), true)
