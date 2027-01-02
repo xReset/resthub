@@ -67,7 +67,15 @@ local env = setmetatable({
         return digests[body] or string.rep("0",64)
     end},
     httpget=function(url)
-        if url:match("/main/manifest.json$") then return "manifest" end
+        if url:find("/info/refs",1,true) then
+            if refsDown then error("offline") end
+            return "001e# service=git-upload-pack\n00000159"..string.rep("b",40).." HEAD\0multi_ack"
+        end
+        if url:match("/manifest.json$") then
+            manifestFrom = url:match("/resthub/(%w+)/")
+            if manifestFrom ~= "main" and commitDown then error("404") end
+            return "manifest"
+        end
         local prefix="https://raw.githubusercontent.com/xReset/resthub/"..manifest.revision.."/"
         assert(url:sub(1,#prefix)==prefix,"executable not fetched from immutable revision")
         local path=url:sub(#prefix+1)
@@ -303,6 +311,11 @@ assert(not ok and tostring(err):find("takeover blocked",1,true),tostring(err)); 
 
     def test_a_refused_request_falls_back_to_the_other_download_function(self):
         self.run_loader('env.request=function() return {Success=false,StatusCode=403} end', 'assert(ok,err); assert(hubRan)')
+
+    def test_the_newest_commit_decides_and_the_branch_is_the_fallback(self):
+        self.run_loader("", 'assert(ok,err); assert(hubRan and manifestFrom==string.rep("b",40),manifestFrom)')
+        for down in ("refsDown=true", "commitDown=true"):
+            self.run_loader(down, 'assert(ok,err); assert(hubRan and manifestFrom=="main",manifestFrom)')
 
     def test_an_executor_without_hashing_is_named(self):
         self.run_loader('env.crypt=nil; setmetatable(env,{__index=function(_,k) if k=="crypt" then return nil end return getfenv()[k] end})',

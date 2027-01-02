@@ -1,4 +1,5 @@
--- R3ST Hub remote loader v2027-01-01.1
+-- R3ST Hub remote loader v2027-01-01.2
+-- 2027-01-01.2: always starts the newest release, also in the minutes after it came out.
 -- 2027-01-01.1: also downloads the data files a game module needs.
 -- 2026-12-29.1: also downloads the Shaders page.
 -- 2026-12-24.3: a failure that was already sent says so instead of asking the person to pass it on.
@@ -9,10 +10,11 @@
 -- 2026-12-23.2: downloads only changed files, all at once; shows progress and failures; announces new releases.
 -- Rung 2: distribution/bootstrap only; no game state or Roblox remotes touched.
 
-local LOADER_VERSION = 12
+local LOADER_VERSION = 13
 local OWNER, REPO, CHANNEL = "xReset", "resthub", "main"
 local RAW_ROOT = ("https://raw.githubusercontent.com/%s/%s/"):format(OWNER, REPO)
 local MANIFEST_URL = RAW_ROOT .. CHANNEL .. "/manifest.json"
+local REFS_URL = ("https://github.com/%s/%s/info/refs?service=git-upload-pack"):format(OWNER, REPO)
 local LOG_FILE = "logs/resthub_loader.log"
 local LOCK_KEY = "__RESTHUB_LOADER"
 local MAX_MANIFEST_BYTES = 128 * 1024
@@ -164,7 +166,7 @@ function card.failed(message, ask, told)
     end)
 end
 
-local fetch, decodeJson
+local fetch, fetchManifest, decodeJson
 -- The reporter may not have been staged yet: use the copy of an earlier start, else the newest one.
 local function startReporter()
     if type(G.__R3ST_ERRORS) == "table" then return true end
@@ -179,7 +181,7 @@ local function retryLater()
         for _ = 1, 30 do
             task.wait(120)
             if G[LOCK_KEY] ~= run then return end
-            local raw = fetch(MANIFEST_URL, MAX_MANIFEST_BYTES)
+            local raw = fetchManifest()
             local latest = raw and decodeJson(raw, "manifest")
             if latest and type(latest.release) == "string" and latest.release ~= run.release then
                 local body = fetch(RAW_ROOT .. CHANNEL .. "/loader.lua", MAX_SOURCE_BYTES)
@@ -253,6 +255,18 @@ function fetch(url, maxBytes)
     return nil, lastError
 end
 
+-- raw.githubusercontent serves a branch up to 5 minutes late: a reload right after a release brought the old Hub back
+-- (2027-01-01). What git itself asks for the newest commit is never cached, and a commit's own files are always right.
+function fetchManifest()
+    local refs = fetchOnce(REFS_URL)
+    local head = type(refs) == "string" and refs:match("(%x+) HEAD")
+    if head and #head >= 40 then
+        local raw = fetchOnce(RAW_ROOT .. head:sub(-40) .. "/manifest.json")
+        if type(raw) == "string" and #raw > 0 and #raw <= MAX_MANIFEST_BYTES and decodeJson(raw, "manifest") then return raw end
+    end
+    return fetch(MANIFEST_URL, MAX_MANIFEST_BYTES)
+end
+
 function decodeJson(raw, label)
     local ok, value = pcall(HttpService.JSONDecode, HttpService, raw)
     if not ok or type(value) ~= "table" then return nil, label .. " is not valid JSON object" end
@@ -290,7 +304,7 @@ do -- What this executor lacks explains most failed starts. Names of functions o
     log("INFO", ("start gameId=%s placeId=%s missing functions: %s"):format(tostring(game.GameId), tostring(game.PlaceId),
         #missing > 0 and table.concat(missing, " ") or "none"))
 end
-local manifestRaw, manifestFetchError = fetch(MANIFEST_URL, MAX_MANIFEST_BYTES)
+local manifestRaw, manifestFetchError = fetchManifest()
 if not manifestRaw then fail("manifest download failed: " .. tostring(manifestFetchError)) end
 local manifest, manifestDecodeError = decodeJson(manifestRaw, "manifest")
 if not manifest then fail(manifestDecodeError) end
@@ -480,7 +494,7 @@ if type(hub) == "table" and type(hub.updateReady) == "function" then
         while true do
             task.wait(UPDATE_CHECK_SECONDS)
             if G[LOCK_KEY] ~= run or G.__R3ST_HUB ~= hub then return end
-            local raw = fetch(MANIFEST_URL, MAX_MANIFEST_BYTES)
+            local raw = fetchManifest()
             local latest = raw and decodeJson(raw, "manifest")
             if latest and type(latest.release) == "string" and #latest.release <= 80 and latest.release ~= run.release then
                 pcall(hub.updateReady, latest.release)
