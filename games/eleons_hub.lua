@@ -1,4 +1,4 @@
--- Eleons Hub v2026-12-30.4 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2027-01-01.1 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2026-12-30.4"
+local BUILD_VERSION = "2027-01-01.1"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -135,11 +135,15 @@ local CFG = {
 	huntFor = "", huntHad = 0, huntBefore = "",
 	-- only one with its hidden passive counts; let go of the others caught since `huntFrom`
 	huntHidden = false, huntRelease = false, huntFrom = 0,
+	-- only a shiny one of the picked Eleon counts, and nothing else gets a plate meanwhile
+	huntShiny = false,
 	bestPlate = false, runCommons = false, bestPatch = true, lootFirst = true, extractAt = 25,
 	-- the Task page: what Autoplay works on, where it stops and how far it may go
 	mode = "all", goalLevel = 45, goalMoney = 0, craftItem = "", craftCount = 1, farmNpc = "", alsoQuests = true,
 	playStory = true, newTrainers = true, stopAt = "",
 	eggs = true, release = false, releaseFrom = 0, autoCraft = true,
+	-- "Craft an item" goes on until the bag holds no more of it
+	craftFull = false,
 	-- no plate left: gather what plates are made of, craft a stock, go on
 	farmPlates = false,
 	-- off: the party, its order and its held items stay as the user set them
@@ -154,9 +158,9 @@ local LIMITS = {
 }
 -- What the pages still show, plus what the module remembers by itself. Everything else in CFG is fixed: a value saved by
 -- an older build must not go on working after its switch is gone.
-local KEPT = { autoOn = true, autoUser = true, draft = true, huntFor = true, huntHad = true, huntBefore = true, huntHidden = true, huntRelease = true, huntFrom = true, watch = true, catchUncaught = true, shinyOnly = true, healAfter = true,
+local KEPT = { autoOn = true, autoUser = true, draft = true, huntFor = true, huntHad = true, huntBefore = true, huntHidden = true, huntShiny = true, huntRelease = true, huntFrom = true, watch = true, catchUncaught = true, shinyOnly = true, healAfter = true,
 	catchRare = true, espRare = true, espAll = true, espPlaces = true, battleSpeed = true, antiAfk = true,
-	mode = true, goalLevel = true, goalMoney = true, craftItem = true, craftCount = true, farmNpc = true, alsoQuests = true, playStory = true, newTrainers = true,
+	mode = true, goalLevel = true, goalMoney = true, craftItem = true, craftCount = true, craftFull = true, farmNpc = true, alsoQuests = true, playStory = true, newTrainers = true,
 	stopAt = true, eggs = true, release = true, releaseFrom = true, autoCraft = true, farmPlates = true, autoTeam = true, bossLog = true }
 pcall(function()
 	if not isfile(CONFIG_PATH) then return end
@@ -247,6 +251,7 @@ local PATHS = {
 	GateDoors = "Shared.Modules.Gates.GateDoors",
 	Exchange = "Client.Systems.ShopVendors.Runtime.ExchangeRemote",
 	CraftAdapter = "Client.Systems.Crafting.CraftingAdapter",
+	ItemCap = "Client.Systems.Bag.Data.BagItemCap",
 	TrainerLevels = "Shared.Modules.TrainerLevels",
 	Fusion = "Framework.Helpers.Utils.UtilFusion.Fusion",
 	ItemRows = "Framework.CompiledSheets.ItemUseRows",
@@ -1724,6 +1729,9 @@ function Story.hiddenOf(species)
 	return type(name) == "string" and name ~= "" and name ~= info.passiveName and name or nil
 end
 function Story.sifting(species) return S.autoHunt and CFG.huntHidden and (species == nil or species == CFG.huntFor) end
+-- "Only the shiny one" on the Hunt page.
+function Story.shinyHunt() return S.autoHunt and CFG.huntShiny end
+function Story.isShiny(view) return (view.Seen and view.Seen.Shiny or view.Own and view.Own.Shiny) == true end
 function Story.catching(species)
 	if current.plain and Story.sifting(species) then return false end
 	return Story.catch == "*" or Story.catch == species or Story.need ~= nil and Story.need.catch[species] == true
@@ -1732,8 +1740,10 @@ end
 -- "Legendary and Mythical only when shiny": true for one that gets no plate for any reason. What the user names, on the
 -- Hunt page or in the list of other names, still counts, and so does the form a hunted one evolves from.
 function Story.plainRare(view)
-	if not CFG.shinyOnly or view.Seen and view.Seen.Shiny or view.Own and view.Own.Shiny then return false end
 	local species = view.Species or view.Seen and view.Seen.Species
+	-- The user wants one thing only (2027-01-01): every other Eleon, shiny or rare, is beaten.
+	if Story.shinyHunt() then return species ~= CFG.huntFor or not Story.isShiny(view) end
+	if not CFG.shinyOnly or Story.isShiny(view) then return false end
 	local info = species and lib("Data").findEleon(species)
 	if not info or info.rarity ~= "Legendary" and info.rarity ~= "Mythical" then return false end
 	if watched(species, info.displayName or info.name or species) then return false end
@@ -1843,7 +1853,7 @@ local function chooseFor(session, battle, options)
 				if current.plain then how.catchLegendary, how.catchMythical, how.catchRare, how.catchUncaught = false, false, false, false end
 			end
 			local leave = Story.plainRare(battle.Eleons[id])
-			if leave and current.left ~= id then current.left = id; Log.info("not shiny, no plates: beating " .. tostring(species)) end
+			if leave and current.left ~= id then current.left = id; Log.info((Story.isShiny(battle.Eleons[id]) and "shiny, but not the picked one" or "not shiny") .. ", no plates: beating " .. tostring(species)) end
 			local why = not leave and B.wanted(battle.Eleons[id], how, caughtBefore)
 			if why and Story.hunting() and not S.autoHunt and string.sub(why, 1, 4) == "New " then
 				-- Live 2026-12-24 every plate went at common new species before a rare was met. In a run they are left alone,
@@ -2006,7 +2016,7 @@ local function bestReplacement(session, battle, ids)
 		end
 		local memo = foes[1] and current.sift and current.sift[foes[1]]
 		-- The hunted one still has to be looked at: a free way in. Else the one with Mind Meld stays out of it.
-		if looker and #foes == 1 and B.isWild(battle, foes[1]) and Story.sifting(battle.Eleons[foes[1]].Species) and not (memo and memo.verdict ~= nil) and Story.plates() > 0 then return looker end
+		if looker and #foes == 1 and B.isWild(battle, foes[1]) and Story.sifting(battle.Eleons[foes[1]].Species) and not Story.plainRare(battle.Eleons[foes[1]]) and not (memo and memo.verdict ~= nil) and Story.plates() > 0 then return looker end
 		if looker and #rest > 0 then ids = rest end
 		if #ids == 1 then return ids[1] end
 	end
@@ -2150,7 +2160,8 @@ local function battleTick()
 						if S.autoHunt and capture.Species == CFG.huntFor then
 							-- 3632 sends the whole record with an own catch, so its passive is known at once.
 							local passive = capture.Record and capture.Record.Passive
-							if not CFG.huntHidden or passive == Story.hiddenOf(CFG.huntFor) and passive ~= nil then Story.gotIt = true
+							if CFG.huntShiny and not (capture.Record and capture.Record.Shiny == true) then Log.info("caught one that is not shiny: the hunt goes on")
+							elseif not CFG.huntHidden or passive == Story.hiddenOf(CFG.huntFor) and passive ~= nil then Story.gotIt = true
 							else
 								local sift = battleRef.sift and next(battleRef.sift) and select(2, next(battleRef.sift))
 								if not (sift and sift.verdict == false) then Story.sifted = (Story.sifted or 0) + 1 end
@@ -5305,6 +5316,8 @@ function Story.card(vote)
 			end
 			-- 3082: each one adds half to the odds of a hidden passive. Hunting for one, nothing comes before it.
 			if kind == "HiddenPassive" and Story.sifting() then value = 30 end
+			-- After healing a team about to lose, before every other boost.
+			if kind == "Shiny" and Story.shinyHunt() then value = 16 end
 			-- One picked Eleon: the boost of another rarity only brings Eleons nobody asked for. The first card is also the focus
 			-- (3842 createFocusOptions, createOptions): it takes one of the places in every later vote until it is full, so a
 			-- Mythical focus on a Morfur hunt cost five picks (session 1E7E40DB, 2026-12-30). Its own rarity first, then Shiny.
@@ -5537,12 +5550,15 @@ function Story.owned(species)
 	local ok, caught = pcall(function() return playerData().attributes[stats.eleonsEverCaughtAttribute(species)] end)
 	return n + (ok and tonumber(caught) or 0)
 end
--- What ends the hunt: one more than at its start. With the hidden passive only those count that really have it.
+-- What ends the hunt: one more than at its start. With the hidden passive or only shiny, just those count that really are.
 function Story.goalCount(species)
-	if not CFG.huntHidden then return Story.owned(species) end
+	if not CFG.huntHidden and not CFG.huntShiny then return Story.owned(species) end
 	local want, inv, n = Story.hiddenOf(species), inventory(), 0
 	if not inv then return nil end
-	for id, record in inv.EleonsData do if type(id) == "string" and type(record) == "table" and record.Name == species and want and record.Passive == want then n = n + 1 end end
+	for id, record in inv.EleonsData do
+		if type(id) == "string" and type(record) == "table" and record.Name == species and (not CFG.huntHidden or want and record.Passive == want)
+			and (not CFG.huntShiny or record.Shiny == true) then n = n + 1 end
+	end
 	return n
 end
 function Story.nameOf(species)
@@ -5592,8 +5608,8 @@ function Story.quarry(species, depth)
 				end
 			else locked = route end
 		end
-		-- The cards that make hidden passives more common exist only in Route Survival: a route that has it wins.
-		if CFG.huntHidden then
+		-- The cards that make hidden passives and shinies more common exist only in Route Survival: a route that has it wins.
+		if CFG.huntHidden or CFG.huntShiny then
 			local inRun = {}
 			for route, chance in routes do if Story.canRun(route) then inRun[route] = chance end end
 			if next(inRun) then routes = inRun end
@@ -5637,12 +5653,16 @@ function Story.huntStage()
 	local idle = { kind = "Catch", text = "", need = { album = "Catch", job = "album:hunt", seek = {}, catch = {}, foes = {}, routes = {}, mark = "hunt over", text = "" } }
 	if Story.gotIt or (Story.goalCount(CFG.huntFor) or 0) > CFG.huntHad then
 		Story.gotIt = nil
-		S.stopHunt("Got " .. Story.nameOf(CFG.huntFor) .. (CFG.huntHidden and " with its hidden passive!" or "!"))
+		S.stopHunt("Got " .. (CFG.huntShiny and "a shiny " or "") .. Story.nameOf(CFG.huntFor) .. (CFG.huntHidden and " with its hidden passive!" or "!"))
 		CFG.huntFor = ""
 		saveConfig()
 		return idle
 	end
 	local stage, why = Story.quarry(CFG.huntFor)
+	if stage and CFG.huntShiny then
+		stage.text = "Shiny " .. stage.text
+		if stage.need then stage.need.text = stage.text end
+	end
 	if stage and CFG.huntHidden then
 		stage.text = string.format("%s with %s, %d checked, %s", stage.text, tostring(Story.hiddenOf(CFG.huntFor)), Story.sifted or 0, Story.melder() and "looking with Mind Meld" or "catching to look")
 		if not Story.survivalDone() then stage.text = stage.text .. ", Survival opens after the main story" end
@@ -6206,7 +6226,7 @@ function Story.huntTick(root)
 		Story.wantRun = nil
 		-- Rares cannot be caught without plates: stop collecting boosts and make some.
 		-- Not for a hidden passive: it looks with few plates too, and Job.refill leaves when they are gone.
-		if odds < 0.2 and not Story.sifting() and Story.scrapWanted() > 0 and not Story.sinking() and not Story.seekSleeper() then
+		if odds < 0.2 and not Story.sifting() and not (Story.shinyHunt() and stage.need) and Story.scrapWanted() > 0 and not Story.sinking() and not Story.seekSleeper() then
 			for map, row in Story.farms() do
 				if map ~= Story.map() and row.scrap >= 10 and Story.travel(map, "out of plates") then return true end
 			end
@@ -6231,7 +6251,7 @@ function Story.huntTick(root)
 		-- The cards of a run make hidden passives more common, and its fights follow each other faster. No plates is no reason to
 		-- stay out: this asked for 3, and with one or two left (too many for Job.refill) no run ever began (session 1E7E40DB, 2026-12-30).
 		local map = Story.map()
-		local run = Story.sifting() and stage.kind == "Catch" and stage.need.routes[map] and Story.canRun(map)
+		local run = (Story.sifting() or Story.shinyHunt()) and stage.kind == "Catch" and stage.need.routes[map] and Story.canRun(map)
 		if run and partyHealth() < 75 then
 			if now > (S.healHold or 0) then S.healing = true end
 			run = false
@@ -7266,11 +7286,37 @@ function Job.refill(root)
 	if less then return craft(less) end
 	return over("nobody has the materials now", 300)
 end
+-- How many of an item the bag takes (0102, 3572: 10 for most cores, 20 for plates, 999 without a limit of its own).
+function Job.cap(item)
+	local caps = lib("ItemCap")
+	local ok, cap = pcall(function() return caps.of(item) end)
+	return ok and tonumber(cap) or nil
+end
+-- "Keep crafting until full": how many to make this round. No more than fit, 99 at once (1377), and no more than the
+-- materials for it fit into the bag, or the gathering would never end.
+function Job.round(item, room)
+	local n = math.min(CFG.craftCount, room, 99)
+	for _, part in ipairs(Story.recipes(true).item[item].price) do
+		local cap = part.item ~= "Credits" and Job.cap(part.item)
+		if cap and part.n > 0 then n = math.min(n, math.floor(cap / part.n)) end
+	end
+	return math.max(1, n)
+end
 function Job.modes.craft(root)
 	local item = CFG.craftItem
 	if item == "" or not Story.recipes(true).item[item] then S.jobNote = "Pick something to craft on the Task page" return false end
-	local plan = Job.planFor(item, CFG.craftCount, true)
-	local label = string.format("%d %s", CFG.craftCount, Job.itemName(item))
+	local count, label = CFG.craftCount, nil
+	if CFG.craftFull then
+		-- The bag needs a moment to show the last round; counting too early would make too many.
+		if os.clock() < (Job.craftedAt or 0) then stopWalk() return true end
+		local have, cap = bag()[item] or 0, Job.cap(item)
+		if not cap then S.jobNote = "Cannot read how many " .. Job.itemName(item) .. " fit in the bag" return false end
+		if have >= cap then Job.finish(string.format("Bag is full of %s: %d of %d", Job.itemName(item), have, cap)) return true end
+		count = Job.round(item, cap - have)
+		label = string.format("%d %s (%d of %d)", count, Job.itemName(item), have, cap)
+	end
+	local plan = Job.planFor(item, count, true)
+	label = label or string.format("%d %s", count, Job.itemName(item))
 	if plan.blocked then Job.finish("The recipe for " .. Job.itemName(item) .. " is not unlocked yet") return true end
 	if next(plan.missing) then
 		S.jobNote = label .. ": " .. string.gsub(tostring(plan.short), "^Gathering", "still needs")
@@ -7281,7 +7327,8 @@ function Job.modes.craft(root)
 	stopWalk()
 	if due("task-craft", 4) then
 		local done, why = Job.make(plan)
-		if done then Job.finish("Crafted " .. label) else Story.bad["task:craft"] = os.clock() + 300; S.jobNote = "Crafting was refused: " .. tostring(why) end
+		if done and CFG.craftFull then Job.craftedAt, Job.pick, Job.need = os.clock() + 5, nil, nil
+		elseif done then Job.finish("Crafted " .. label) else Story.bad["task:craft"] = os.clock() + 300; S.jobNote = "Crafting was refused: " .. tostring(why) end
 	end
 	return true
 end
@@ -9040,8 +9087,8 @@ function S.startHunt(quiet)
 	if species == "" then S.huntSays = "Pick an Eleon first" return false end
 	if S.autoHunt then return true end
 	local stage, why = asGame(Story.quarry, species)
-	if stage and CFG.huntHidden then
-		if not asGame(Story.hiddenOf, species) then stage, why = nil, asGame(Story.nameOf, species) .. " has no hidden passive"
+	if stage and (CFG.huntHidden or CFG.huntShiny) then
+		if CFG.huntHidden and not asGame(Story.hiddenOf, species) then stage, why = nil, asGame(Story.nameOf, species) .. " has no hidden passive"
 		elseif not stage.route and not (stage.need and stage.need.catch[species]) then stage, why = nil, asGame(Story.nameOf, species) .. " is not found in the wild. Pick the form it evolves from" end
 	end
 	if not stage then S.huntSays = why or "Join the game world first"; if not quiet then notify(S.huntSays) end return false end
@@ -9075,7 +9122,7 @@ S.TASKS = {
 	{ id = "team", label = "Level up my team", desc = "Keeps your six; stops when all of them have the level below" },
 	{ id = "money", label = "Make money", desc = "Bosses, route, daily and weekly quests, trainers and chests that pay credits" },
 	{ id = "quests", label = "Daily and weekly quests", desc = "Does every open one, then levels until new ones come" },
-	{ id = "craft", label = "Craft an item", desc = "Gathers what it needs, crafts it and stops" },
+	{ id = "craft", label = "Craft an item", desc = "Gathers what it needs, crafts it and stops, or goes on until the bag is full" },
 	{ id = "npc", label = "Farm a trainer or Apex", desc = "Fights the one you pick below whenever it is ready" },
 }
 function S.setTask(mode)
@@ -9152,6 +9199,13 @@ W.toggle(taskPage, { label = "Farm plates when I run out", desc = "During a hunt
 		saveConfig()
 		Log.info("farm plates when out -> " .. tostring(value))
 	end })
+W.toggle(taskPage, { label = "Keep crafting until full", desc = "For the item picked below: gathers and crafts again and again until your bag holds no more of it", key = "craftFull", fullRow = true, stateText = true,
+	get = function() return CFG.craftFull end,
+	set = function(value)
+		CFG.craftFull, Job.plan, Job.craftedAt = value, nil, nil
+		saveConfig()
+		Log.info("keep crafting until full -> " .. tostring(value))
+	end })
 W.number(taskPage, { label = "How many", key = "craftCount", min = 1, max = 99, get = function() return CFG.craftCount end, set = function(value) CFG.craftCount = math.floor(value); Job.plan = nil; saveConfig() end })
 W.picker(taskPage, { placeholder = "Search items...", height = 260, refresh = 10, empty = "Waiting for the game",
 	items = function()
@@ -9225,6 +9279,14 @@ W.toggle(hunt, { label = "Only with its hidden passive", desc = "Always looks wi
 		CFG.huntHidden, S.huntSays, S.aimAt = value, nil, 0
 		saveConfig()
 		Log.info("hunt for the hidden passive -> " .. tostring(value))
+	end })
+W.toggle(hunt, { label = "Only the shiny one", desc = "Of the Eleon picked below. Hunts until it has a shiny one; everything else, other shinies too, is beaten without a plate", key = "huntShiny", fullRow = true, stateText = true,
+	get = function() return CFG.huntShiny end,
+	set = function(value)
+		if S.autoHunt then S.stopHunt() end
+		CFG.huntShiny, S.huntSays, S.aimAt = value, nil, 0
+		saveConfig()
+		Log.info("hunt for the shiny one -> " .. tostring(value))
 	end })
 keep(hunt, "huntRelease", "Release the ones without it", "Only that Eleon and only those caught on this hunt. Cannot be undone")
 W.picker(hunt, { placeholder = "Search Eleons...", height = 380, refresh = 3, empty = "Waiting for the game",

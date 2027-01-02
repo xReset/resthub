@@ -1,8 +1,8 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2027-01-01.1838",
-    "revision":  "3d86d71a36e358b9f2b1daf5ada099e120675d36",
+    "release":  "2027-01-01.2015",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
                                   "sha256":  "815646cd6b6f29de55afe369c879d4491a7d860aee83aaac7bbfcbd349d5036b",
@@ -293,7 +293,7 @@
                                                    "localName":  "link_start_hub.lua"
                                                },
                   "games/eleons_hub.lua":  {
-                                               "sha256":  "d9877ec22dc43770151ea143a095c5dbe90ee02fa06c482f36235aab930337f4",
+                                               "sha256":  "c52777576ce33366bdff79ff66e3b3b37f02930217f620e32b00b4fea5c5231e",
                                                "localName":  "eleons_hub.lua"
                                            },
                   "games/rt2_hub.lua":  {
