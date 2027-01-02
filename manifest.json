@@ -1,8 +1,8 @@
 {
     "schema":  1,
     "minLoader":  6,
-    "release":  "2027-01-01.2103",
-    "revision":  "c49d8b96f204d056c6242e0fbef6dcfe709b7a9d",
+    "release":  "2027-01-02.0330",
+    "revision":  "PENDING",
     "files":  {
                   "hub.lua":  {
                                   "sha256":  "4039b13ea4d3ce04a7233d09352b74ae46c02cc81958c21662f2d77bca1c3556",
@@ -169,7 +169,7 @@
                                                   "localName":  "eat_blobs_hub.lua"
                                               },
                   "games/parkour_reborn_hub.lua":  {
-                                                       "sha256":  "e6b8783d8c935e81732d63cb0e250227bdd10b680215c4c2198c65de250db22f",
+                                                       "sha256":  "3376f8336c713b09f08935601a0b20057d5a76f720ce2111576aac4625d703ab",
                                                        "localName":  "parkour_reborn_hub.lua"
                                                    },
                   "games/bizarre_run_hub.lua":  {

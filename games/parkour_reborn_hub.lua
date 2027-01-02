@@ -1,5 +1,6 @@
--- PARKOUR Reborn Hub v2026-12-29.4 (2026-12-29)
--- Changelog: 2026-12-29.4 Use my Grappler really equips it; .3 was refused every time.
+-- PARKOUR Reborn Hub v2027-01-02.1 (2027-01-02)
+-- Changelog: 2027-01-02.1 Max speed no longer blocks Dash before you own Afterboost, so Dash Training can be finished.
+-- 2026-12-29.4 Use my Grappler really equips it; .3 was refused every time.
 -- 2026-12-29.3 Use my Grappler: with any Grappler, Free grapple puts it on, its own key pulls just as
 --   strongly, and other players see the gear and the rope.
 -- 2026-12-29.1 Lighter on FPS: ESP labels change only when they have to, only the 6 closest players
@@ -44,7 +45,7 @@
 -- grappler 0422:227-275,2358,3100,3383-4130; rope swing 0548:15-80; velocity 0540:83; race mode 0328:237;
 -- walk speed curve 0305:1642-1660,3935-4026.
 -- Re-inject safe: self-teardown on load; F8 = all OFF; End = unload.
-local BUILD_VERSION = "2026-12-29.4"
+local BUILD_VERSION = "2027-01-02.1"
 local EXPECTED_GAME, EXPECTED_PLACE = 4126908979, 11639495622
 if game.GameId ~= EXPECTED_GAME and game.PlaceId ~= EXPECTED_PLACE then return end
 local G, GKEY = getgenv(), "__PARKOUR_REBORN_HUB"
@@ -534,6 +535,24 @@ local function longJump(before)
     end
     return leapJump
 end
+-- Without Afterboost the game refuses a dash at top speed (0510:12334), and Max speed is always at top speed.
+-- So the dash starts just below it; the next step brings the speed back.
+local dashFrom, speedDash
+local function dashAtSpeed(before)
+    if dashFrom == before then return speedDash end
+    dashFrom = before
+    speedDash = function(self, ...)
+        pcall(function()
+            local M = rawget(shared, "modules") or rawget(getrenv().shared, "modules")
+            local actor = M.actor
+            if not W.closed and cfg.MaxSpeed and actor.speed >= actor.maxSpeed - 0.05 and not M.data:hasAbility("Afterboost") then
+                actor:setspeed(actor.maxSpeed - 0.1)
+            end
+        end)
+        return before(self, ...)
+    end
+    return speedDash
+end
 -- Holding Jump leaps at the edge. The game's own jump check decides whether a jump is allowed.
 local function autoLeap(M, actor, movement)
     if hook or tick() - leaped < 0.3 or not (M.input and M.input.bindsDown.upmove) or (M.ui and M.ui.isMenuOpen) then return end
@@ -676,6 +695,7 @@ local function step(dt)
         end)
     end
     if cfg.MaxSpeed then
+        patch(movement, "dash", dashAtSpeed)
         if actor.inputVector.Magnitude > 0.05 then
             actor:setspeed((actor:getCapMomentumForLevel(cfg.MaxCombo and 20 or M.data.settings.MomentumUsage)))
         end
