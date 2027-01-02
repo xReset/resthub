@@ -1,5 +1,8 @@
--- PARKOUR Reborn Hub v2027-01-02.2 (2027-01-02)
--- Changelog: 2027-01-02.2 That fix also holds while the game adds its dash speed bonus.
+-- PARKOUR Reborn Hub v2027-01-02.3 (2027-01-02)
+-- Changelog: 2027-01-02.3 Ability trials and their quests can no longer be blocked by these switches: wall kick into wall run
+--   counts with Endless moves, the flail jump counts with Perfect timing once you own Afterboost, dropdown works above 48 speed.
+--   If a trial still does not count your moves, everything turns off until you leave it. Status says when Max combo holds your speed.
+-- 2027-01-02.2 That fix also holds while the game adds its dash speed bonus.
 -- 2027-01-02.1 Max speed no longer blocks Dash before you own Afterboost, so Dash Training can be finished.
 -- 2026-12-29.4 Use my Grappler really equips it; .3 was refused every time.
 -- 2026-12-29.3 Use my Grappler: with any Grappler, Free grapple puts it on, its own key pulls just as
@@ -46,7 +49,7 @@
 -- grappler 0422:227-275,2358,3100,3383-4130; rope swing 0548:15-80; velocity 0540:83; race mode 0328:237;
 -- walk speed curve 0305:1642-1660,3935-4026.
 -- Re-inject safe: self-teardown on load; F8 = all OFF; End = unload.
-local BUILD_VERSION = "2027-01-02.2"
+local BUILD_VERSION = "2027-01-02.3"
 local EXPECTED_GAME, EXPECTED_PLACE = 4126908979, 11639495622
 if game.GameId ~= EXPECTED_GAME and game.PlaceId ~= EXPECTED_PLACE then return end
 local G, GKEY = getgenv(), "__PARKOUR_REBORN_HUB"
@@ -151,6 +154,7 @@ end
 function W.destroy()
     if W.closed then return end
     W.closed = true; release()
+    if W.trialSignal then W.trialSignal:Disconnect() end
     if W.stopQuests then W.stopQuests() end
     if W.render then W.render:Disconnect() end
     if G[KEY] == W then G[KEY] = nil end
@@ -513,6 +517,7 @@ local function freeGrapple(M, actor, dt)
     end
 end
 
+local trialParams, trialNeeds, trialStuck, NO_NEEDS = nil, nil, false, {} -- Set by trialMoves below.
 -- jump() gives the full long jump when the dash is "afterboosted" at an edge (0470:798-841). Set that state
 -- for the moment it reads it, then put it back. Without the ability the game's own shorter edge jump plays.
 local function longJump(before)
@@ -526,7 +531,9 @@ local function longJump(before)
                 or not (self:shouldLongJump() or actor.withinGrappleCoyote(pressed)) then return end
             local boosted, released = dash.afterboosted, dash.lastRelease
             local now = tick()
-            dash.afterboosted = boosted or M.data:hasAbility("Afterboost"); dash.lastRelease = now
+            -- A trial that asks for the flail jump only counts the jump without Afterboost (0510:786-820).
+            local flail = trialNeeds and trialNeeds.flailjump
+            dash.afterboosted = boosted or not flail and M.data:hasAbility("Afterboost"); dash.lastRelease = now
             task.defer(function()
                 dash.afterboosted = boosted
                 if dash.lastRelease == now then dash.lastRelease = released end
@@ -535,6 +542,45 @@ local function longJump(before)
         return before(self, phase, pressed, ...)
     end
     return leapJump
+end
+-- Ability trials need exact moves (0922:92-330) and the game checks them itself (0406, 0379). Returns the moves this trial
+-- needs, or an empty list. When the game refuses a part for missing moves, "stuck" gives the player the plain game until the trial ends.
+local function trialMoves(M)
+    if not (M.gamemode and M.gamemode:isInRaceMode()) then trialParams, trialNeeds, trialStuck = nil, nil, false; return NO_NEEDS end
+    local props = M.gamemode.raceHandler and M.gamemode.raceHandler._props
+    if not props then return NO_NEEDS end
+    if not W.trialSignal and props.raceRulesRegistry then
+        W.trialSignal = props.raceRulesRegistry.violated:Connect(function(event)
+            if event.verdict and event.verdict.violation == "guided_moves" then trialStuck = true end -- 0406:41
+        end)
+    end
+    local params = props.raceSession and props.raceSession.getParams and props.raceSession:getParams()
+    if not params then return NO_NEEDS end
+    if params ~= trialParams then
+        trialParams, trialNeeds = params, {}
+        local parts = {params.track.start}
+        for _, part in pairs(params.track.points) do table.insert(parts, part) end
+        for _, part in ipairs(parts) do
+            for move, count in pairs(part.requiredMoves or {}) do if count > 0 then trialNeeds[move] = true end end
+        end
+    end
+    return trialNeeds
+end
+-- From 48 studs/s the game refuses a dropdown after a powerslide that began above 34 (0510:12730). Raised speeds get there.
+local dropFrom, speedDrop
+local function dropAtSpeed(before)
+    if dropFrom == before then return speedDrop end
+    dropFrom = before
+    speedDrop = function(self, ...)
+        local slide = self.parkour.powerslide
+        local entry = slide.entrySpeed
+        if not W.closed and entry and entry > 34 then
+            slide.entrySpeed = 34
+            task.defer(function() if slide.entrySpeed == 34 then slide.entrySpeed = entry end end)
+        end
+        return before(self, ...)
+    end
+    return speedDrop
 end
 -- Without Afterboost the game refuses a dash at top speed (0510:12334), and Max speed is always at top speed.
 -- So the dash starts just below it; the next step brings the speed back.
@@ -635,6 +681,14 @@ local function step(dt)
         return "Paused during the race. Grapple still works." .. hookNote
     end
 
+    local ok, needs = pcall(trialMoves, M)
+    if not ok then needs = NO_NEEDS end
+    if trialStuck then
+        sweep()
+        freeGrapple(M, actor, dt)
+        return "The trial did not count your moves, so everything but the grapple is off until you leave it." .. hookNote
+    end
+
     if cfg.Endless then
         for _, key in ipairs(DASH_ZERO) do patch(dash, key, 0) end
         dash.currentAirCooldown = 0 -- dash() writes 0.5 here after every air dash.
@@ -649,7 +703,9 @@ local function step(dt)
         if gear.magrail and gear.magrail.ammo < gear.magrail.maxAmmo then gear.magrail.ammo = gear.magrail.maxAmmo end
         for _, key in ipairs(REFILL) do
             local full = actor.defaultAmmo[key]
-            if full and actor.ammo[key] < full then actor.ammo[key] = full end
+            -- A wall run only counts as "after a wall kick" while that kick is used up (0510:14049).
+            local keep = key == "wallkick" and needs.wallkickwallrun
+            if full and not keep and actor.ammo[key] < full then actor.ammo[key] = full end
         end
         -- Wall moves start at any fall speed and last until you let go.
         patch(actor, "maxTimeFallingToWallClimb", 1e6)
@@ -691,6 +747,7 @@ local function step(dt)
         patch(actor, "accelerationCoeff", times(1 + 3 * extra))
     end
     if cfg.Natural or (cfg.MaxSpeed and cfg.TopSpeed > 32) then
+        patch(movement, "tryDropdown", dropAtSpeed)
         patch(actor, "maxSpeed", function(before)
             return math.max(before * (1 + extra), cfg.MaxSpeed and cfg.TopSpeed or 0)
         end)
@@ -701,6 +758,7 @@ local function step(dt)
             actor:setspeed((actor:getCapMomentumForLevel(cfg.MaxCombo and 20 or M.data.settings.MomentumUsage)))
         end
     end
+    if cfg.ComboSpeed then note = note .. " Max combo holds full speed." end
     if cfg.MaxCombo then note = note .. comboStep(M, actor) end
     sweep()
     freeGrapple(M, actor, dt)
@@ -1284,6 +1342,7 @@ local function sync()
     if text ~= raw then
         local ok, value = pcall(Http.JSONDecode, Http, text)
         raw = text; cfg = ok and value or {}
+        cfg.ComboSpeed = cfg.MaxCombo and not cfg.MaxSpeed
         if cfg.MaxCombo then cfg.MaxSpeed, cfg.Endless, cfg.Perfect, cfg.BetterGrappler = true, true, true, true end
     end
     if craftNote ~= craftShown then bridge:SetAttribute("Craft", craftNote); craftShown = craftNote end
@@ -2068,7 +2127,7 @@ local function boot()
     end
     local move = Shell.page("Movement")
     W.section(move, "Combo")
-    toggle(move, "Max combo", "MaxCombo", "Full speed, endless moves and perfect timing, and it also scores new areas while you are in the air.")
+    toggle(move, "Max combo", "MaxCombo", "Also turns on full speed, endless moves, perfect timing and Better Grappler, and it also scores new areas while you are in the air.")
     W.note(move, "Keep going to places you have not been in this combo. Standing still does not end it. To get the XP, turn this off and stand still for a second.")
     W.section(move, "Movement")
     toggle(move, "Max speed", "MaxSpeed", "Full momentum as soon as you move.")
