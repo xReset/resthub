@@ -1,4 +1,6 @@
--- R3ST Admin v2027-01-02.3
+-- R3ST Admin v2027-01-02.4
+-- 2027-01-02.4: Poll recovery also retries a voice state stuck in Joining/Leaving after a
+-- failed reconnect, instead of stopping at "joining" forever.
 -- 2027-01-02.3: Failed voice reconnects back off 5s -> 30s instead of retrying every few
 -- seconds while the account or channel still refuses voice.
 -- 2027-01-02.2: Voice mic-state log line uses the real tag (no "mic mic") and logs
@@ -41,7 +43,7 @@
 -- Generic renderer settings, not a game-specific behaviour adapter. Effects may
 -- carry gameplay cues; use normalquality to restore them. FPS gains need live measurement.
 -- Changelog: 2026-11-02.1-freecam-restore Return from freecam without leaving an elevated camera.
-local BUILD_VERSION = "2027-01-02.3"
+local BUILD_VERSION = "2027-01-02.4"
 if not game:IsLoaded() then game.Loaded:Wait() end
 local ADMIN_LOG_FILE = "logs/admin.log"
 
@@ -1024,7 +1026,8 @@ local vcSession = (function()
                     if word == "joined" then
                         V.sawJoined = true
                         V.failCount, V.nextRetryAt = 0, -1e9
-                    elseif (word == "ended" or word == "failed")
+                    elseif (word == "ended" or word == "failed"
+                            or ((word == "joining" or word == "leaving") and V.nextRetryAt > 0))
                         and (now - V.lastRecoverAt) >= CONFIG.RECOVER_COOLDOWN
                         and now >= V.nextRetryAt then
                         queueReconnect("poll " .. word, false, 0)
