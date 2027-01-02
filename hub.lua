@@ -1,4 +1,5 @@
--- R3ST Hub v2027-01-01.3 (2027-01-01)
+-- R3ST Hub v2027-01-01.4 (2027-01-01)
+-- 2027-01-01.4: Reload and Update really download the new version in every executor; before, some got the saved copy again.
 -- 2027-01-01.3: The update question also comes after a server change, and stays until you answer it.
 -- 2027-01-01.2: register ABA fight assists, a learning Auto Bot and autoplay.
 -- 2027-01-01.1: Servers page: your last 5 public servers, each with Rejoin and Copy link.
@@ -46,7 +47,7 @@
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
 --!nocheck
-local BUILD_VERSION = "2027-01-01.3"
+local BUILD_VERSION = "2027-01-01.4"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -2615,18 +2616,34 @@ function shared.updateCard(mode, text)
 	end
 end
 -- Reload button: the whole Hub at its newest version. A PC with the Hub installed locally
--- runs those files (Wave cannot read ../scripts, so tools/ship.py leaves a marker file there). Everyone else gets the latest public release; the
+-- runs those files (tools/ship.py leaves a marker file in the workspace). Everyone else gets the latest public release; the
 -- loader verifies it before it replaces anything, and this Hub stays if it cannot.
 local LOADER_URL = "https://raw.githubusercontent.com/xReset/resthub/main/loader.lua"
--- This PC has the Hub's own files: it never takes a release.
-function shared.ownFiles() return pcall(readfile, "../scripts/hub.lua") or pcall(readfile, "r3st_local.txt") end
+-- This PC has the Hub's own files: it never takes a release. Only the marker's text counts: some executors answer a
+-- missing file with nil or "" instead of an error, and a friend may keep a hub.lua of their own (2027-01-01: Update
+-- started the saved copy again).
+function shared.ownFiles()
+	local found, text = pcall(readfile, "r3st_local.txt")
+	return found and type(text) == "string" and string.find(text, "%S") ~= nil
+end
+-- Same two ways as the public loader: not every executor has httpget.
+function shared.download(url)
+	if type(httpget) == "function" then
+		local ok, body = pcall(httpget, url)
+		if ok and type(body) == "string" and #body > 0 then return body end
+	end
+	assert(type(request) == "function", "no download function or no connection")
+	local answer = request({ Url = url, Method = "GET" })
+	assert(type(answer) == "table" and tonumber(answer.StatusCode) == 200 and type(answer.Body) == "string", "download failed")
+	return answer.Body
+end
 -- The loader looks for new releases, but after a server change only hub.lua is started, without the loader: a friend
 -- who changes servers all the time was never told (2027-01-01). So the Hub looks by itself. It reads the same public
 -- file the loader reads and sends nothing.
 shared.MANIFEST_URL = "https://raw.githubusercontent.com/xReset/resthub/main/manifest.json"
 shared.RELEASE_FILE = "r3st_release.txt"
 function shared.watchReleases(api)
-	if type(httpget) ~= "function" or shared.ownFiles() then return end
+	if shared.ownFiles() then return end
 	local loader = G.__RESTHUB_LOADER
 	-- A loader that failed knows the new release but did not install it.
 	if type(loader) == "table" and type(loader.release) == "string" and not loader.error then
@@ -2640,7 +2657,7 @@ function shared.watchReleases(api)
 	task.wait(handoffBoot and 15 or 300)
 	while alive do
 		local ok, latest = pcall(function()
-			local raw = httpget(shared.MANIFEST_URL)
+			local raw = shared.download(shared.MANIFEST_URL)
 			return #raw <= 131072 and HttpService:JSONDecode(raw).release
 		end)
 		if not alive then return end
@@ -2664,10 +2681,12 @@ function shared.reloadLatest(source)
 	local hidden = not root.Visible
 	task.spawn(function()
 		local before, result, stale = G[GKEY], nil, false
-		if shared.ownFiles() or type(httpget) ~= "function" then
+		local own = shared.ownFiles()
+		hubLog("info", "reload from " .. (own and "this PC's own files" or "the public release"))
+		if own then
 			result = reloadHub()
 		else
-			local ok, why = pcall(function() assert(loadstring(httpget(LOADER_URL), "=resthub"))() end)
+			local ok, why = pcall(function() assert(loadstring(shared.download(LOADER_URL), "=resthub"))() end)
 			if ok and G[GKEY] ~= before then
 				result = reloadResult("OK hub ready build " .. tostring(G[GKEY] and G[GKEY].build) .. " from the public release")
 			else
