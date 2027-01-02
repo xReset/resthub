@@ -1,5 +1,7 @@
--- PARKOUR Reborn Hub v2027-01-02.4 (2027-01-02)
--- Changelog: 2027-01-02.4 Auto quests runs ability trials along the game's own recorded runs instead of teleporting between checkpoints,
+-- PARKOUR Reborn Hub v2027-01-02.5 (2027-01-02)
+-- Changelog: 2027-01-02.5 Wall Climb Boost trial: every climb boosts by itself, endless climbs no longer pass the checkpoint without one. Perfect rolls stay on in a trial that does not count your moves.
+--   A trial has to refuse your moves twice before the switches turn off.
+-- 2027-01-02.4 Auto quests runs ability trials along the game's own recorded runs instead of teleporting between checkpoints,
 --   does a needed earlier trial first, and takes quests like Leg Day and Learn Powerslide.
 -- 2027-01-02.3 Ability trials and their quests can no longer be blocked by these switches: wall kick into wall run
 --   counts with Endless moves, the flail jump counts with Perfect timing once you own Afterboost, dropdown works above 48 speed.
@@ -51,7 +53,7 @@
 -- grappler 0422:227-275,2358,3100,3383-4130; rope swing 0548:15-80; velocity 0540:83; race mode 0328:237;
 -- walk speed curve 0305:1642-1660,3935-4026.
 -- Re-inject safe: self-teardown on load; F8 = all OFF; End = unload.
-local BUILD_VERSION = "2027-01-02.4"
+local BUILD_VERSION = "2027-01-02.5"
 local EXPECTED_GAME, EXPECTED_PLACE = 4126908979, 11639495622
 if game.GameId ~= EXPECTED_GAME and game.PlaceId ~= EXPECTED_PLACE then return end
 local G, GKEY = getgenv(), "__PARKOUR_REBORN_HUB"
@@ -519,7 +521,7 @@ local function freeGrapple(M, actor, dt)
     end
 end
 
-local trialParams, trialNeeds, trialStuck, NO_NEEDS = nil, nil, false, {} -- Set by trialMoves below.
+local trialParams, trialNeeds, trialStuck, trialMisses, NO_NEEDS = nil, nil, false, 0, {} -- Set by trialMoves below.
 -- jump() gives the full long jump when the dash is "afterboosted" at an edge (0470:798-841). Set that state
 -- for the moment it reads it, then put it back. Without the ability the game's own shorter edge jump plays.
 local function longJump(before)
@@ -546,14 +548,16 @@ local function longJump(before)
     return leapJump
 end
 -- Ability trials need exact moves (0922:92-330) and the game checks them itself (0406, 0379). Returns the moves this trial
--- needs, or an empty list. When the game refuses a part for missing moves, "stuck" gives the player the plain game until the trial ends.
+-- needs, or an empty list. When the game refuses parts for missing moves twice, "stuck" gives the player the plain game until the trial ends.
 local function trialMoves(M)
-    if not (M.gamemode and M.gamemode:isInRaceMode()) then trialParams, trialNeeds, trialStuck = nil, nil, false; return NO_NEEDS end
+    if not (M.gamemode and M.gamemode:isInRaceMode()) then trialParams, trialNeeds, trialStuck, trialMisses = nil, nil, false, 0; return NO_NEEDS end
     local props = M.gamemode.raceHandler and M.gamemode.raceHandler._props
     if not props then return NO_NEEDS end
     if not W.trialSignal and props.raceRulesRegistry then
         W.trialSignal = props.raceRulesRegistry.violated:Connect(function(event)
-            if event.verdict and event.verdict.violation == "guided_moves" then trialStuck = true end -- 0406:41
+            if event.verdict and event.verdict.violation == "guided_moves" then -- 0406:41. One miss can be the player.
+                trialMisses += 1; trialStuck = trialMisses >= 2
+            end
         end)
     end
     local params = props.raceSession and props.raceSession.getParams and props.raceSession:getParams()
@@ -689,10 +693,15 @@ local function step(dt)
     end
     local ok, needs = pcall(trialMoves, M)
     if not ok then needs = NO_NEEDS end
+    if cfg.Perfect then -- Rolls change no move a trial counts, so they stay on when the rest goes off below.
+        patch(parkour.land, "fatalDistance", 1e6)
+        -- land() rolls with 0 ms error inside this window, the one the game opens after a ladder jump.
+        if actor.air then parkour.pipeclimb.autoRollUntil = tick() + 0.25 end
+    end
     if trialStuck then
         sweep()
         freeGrapple(M, actor, dt)
-        return "The trial did not count your moves, so everything but the grapple is off until you leave it." .. hookNote
+        return "The trial did not count your moves, so everything but rolls and the grapple is off until you leave it." .. hookNote
     end
 
     if cfg.Endless then
@@ -729,13 +738,13 @@ local function step(dt)
     end
     local note = ""
     if cfg.Perfect then
-        -- A boost ends the climb, so with endless climbs it waits for the Dash key.
-        local boost = not cfg.Endless or wallrun.wallboostAttempt or (M.input and M.input.bindsDown.dash)
-        patch(parkour.land, "fatalDistance", 1e6)
         patch(movement, "jump", longJump)
         autoLeap(M, actor, movement)
-        -- land() rolls with 0 ms error inside this window, the one the game opens after a ladder jump.
-        if actor.air then parkour.pipeclimb.autoRollUntil = tick() + 0.25 end
+    end
+    if cfg.Perfect or cfg.Endless and needs.wallboost then
+        -- A boost ends the climb, so with endless climbs it waits for the Dash key. Not in a trial that counts boosts (0922:262):
+        -- an endless climb passes its checkpoint without one.
+        local boost = not cfg.Endless or needs.wallboost or wallrun.wallboostAttempt or (M.input and M.input.bindsDown.dash)
         if not (wallrun.active and M.data:hasAbility("WallBoost") or not wallrun.active and unlockedNow(M, "WallBoost")) then
             note = " Wall Boost is not unlocked yet."
         elseif boost and wallrun.active and not wallrun.lateral and not wallrun.climbing and not wallrun.ledgeClimbBuffer
