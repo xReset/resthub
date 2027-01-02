@@ -1,4 +1,7 @@
--- R3ST Admin v2027-01-01.3
+-- R3ST Admin v2027-01-02.1
+-- 2027-01-02.1: Voice keepalive matches novcban_open's backend: hides the Roblox VC HUD
+-- and suspension prompt, re-holds listeners after a join, always refreshes the session,
+-- watches ADI Active/IsReady, and retries recovery after a suspension ends.
 -- 2027-01-01.3: Keep core StateChanged listeners; sync ADI.Active + SetUserActive so
 -- the mic is live on the new audio API.
 -- 2027-01-01.2: Mic lookup no longer scans LocalPlayer descendants every frame.
@@ -34,7 +37,7 @@
 -- Generic renderer settings, not a game-specific behaviour adapter. Effects may
 -- carry gameplay cues; use normalquality to restore them. FPS gains need live measurement.
 -- Changelog: 2026-11-02.1-freecam-restore Return from freecam without leaving an elevated camera.
-local BUILD_VERSION = "2027-01-01.3"
+local BUILD_VERSION = "2027-01-02.1"
 if not game:IsLoaded() then game.Loaded:Wait() end
 local ADMIN_LOG_FILE = "logs/admin.log"
 
@@ -171,6 +174,7 @@ local vcSession = (function()
         RECOVER_RETRY_WAIT = 0.6,
         POLL_SEC = 0.5,
         RESCAN_SEC = 2.0,
+        VC_HUD_SCAN_SEC = 2.0,
         EVENT_LOG_GAP = 0.1,
     }
 
@@ -197,19 +201,22 @@ local vcSession = (function()
     local VCI = proxyService("VoiceChatInternal")
     local NotificationService = findService("NotificationService")
     local RobloxReplicatedStorage = findService("RobloxReplicatedStorage")
+    local CoreGui = findService("CoreGui")
 
     local V = {
         alive = true, enabled = false, runId = 0, busy = false, pending = false, scheduled = false,
         refreshing = false, sawJoined = false,
         vciConns = {}, vciBound = {}, coreConns = {}, coreConnSet = {}, ownFns = {},
         adiConns = {}, adiBound = {}, adiTracked = {},
+        hidden = {}, coreGuiConn = nil, adi = nil,
         eventObserver = nil, eventObserverFn = nil,
         eventObserverFailed = false, groupId = nil, lastGroupId = nil,
         lastRecoverAt = -1e9, lastEventLogAt = -1e9, lastScanAt = -1e9, lastMuteLogAt = -1e9,
+        lastHudScanAt = -1e9, lastAdiSnap = "", inMuteWrite = false,
         lastPublishFailAt = -1e9, lastMicLiveNote = "", leftForRefresh = false,
         lastState = "?",
         stats = { eventsHeld = 0, reconnects = 0, joinOk = 0, joinFail = 0, groupOk = 0, groupFail = 0,
-            muteFixed = 0, connsHeld = 0 },
+            muteFixed = 0, connsHeld = 0, hudHidden = 0 },
     }
 
     local function note(text) Log.info("voice: " .. tostring(text)) end
@@ -348,13 +355,31 @@ local vcSession = (function()
         return touched, fired
     end
 
+    local bindAdi
+
+    local function snapshotAdi(tag)
+        local adi = V.adi or localAdis()[1]
+        if not adi then return end
+        local line = string.format("Muted=%s Active=%s IsReady=%s path=%s",
+            tostring(read(adi, "Muted")), tostring(read(adi, "Active")),
+            tostring(read(adi, "IsReady")), tostring(adi.Name))
+        if line ~= V.lastAdiSnap then
+            V.lastAdiSnap = line
+            note("mic " .. tostring(tag) .. " " .. line)
+        end
+    end
+
     local function restoreMute(reason)
         if not V.alive or not V.enabled then return end
         for _, adi in ipairs(localAdis()) do
+            if bindAdi then bindAdi(adi) end
             if read(adi, "Muted") == true then
                 local canLog = (os.clock() - V.lastMuteLogAt) >= 0.25
                 if canLog then V.lastMuteLogAt = os.clock() end
-                if pcall(function() adi.Muted = false end) then
+                V.inMuteWrite = true
+                local ok = pcall(function() adi.Muted = false end)
+                V.inMuteWrite = false
+                if ok then
                     V.stats.muteFixed = V.stats.muteFixed + 1
                     if canLog then note("mic active again reason=" .. tostring(reason)) end
                 end
@@ -366,38 +391,63 @@ local vcSession = (function()
         for _, conn in ipairs(V.adiConns) do pcall(function() conn:Disconnect() end) end
         table.clear(V.adiConns)
         table.clear(V.adiBound)
+        V.adi = nil
     end
 
-    local function startAdiWatch()
-        stopAdiWatch()
-        local okBeat, beat = pcall(function()
-            return RunService.Heartbeat:Connect(function()
-                if V.alive and V.enabled then restoreMute("tick") end
-            end)
-        end)
-        if okBeat and beat then V.adiConns[#V.adiConns + 1] = beat end
-        scanAllAdis()
-        local function bind(adi)
-            if not adi or V.adiBound[adi] then return end
-            V.adiBound[adi] = true
-            local okSig, sig = pcall(function() return adi:GetPropertyChangedSignal("Muted") end)
+    bindAdi = function(adi)
+        if not adi or V.adiBound[adi] then return end
+        V.adiBound[adi] = true
+        for _, prop in ipairs({ "Muted", "Active", "IsReady" }) do
+            local okSig, sig = pcall(function() return adi:GetPropertyChangedSignal(prop) end)
             if okSig and typeof(sig) == "RBXScriptSignal" then
                 local okConn, conn = pcall(function()
                     return sig:Connect(function()
-                        if V.alive and V.enabled and read(adi, "Muted") == true then
-                            restoreMute("change")
+                        if not V.alive or not V.enabled then return end
+                        if prop == "Muted" then
+                            if read(adi, "Muted") == true then restoreMute("change") end
+                        elseif prop == "Active" then
+                            if read(adi, "Active") == true then V.sawJoined = true end
+                            snapshotAdi("mic " .. prop)
+                        else
+                            snapshotAdi("mic " .. prop)
                         end
                     end)
                 end)
                 if okConn and conn then V.adiConns[#V.adiConns + 1] = conn end
             end
         end
-        for _, adi in ipairs(localAdis()) do bind(adi) end
+        local okAnc, anc = pcall(function() return adi.AncestryChanged end)
+        if okAnc and typeof(anc) == "RBXScriptSignal" then
+            local okConn, conn = pcall(function()
+                return anc:Connect(function(_, parent)
+                    if not V.alive or parent ~= nil then return end
+                    note("mic lost")
+                    if V.adi == adi then V.adi = nil end
+                end)
+            end)
+            if okConn and conn then V.adiConns[#V.adiConns + 1] = conn end
+        end
+    end
+
+    local function startAdiWatch()
+        stopAdiWatch()
+        local okBeat, beat = pcall(function()
+            return RunService.Heartbeat:Connect(function()
+                if V.alive and V.enabled and not V.inMuteWrite then restoreMute("tick") end
+            end)
+        end)
+        if okBeat and beat then V.adiConns[#V.adiConns + 1] = beat end
+        scanAllAdis()
+        for _, adi in ipairs(localAdis()) do bindAdi(adi) end
         local okAdded, added = pcall(function()
             return lp.ChildAdded:Connect(function(child)
-                if V.alive and V.enabled and child:IsA("AudioDeviceInput") then
+                if not (V.alive and V.enabled) then return end
+                if child:IsA("AudioDeviceInput") then
                     V.adiTracked[child] = true
-                    startAdiWatch()
+                    note("mic found")
+                    bindAdi(child)
+                    if not V.adi then V.adi = child end
+                    restoreMute("child added")
                 end
             end)
         end)
@@ -410,12 +460,130 @@ local vcSession = (function()
                 V.adiTracked[child] = true
                 if isLocalAdi(child) then
                     note("mic found")
-                    startAdiWatch()
+                    bindAdi(child)
+                    if not V.adi or V.adi.Parent == nil then V.adi = child end
+                    restoreMute("descendant added")
                 end
             end)
         end)
         if okGame and gameConn then V.adiConns[#V.adiConns + 1] = gameConn end
+        V.adi = V.adi or localAdis()[1]
+        snapshotAdi("bind")
         restoreMute("start")
+    end
+
+    -- Roblox's own VC HUD and suspension prompt stay hidden while armed, like
+    -- novcban_open. The mic chrome can reappear without a signal; re-hide it.
+    local VC_HUD_NAMES = {
+        RobloxVoiceChatPromptGui = true,
+        aqovydlnz = true,
+        whteqjz = true,
+        ifutbeah = true,
+    }
+
+    local function uiPropFor(inst)
+        local okL, layer = pcall(function() return inst:IsA("LayerCollector") end)
+        if okL and layer then return "Enabled" end
+        local okG, gui = pcall(function() return inst:IsA("GuiObject") end)
+        if okG and gui then return "Visible" end
+        return nil
+    end
+
+    local function hideGuiInst(inst, reason)
+        if not inst or V.hidden[inst] then return end
+        local prop = uiPropFor(inst)
+        if not prop then return end
+        if read(inst, prop) == false then return end
+        if pcall(function() inst[prop] = false end) then
+            V.hidden[inst] = { prop = prop, value = true }
+            V.stats.hudHidden = V.stats.hudHidden + 1
+            note("hid voice UI " .. tostring(inst.Name) .. " (" .. tostring(reason) .. ")")
+        end
+    end
+
+    local function hideVcHud(reason)
+        if not CoreGui then return end
+        local prompt = CoreGui:FindFirstChild("RobloxVoiceChatPromptGui", true)
+        if prompt then
+            local target = prompt
+            local okL, layer = pcall(function() return prompt:IsA("LayerCollector") end)
+            if not (okL and layer) then
+                local okAnc, anc = pcall(function() return prompt:FindFirstAncestorWhichIsA("LayerCollector") end)
+                if okAnc and anc then target = anc end
+            end
+            hideGuiInst(target, reason)
+        end
+        for name in pairs(VC_HUD_NAMES) do
+            if name ~= "RobloxVoiceChatPromptGui" then
+                local inst = CoreGui:FindFirstChild(name, true)
+                if inst then hideGuiInst(inst, reason) end
+            end
+        end
+        local mic = CoreGui:FindFirstChild("toggle_mic_mute", true)
+        if mic then hideGuiInst(mic, reason) end
+    end
+
+    local function hideVcTarget(inst, reason)
+        if not inst then return end
+        if inst.Name == "toggle_mic_mute" then
+            hideGuiInst(inst, reason)
+            return
+        end
+        if VC_HUD_NAMES[inst.Name] then
+            local target = inst
+            local okL, layer = pcall(function() return inst:IsA("LayerCollector") end)
+            if not (okL and layer) then
+                local okAnc, anc = pcall(function() return inst:FindFirstAncestorWhichIsA("LayerCollector") end)
+                if okAnc and anc then target = anc end
+            end
+            hideGuiInst(target, reason)
+            return
+        end
+        local okAnc, prompt = pcall(function() return inst:FindFirstAncestor("RobloxVoiceChatPromptGui") end)
+        if okAnc and prompt then hideGuiInst(prompt, reason) end
+    end
+
+    local function rehideTracked()
+        for inst in pairs(V.hidden) do
+            if inst.Parent ~= nil then
+                local info = V.hidden[inst]
+                if info and read(inst, info.prop) ~= false then
+                    pcall(function() inst[info.prop] = false end)
+                end
+            end
+        end
+    end
+
+    local function restoreHiddenGui()
+        local n = 0
+        for inst, info in pairs(V.hidden) do
+            if inst.Parent ~= nil and info.value ~= nil then
+                if pcall(function() inst[info.prop] = info.value end) then n = n + 1 end
+            end
+        end
+        table.clear(V.hidden)
+        if n > 0 then note("voice UI restored n=" .. n) end
+    end
+
+    local function unbindCoreGuiWatch()
+        if V.coreGuiConn then
+            pcall(function() V.coreGuiConn:Disconnect() end)
+            V.coreGuiConn = nil
+        end
+    end
+
+    local function bindCoreGuiWatch()
+        unbindCoreGuiWatch()
+        if not CoreGui then return end
+        local ok, conn = pcall(function()
+            return CoreGui.DescendantAdded:Connect(function(inst)
+                if not V.alive or not V.enabled then return end
+                task.defer(function()
+                    if V.alive and V.enabled then hideVcTarget(inst, "spawn") end
+                end)
+            end)
+        end)
+        if ok and conn then V.coreGuiConn = conn end
     end
 
     local function eventField(event, key)
@@ -655,7 +823,7 @@ local vcSession = (function()
         local gid = getGroupId("begin")
         publishOn("begin")
 
-        if initial and currentState() == "joined" then
+        if initial then
             local okLeave, left = callMethod(VCS, "leaveVoice")
             if okLeave and left ~= false then V.leftForRefresh = true end
             if V.runId == runId then task.wait(CONFIG.LEAVE_JOIN_WAIT) end
@@ -698,6 +866,8 @@ local vcSession = (function()
         if V.alive and V.enabled and V.runId == runId then
             publishOn("done")
             restoreMute("done")
+            hideVcHud("reconnect")
+            applyHolds("after join")
             local word = currentState()
             if word == "joined" or word == "?" then V.sawJoined = true end
             note("reconnect done state=" .. word .. " elapsed=" .. string.format("%.2f", os.clock() - started))
@@ -776,6 +946,8 @@ local vcSession = (function()
             V.lastState = currentState()
             V.sawJoined = V.lastState == "joined"
             note("on (" .. tostring(reason) .. ") state=" .. V.lastState)
+            hideVcHud("start")
+            bindCoreGuiWatch()
             applyHolds("start")
             bindVciSignals()
             startAdiWatch()
@@ -789,6 +961,8 @@ local vcSession = (function()
             restoreHolds(reason)
             table.clear(V.ownFns)
             stopAdiWatch()
+            restoreHiddenGui()
+            unbindCoreGuiWatch()
             if currentState() ~= "joined" then restoreVoiceAfterStop(reason) end
             V.leftForRefresh = false
             note("off (" .. tostring(reason) .. ")")
@@ -811,6 +985,11 @@ local vcSession = (function()
                     V.lastScanAt = now
                     applyHolds("rescan")
                 end
+                if (now - V.lastHudScanAt) >= CONFIG.VC_HUD_SCAN_SEC then
+                    V.lastHudScanAt = now
+                    hideVcHud("poll")
+                end
+                rehideTracked()
                 restoreMute("poll")
                 if not V.busy and not V.refreshing then
                     local okPaused, paused = callMethod(VCI, "IsPublishPaused")
@@ -821,7 +1000,7 @@ local vcSession = (function()
                     local word = currentState()
                     if word == "joined" then
                         V.sawJoined = true
-                    elseif (word == "ended" or word == "failed") and V.sawJoined
+                    elseif (word == "ended" or word == "failed")
                         and (now - V.lastRecoverAt) >= CONFIG.RECOVER_COOLDOWN then
                         queueReconnect("poll " .. word, false, 0)
                     end
