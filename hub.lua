@@ -1,4 +1,6 @@
--- R3ST Hub v2027-01-01.6 (2027-01-01)
+-- R3ST Hub v2027-01-02.1 (2027-01-02)
+-- 2027-01-02.1: Comparisons against a resident Admin/Anims build read the source's build stamp,
+-- so an old build listed in the changelog no longer makes an updated copy look current.
 -- 2027-01-01.6: Removed 16 games: Volleyball Legends, Azure Latch, Build a Base RNG, Dungeon Quest Reborn, Overhang, Runaways, Sell Ores, Project Slayers 2, Bike Universe, Clover RPG, Mafia, DRIVE:Highway, both basketball games, Bey Rivals, Ninja Civilization.
 -- 2027-01-01.5: Reload names the version you got and says so when it is not the newest one.
 -- 2027-01-01.4: Reload and Update really download the new version in every executor; before, some got the saved copy again.
@@ -49,7 +51,7 @@
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
 --!nocheck
-local BUILD_VERSION = "2027-01-01.6"
+local BUILD_VERSION = "2027-01-02.1"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -1887,7 +1889,13 @@ local function makeHostPage(name, entry, subtitle)
 		local resident = G[entry.gkey]
 		if not force and type(resident) == "table" and resident.build and type(resident.mount) == "function" then
 			local source = Runtime.source(entry.file, readfile)
-			force = source ~= nil and not source:find(tostring(resident.build), 1, true)
+			if source then
+				-- Compare the source's real build stamp, not a substring: old builds stay
+				-- listed in the changelog header, which made every update look current.
+				local current = source:match('local%s+BUILD_VERSION%s*=%s*"([^"]*)"')
+					or source:match('%.VERSION%s*=%s*"([^"]*)"')
+				force = current ~= tostring(resident.build)
+			end
 		end
 		status.Text = "Loading " .. entry.name .. "…"
 		status.TextColor3 = C.dim
