@@ -1,5 +1,7 @@
--- PARKOUR Reborn Hub v2027-01-02.3 (2027-01-02)
--- Changelog: 2027-01-02.3 Ability trials and their quests can no longer be blocked by these switches: wall kick into wall run
+-- PARKOUR Reborn Hub v2027-01-02.4 (2027-01-02)
+-- Changelog: 2027-01-02.4 Auto quests runs ability trials along the game's own recorded runs instead of teleporting between checkpoints,
+--   does a needed earlier trial first, and takes quests like Leg Day and Learn Powerslide.
+-- 2027-01-02.3 Ability trials and their quests can no longer be blocked by these switches: wall kick into wall run
 --   counts with Endless moves, the flail jump counts with Perfect timing once you own Afterboost, dropdown works above 48 speed.
 --   If a trial still does not count your moves, everything turns off until you leave it. Status says when Max combo holds your speed.
 -- 2027-01-02.2 That fix also holds while the game adds its dash speed bonus.
@@ -49,7 +51,7 @@
 -- grappler 0422:227-275,2358,3100,3383-4130; rope swing 0548:15-80; velocity 0540:83; race mode 0328:237;
 -- walk speed curve 0305:1642-1660,3935-4026.
 -- Re-inject safe: self-teardown on load; F8 = all OFF; End = unload.
-local BUILD_VERSION = "2027-01-02.3"
+local BUILD_VERSION = "2027-01-02.4"
 local EXPECTED_GAME, EXPECTED_PLACE = 4126908979, 11639495622
 if game.GameId ~= EXPECTED_GAME and game.PlaceId ~= EXPECTED_PLACE then return end
 local G, GKEY = getgenv(), "__PARKOUR_REBORN_HUB"
@@ -681,6 +683,10 @@ local function step(dt)
         return "Paused during the race. Grapple still works." .. hookNote
     end
 
+    if W.driving then -- Auto quests is moving the character along a trial.
+        patch(parkour.land, "fatalDistance", 1e6); sweep(); dropHook()
+        return "Auto quests is running a trial"
+    end
     local ok, needs = pcall(trialMoves, M)
     if not ok then needs = NO_NEEDS end
     if trialStuck then
@@ -902,7 +908,7 @@ local function readHave()
 end
 -- Auto quests and ability trials. Every quest step names what finishes it (`missionPreset`, 0467:69; live 2026-12-27),
 -- so this reads the open step and does that one thing. Answers go back through the game's own dialog call (0327:375).
-local questNote, questShown, questBusy, questLines, questLogId, questFailed, refused = "Off", nil, false, {}, 0, false, nil
+local questNote, questShown, questBusy, questLines, questLogId, questFailed, refused, refusals = "Off", nil, false, {}, 0, false, {}, 0
 local spots, spotsRaw = {}, nil
 local presets, stuck, tried, visited, trialTries = {}, {}, {}, {}, {}
 local talking, lastLine, shopIndex, saySlot, sayMine = false, 0, nil, nil, nil
@@ -1084,10 +1090,80 @@ local function countMoves(M, moves)
         end
     end
 end
-local function runTrial(M, id, saved)
-    if refused then return false, "run this trial yourself. The server did not save " .. refused end
+-- The game keeps a recorded run for most trial parts (`ghostJson`, 0918; read with its own decoder, 0475). Following that path
+-- at its own speed takes the real route, where the old teleports were refused. Parts without one go straight, higher on each retry.
+local function recordedRun(M, from, here, goal, pace, lift)
+    local run, clock, last = {{at = 0, place = here}}, 0, here
+    local function straight(to, height)
+        local way = {to}
+        if height > 0 then -- Up, across, down.
+            local top = math.max(last.Y, to.Y) + height
+            way = {Vector3.new(last.X, top, last.Z), Vector3.new(to.X, top, to.Z), to}
+        end
+        for _, place in ipairs(way) do
+            clock += math.max((place - last).Magnitude / pace, 0.05)
+            table.insert(run, {at = clock, place = place}); last = place
+        end
+    end
+    local text = from.ghostJson
+    local ok, ghost = false, nil
+    if type(text) == "string" and text ~= "" and M.ghosts then ok, ghost = pcall(M.ghosts.decode, text) end
+    if ok and type(ghost) == "table" and ghost.frames and ghost.frames[1] then
+        local first = ghost.frames[1]
+        straight(first.cframes.Torso.Position, 0)
+        local offset = clock - first.time
+        for index = 2, #ghost.frames do
+            local frame = ghost.frames[index]
+            clock = math.max(clock + 0.001, frame.time + offset); last = frame.cframes.Torso.Position
+            table.insert(run, {at = clock, place = last})
+        end
+    end
+    straight(goal + Vector3.new(0, 2.5, 0), lift)
+    return run
+end
+-- Moves along a run with the character's own velocity. Its clock waits when something holds the character back.
+local function followRun(M, run, done)
+    local actor, clock, index, held = M.actor, 0, 1, 0
+    local finish = run[#run]
+    W.driving = true
+    local ok, result, why = pcall(function()
+        while questOn() and not done() do
+            local dt = math.min(task.wait(), 0.1)
+            if not able(M) then return false, "your character was reset" end
+            local position = actor.rootpart.Position
+            while run[index + 1] and run[index + 1].at <= clock do index += 1 end
+            local from, to = run[index], run[index + 1] or finish
+            local span = to.at - from.at
+            local target = span > 0 and from.place + (to.place - from.place) * math.clamp((clock - from.at) / span, 0, 1) or to.place
+            local pull = target - position
+            if pull.Magnitude < 8 and clock < finish.at then clock += dt; held = 0 else held += dt end
+            if held > 2 then return false, clock >= finish.at and "the checkpoint did not count" or "something is in the way" end
+            local along = span > 0 and clock < finish.at and (to.place - from.place) / span or Vector3.new(0, 0, 0)
+            local velocity = along + pull * 8
+            if velocity.Magnitude > 160 then velocity = velocity.Unit * 160 end
+            if M.movement.parkour.wallrun.active then M.movement:endWallrun() end
+            fly(actor, velocity)
+        end
+        return questOn(), "it was stopped"
+    end)
+    W.driving = false
+    if not ok then return false, tostring(result) end
+    return result, why
+end
+local runTrial
+function runTrial(M, id, saved)
+    if refused[id] then return false, "run this trial yourself. The server did not save it" end
+    if refusals >= 2 then return false, "run this trial yourself. The server did not save the last two" end
     local race = raceList()[id]
     if not race then return false, "that trial does not exist" end
+    local access, save = race.access or {}, saveOf(M)
+    if access.rankRequired and (save.Level or 0) < access.rankRequired then return false, "you need rank " .. access.rankRequired end
+    local first = access.abilityRequired
+    if first and not table.find(save.Abilities or {}, first) then -- A quest can ask for a trial behind another one.
+        if not raceList()["ability" .. first] or recordOf(M, "ability" .. first) > 0 then return false, "you need " .. first end
+        local ok, why = runTrial(M, "ability" .. first)
+        if not ok then return false, "you need " .. first .. " first: " .. tostring(why) end
+    end
     if not waitUntil(15, function() return able(M) end) then return false, "your character is not ready" end
     local name, game_, session = race.display and race.display.name or id, M.gamemode, M.gamemode.raceHandler._props.raceSession
     questNote = "Starting trial " .. name; questLog("trial " .. id)
@@ -1104,22 +1180,23 @@ local function runTrial(M, id, saved)
         local points, length, last = race.track.points, 0, race.track.start.point.Position
         for _, part in ipairs(points) do length += (part.point.Position - last).Magnitude; last = part.point.Position end
         local bronze = race.medals and race.medals.Bronze
-        local pace = bronze and length / math.max(bronze * 0.85, 3.5) or 22 -- A plain bronze run, never a leaderboard time.
+        local pace = bronze and length / math.max(bronze * 0.85, 3.5) or 30 -- Parts without a recording. Never a leaderboard time.
         local comesAfter = {} -- The part each checkpoint comes after, so a restart by the game starts over correctly.
         for index, part in ipairs(points) do comesAfter[part.point] = index == 1 and race.track.start or points[index - 1] end
-        local deadline, misses = tick() + 150, 0
-        while questOn() and active() and not finished and tick() < deadline and misses < 6 do
+        local deadline, misses = tick() + 240, 0
+        while questOn() and active() and not finished and tick() < deadline and misses < 5 do
             local point = session:getAvailablePoints()[1]
-            if not point then task.wait(0.1)
+            if not point or not able(M) then task.wait(0.1)
             else
-                questNote = "Trial " .. name .. ": next checkpoint"
                 local from = comesAfter[point] or race.track.start
-                local time = math.clamp((point.Position - from.point.Position).Magnitude / pace, 1, 30)
+                questNote = "Trial " .. name .. ": part " .. (table.find(points, from) or 0) + 1 .. " of " .. #points
+                local function reached() return finished or not active() or session:getAvailablePoints()[1] ~= point end
+                local run = recordedRun(M, from, M.actor.rootpart.Position, point.Position, pace, misses * 15)
                 countMoves(M, from.requiredMoves)
-                waitUntil(time, function() return not active() end)
-                if questOn() and active() and able(M) then
-                    M.actor:teleport(CFrame.new(point.Position + Vector3.new(0, 2.5, 0)))
-                    if not waitUntil(4, function() return finished or session:getAvailablePoints()[1] ~= point end) then misses += 1 end
+                local ok, why = followRun(M, run, reached)
+                if not ok and questOn() then
+                    misses += 1
+                    questLog("trial " .. id .. " part " .. (table.find(points, from) or 0) + 1 .. ": " .. tostring(why))
                 end
             end
         end
@@ -1128,7 +1205,8 @@ local function runTrial(M, id, saved)
     connection:Disconnect()
     -- A finish is only real once the server saves it: a record, or progress on the quest that asked for it.
     local ok = finished and waitUntil(6, function() return saved and saved() or recordOf(M, id) > 0 and (before == 0 or recordOf(M, id) ~= before) end)
-    if finished and not ok and before == 0 and questOn() then refused = name end
+    if ok then refusals = 0
+    elseif finished and before == 0 and questOn() then refused[id] = true; refusals += 1 end
     task.wait(0.5)
     if game_:isInRaceMode() then pcall(function() game_:cancelRace() end) end
     questLog("trial " .. id .. (ok and " saved, " .. recordOf(M, id) or finished and " reached the end, but the server did not save it" or started and " not finished" or " did not start"))
@@ -1137,14 +1215,14 @@ local function runTrial(M, id, saved)
 end
 -- The next ability trial without a saved finish. Returns nil and a note when none is left.
 local function nextTrial(M)
-    if refused then return nil, "Trials stopped: the server did not save " .. refused .. ". Run trials yourself" end
+    if refusals >= 2 then return nil, "Trials stopped: the server did not save the last two. Run trials yourself" end
     local save, open, blocked = saveOf(M), {}, 0
     local list = raceList()
     for id, race in pairs(list) do
         if tostring(id):sub(1, 7) == "ability" and recordOf(M, id) <= 0 then
             local access = race.access or {}
             if access.abilityRequired and not table.find(save.Abilities or {}, access.abilityRequired)
-                or access.rankRequired and (save.Level or 0) < access.rankRequired or (trialTries[id] or 0) >= 3 then blocked += 1
+                or access.rankRequired and (save.Level or 0) < access.rankRequired or refused[id] or (trialTries[id] or 0) >= 3 then blocked += 1
             else table.insert(open, id) end
         end
     end
@@ -1257,7 +1335,8 @@ local function openStep(M)
             presets[id] = presets[id] or M.network:get("missionPreset", id)
             local preset = presets[id]
             local index = mission:GetAttribute("Index") or 99
-            if type(preset) == "table" and preset.questline and preset.trackers and (not best or index < bestIndex) then best, bestIndex = mission, index end
+            -- "Leg Day" and "Learn Powerslide" belong to no quest line (live 2027-01-02).
+            if type(preset) == "table" and (preset.questline or id:find("^ability") or id:find("^tutorial")) and preset.trackers and (not best or index < bestIndex) then best, bestIndex = mission, index end
         end
     end
     if not best then return nil end
@@ -1308,7 +1387,7 @@ end
 local function questTick()
     if not questOn() then
         if saySlot then restoreSay() end
-        if not questBusy then questNote = "Off"; questFailed, refused = false, nil; table.clear(stuck); table.clear(trialTries); table.clear(visited); table.clear(tried) end
+        if not questBusy then questNote = "Off"; questFailed, refused, refusals = false, {}, 0; table.clear(stuck); table.clear(trialTries); table.clear(visited); table.clear(tried) end
         return
     end
     if questBusy or questFailed then return end
@@ -2179,7 +2258,7 @@ local function boot()
     local quests = Shell.page("Quests")
     W.section(quests, "Quests")
     toggle(quests, "Auto ability trials", "AutoTrials", "Finishes every ability trial you have not finished yet, one after the other.")
-    toggle(quests, "Auto quests", "AutoQuest", "Does your open quests step by step, then asks around for new ones.")
+    toggle(quests, "Auto quests", "AutoQuest", "Does your open quests step by step, trials included, then asks around for new ones.")
     toggle(quests, "Quests may spend credits", "QuestSpend", "Some quests make you buy something. Tokens are never spent.")
     W.statusRow(quests, function() return questStatus end)
     W.note(quests, "Trials run first when both are on. Turning one on stops Auto collect.")
