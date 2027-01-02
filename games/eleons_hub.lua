@@ -1,4 +1,4 @@
--- Eleons Hub v2027-01-01.2 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2027-01-01.3 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2027-01-01.2"
+local BUILD_VERSION = "2027-01-01.3"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -6095,12 +6095,13 @@ function Story.bossSearch(id, key)
 end
 -- Victrious pays 7000 credits for its first round of the day (3021, 3026), as much as 470 basic chests. Later rounds have
 -- 1.5 times the health and are out of reach. A loss costs a minute and heals the team, so a one in three chance is taken.
-function Story.boss(root)
+-- `items`: he has something that is needed, so the credits at hand do not matter.
+function Story.boss(root, items)
 	local data = playerData()
 	local ok, reset = pcall(function() return data.attributes.BossResetAt_Victrious end)
 	if not ok or type(reset) ~= "number" or not Story.bossTry and workspace:GetServerTimeNow() < reset + 60 then return false end
 	local key = "npc:Victrious:"
-	if (bag().Credits or 0) > 8000 and not Job.is("money", "npc") or os.clock() < (Story.bad[key] or 0) or lib("Rematch").getState("Victrious") ~= "rematch" then return false end
+	if (bag().Credits or 0) > 8000 and not items and not Job.is("money", "npc") or os.clock() < (Story.bad[key] or 0) or lib("Rematch").getState("Victrious") ~= "rematch" then return false end
 	if Story.bossRest() or not Story.open("G1_3_Cave_Boss") then return false end
 	local ready = Story.bossReady("Victrious")
 	if ready == false then return false end
@@ -6562,7 +6563,12 @@ end
 function Job.awards(id)
 	if Job.loot[id] then return Job.loot[id] end
 	local out, row = {}, Job.book()[id] or Job.apexes()[id]
-	local ok, list = pcall(function() return lib("RouteInfo").trainerRewards(id) end)
+	-- An Apex is no NPC: its pool is read directly (3840 findItemChances), or what it drops by chance would be missing.
+	local ok, list = pcall(function()
+		local Info = lib("RouteInfo")
+		if row and row.spawn then return Info.findItemChances("ApexSpawns " .. row.spawn, row.pool) end
+		return Info.trainerRewards(id)
+	end)
 	for _, item in ok and type(list) == "table" and list or {} do
 		out[item.ItemId] = (out[item.ItemId] or 0) + (tonumber(item.Chance) or 0) * ((tonumber(item.MinAmount) or 1) + (tonumber(item.Amount) or 1)) / 2
 	end
@@ -6864,12 +6870,23 @@ Job.HARD = {
 	{ "^QuestHatchlings", "needs many hatched eggs" }, { "^QuestTrainedHatchlings", "needs many hatched eggs" }, { "^PainterPlateShowcase", "needs you to show plates" },
 	{ "Rematch_Victrious", "needs Victrious beaten with one certain Eleon" },
 }
-function Job.credits(id)
+function Job.payText(id)
 	local row, State = (lib("Sheets").QuestsV2 or {})[id], lib("QuestState")
 	local ok, again = pcall(State.everCompleted, playerData(), id)
 	-- 3832 findRewardOverride: the repeat rewards count once it has ever been completed.
-	local text = row and (ok and again and row.RepeatRewards or row.Rewards)
-	return tonumber(string.match(tostring(text), "Credits%*(%d+)")) or 0
+	return tostring(row and (ok and again and row.RepeatRewards or row.Rewards))
+end
+function Job.credits(id) return tonumber(string.match(Job.payText(id), "Credits%*(%d+)")) or 0 end
+-- The same as a list, item -> number.
+function Job.prizes(id)
+	local out = {}
+	for part in string.gmatch(Job.payText(id), "[^,]+") do
+		part = string.match(part, "^%s*(.-)%s*$")
+		local name, count = string.match(part, "^(.-)%*(%d+)$")
+		name = name or part
+		if name ~= "" and string.sub(name, 1, 1) ~= "$" then out[name] = (out[name] or 0) + (tonumber(count) or 1) end
+	end
+	return out
 end
 function Job.jobName(id)
 	local def = lib("QuestDefs").find(id)
@@ -6896,19 +6913,25 @@ function Job.hard(id)
 	return nil
 end
 -- Average pay of this quest and those that come after it in the same line, up to the first one that is not for autoplay.
-function Job.lineWorth(id)
-	local def, sum, n = lib("QuestDefs").find(id), 0, 0
+-- With `value` (a list of items -> what it is worth) the line counts up to where it pays best: Allie's sixth quest has the
+-- Refined Powder, and the five before it have to be done first.
+function Job.lineWorth(id, value)
+	local def, sum, n, top = lib("QuestDefs").find(id), 0, 0, 0
 	local line, steps = def and def.npcLine, {}
-	if not line then return not Job.hard(id) and Job.credits(id) or 0 end
+	local function pay(quest) return value and value(Job.prizes(quest)) or not value and Job.credits(quest) or 0 end
+	if not line then return not Job.hard(id) and pay(id) or 0 end
 	for _, job in ipairs(lib("Jobs").listJobs()) do
 		if job.npcLine and job.npcLine.firstQuest == line.firstQuest then steps[job.npcLine.step] = job.questId end
 	end
 	local at = line.step
-	while steps[at] and not Job.hard(steps[at]) do sum, n, at = sum + Job.credits(steps[at]), n + 1, at + 1 end
-	return n > 0 and sum / n or 0
+	while steps[at] and not Job.hard(steps[at]) do
+		sum, n, at = sum + pay(steps[at]), n + 1, at + 1
+		top = math.max(top, sum / n)
+	end
+	return value and top or n > 0 and sum / n or 0
 end
--- The best quest somebody on an open route offers now.
-function Job.bestOffer()
+-- The best quest somebody on an open route offers now, for credits or for the items `value` looks for.
+function Job.bestOffer(value)
 	local data, best, now, level = playerData(), nil, os.clock(), leadLevel()
 	for _, route in lib("Data").getRouteNames() do
 		local range = Story.wildLevels(route)
@@ -6917,7 +6940,7 @@ function Job.bestOffer()
 				local id = status.QuestId
 				if id and not status.LockReason and not status.AvailableAt and (CFG.playStory or status.Completed) and now > math.max(Story.bad["offer:" .. giver] or 0, Story.bad["job:" .. id] or 0) then
 					local pay = Job.credits(id)
-					local worth = pay > 0 and Job.lineWorth(id) * (route == Story.map() and 1 or 0.9) or 0
+					local worth = (value or pay > 0) and Job.lineWorth(id, value) * (route == Story.map() and 1 or 0.9) or 0
 					if worth > 0 and (not best or worth > best.worth or worth == best.worth and id < best.id) then best = { id = id, giver = giver, map = route, pay = pay, worth = worth } end
 				end
 			end
@@ -6926,22 +6949,29 @@ function Job.bestOffer()
 	return best
 end
 -- The open quest, or the one to take next, and what it pays. Nil when there is none to work on.
-function Job.paid()
+-- With `value` it is for items, and `mark` says for which.
+function Job.paid(value, mark)
 	local now = os.clock()
-	if Job.offered and now - Job.offeredAt < 6 then return Job.offered.id, Job.offered.worth end
+	if Job.offered and Job.offeredFor == mark and now - Job.offeredAt < 6 then return Job.offered.id, Job.offered.worth end
 	local ok, found = pcall(function()
 		local Jobs = lib("Jobs")
 		if not Jobs or not Jobs.findActive or not Jobs.listJobs or not lib("QuestDefs").listChildren then return {} end
 		local active = Jobs.findActive(playerData())
 		if active then
 			local hard, pay = Job.hard(active), Job.credits(active)
-			if hard or pay <= 0 then return { stuck = Job.jobName(active) .. " " .. (hard or "pays nothing") } end
+			if value then
+				-- Only one can be open, so another one is finished first, but only if somebody has what is wanted after it.
+				local some = false
+				for _, job in ipairs(Jobs.listJobs()) do some = some or value(Job.prizes(job.questId)) > 0 and not Job.hard(job.questId) end
+				if not some then return {} end
+			end
+			if hard or pay <= 0 and not value then return { stuck = Job.jobName(active) .. " " .. (hard or "pays nothing") } end
 			return { id = active, active = true, pay = pay, worth = pay }
 		end
-		return Job.bestOffer() or {}
+		return Job.bestOffer(value) or {}
 	end)
 	if not ok and due("paid-error", 300) then Log.err("paid quests", found) end
-	Job.offered, Job.offeredAt = ok and found or {}, now
+	Job.offered, Job.offeredAt, Job.offeredFor = ok and found or {}, now, mark
 	return Job.offered.id, Job.offered.worth
 end
 function Job.shelve(id, seconds, why)
@@ -7061,7 +7091,7 @@ function Job.work(root, id, label)
 			return true
 		end
 		if next(plan.missing) == "Credits" and next(plan.missing, "Credits") == nil then return false end
-		local busy = Job.gather(root, plan)
+		local busy = Job.gather(root, plan, true)
 		Job.need = need
 		return busy
 	end
@@ -7081,7 +7111,7 @@ function Job.work(root, id, label)
 			end
 			local credits = plates.missing.Credits
 			if not plates.blocked and not credits then
-				local busy = Job.gather(root, plates)
+				local busy = Job.gather(root, plates, true)
 				Job.need = need
 				return busy
 			end
@@ -7263,6 +7293,48 @@ function Job.make(plan)
 	end
 	return true
 end
+-- How much of what is missing a list of items (item -> number) covers. One of what is short counts for more than one of what
+-- is needed by the dozen. `rare`: only what no trainer and no wild Eleon has.
+function Job.covers(plan, loot, rare)
+	local sum = 0
+	for item, n in plan.missing do
+		if item ~= "Credits" and loot[item] and not (rare and Job.common(item)) then sum = sum + math.min(1, loot[item] / n) end
+	end
+	return sum
+end
+function Job.common(item)
+	local known = (Job.commons or {})[item]
+	if known ~= nil then return known end
+	local book, found = Job.book(), next(Story.droppers(item)) ~= nil
+	for id, row in book do found = found or not row.boss and (Job.awards(id)[item] or 0) > 0 end
+	if next(book) then Job.commons = Job.commons or {}; Job.commons[item] = found end
+	return found
+end
+-- The Apex that brings the most of what is missing and can be fought now: when it beats `pick`, or when nobody else has
+-- something it drops (Legendary Plate Scrap, Refined Powder and Faded Scroll in 3026 and 3155). Without one, the second
+-- value says what the best of them waits for.
+function Job.apexFor(plan, pick)
+	local best, wait, most = nil, nil, 0
+	for id, apex in Job.apexes() do
+		local sum = Job.covers(plan, Job.awards(id))
+		if sum > 0 then
+			local why = Job.apexWait(apex)
+			local rare = Job.covers(plan, Job.awards(id), true)
+			local rate = sum / (Job.pace.trainer + 40)
+			if Job.apexPick == id then rate = rate * 1.5 end
+			if why then
+				if sum > most then wait, most = apex.name .. " " .. why, sum end
+			elseif (rare > 0 or not pick or rate > pick.rate) and (not best or rare > best.rare or rare == best.rare and (rate > best.rate or rate == best.rate and id < best.id)) then
+				best = { id = id, name = apex.name, level = apex.level, rate = rate, rare = rare }
+			end
+		end
+	end
+	if (best and best.id) ~= Job.apexPick then
+		Job.apexPick = best and best.id
+		if best then Log.info(string.format("gather %s: %s", tostring(plan.short), best.id)) end
+	end
+	return best, wait
+end
 -- Where the missing materials come in fastest (trainers who pay them, or the wild ones that drop them), what to look for
 -- in the grass, and whether only credits are missing.
 function Job.source(plan)
@@ -7274,12 +7346,7 @@ function Job.source(plan)
 		end
 	end
 	if only then return nil, seek, true end
-	-- One of what is short counts for more than one of what is needed by the dozen.
-	local function worth(row)
-		local loot, sum = Job.awards(row.id), 0
-		for item, n in plan.missing do if item ~= "Credits" and loot[item] then sum = sum + math.min(1, loot[item] / n) end end
-		return sum
-	end
+	local function worth(row) return Job.covers(plan, Job.awards(row.id)) end
 	local function drops(species)
 		local sum = 0
 		for item, n in plan.missing do if item ~= "Credits" then sum = sum + math.min(1, (Story.droppers(item)[species] or 0) / n) end end
@@ -7287,12 +7354,30 @@ function Job.source(plan)
 	end
 	return Job.choose("gather:" .. tostring(plan.short), worth, known and drops or nil), seek, false
 end
-function Job.gather(root, plan)
+-- Trainers, wild ones and Apexes first. What they cannot give now: the two bosses who pay once a day, then the quest lines
+-- that pay it. `plain` leaves those two out: for a quest's own materials, and for plates.
+function Job.gather(root, plan, plain)
 	local pick, seek, only = Job.source(plan)
 	Job.want({ mark = "gather " .. tostring(plan.short), seek = seek, plan = plan })
 	if only then return Job.earn(root) end
+	local apex, wait = Job.apexFor(plan, pick)
+	if apex then
+		local busy, why = Job.apex(root, apex.id, string.format("Gathering: %s (Lv %d)", apex.name, apex.level))
+		if busy then return true end
+		wait = apex.name .. " " .. tostring(why)
+	end
 	if Job.act(root, pick, "Gathering") then return true end
-	S.jobNote = S.jobNote .. ". Waiting for a trainer or chest that has it"
+	if not plain then
+		if Job.covers(plan, Job.awards("Victrious")) > 0 and Story.boss(root, true) then S.goal = "Gathering: Victrious" return true end
+		if Job.covers(plan, Job.awards(Job.MARIN)) > 0 and Story.keeperFight(root) then S.goal = "Gathering: Marin" return true end
+		if CFG.alsoQuests then
+			Job.paid(function(loot) return Job.covers(plan, loot) end, "items:" .. tostring(plan.short))
+			if Job.paidTick(root) then return true end
+			local stuck = Job.offered and Job.offered.stuck
+			if stuck then S.jobNote = S.jobNote .. "  •  finish or drop this quest yourself, it blocks the others: " .. stuck end
+		end
+	end
+	S.jobNote = S.jobNote .. ". " .. (wait or "Waiting for a trainer or chest that has it")
 	return Story.tour(root)
 end
 -- "Farm plates when I run out": from the last plate until there is a stock again. Hexaplates need no workbench level; the
@@ -7353,7 +7438,7 @@ function Job.refill(root)
 		if Job.on() then busy = Job.earn(root) else busy = Story.earn(root) end
 		return busy or over("no way to earn credits now", 300)
 	end
-	if Job.gather(root, plan) then return true end
+	if Job.gather(root, plan, true) then return true end
 	local less = fewer()
 	if less then return craft(less) end
 	return over("nobody has the materials now", 300)
@@ -9281,7 +9366,7 @@ W.picker(taskPage, { placeholder = "Search tasks...", height = 300, refresh = 30
 W.section(taskPage, "Goals")
 W.number(taskPage, { label = "Stop at level", key = "goalLevel", min = 2, max = 60, get = function() return CFG.goalLevel end, set = function(value) CFG.goalLevel = math.floor(value); saveConfig() end })
 W.number(taskPage, { label = "Stop at credits (0 = never)", key = "goalMoney", min = 0, max = 10000000, get = function() return CFG.goalMoney end, set = function(value) CFG.goalMoney = math.floor(value); saveConfig() end })
-keep(taskPage, "alsoQuests", "Quests while making money", "Route quests pay up to 13200 credits, daily and weekly ones 500 to 2500")
+keep(taskPage, "alsoQuests", "Quests for money and items", "Route quests pay up to 13200 credits, daily and weekly ones 500 to 2500. Crafting takes those that pay a missing item")
 W.section(taskPage, "How far may it go?")
 keep(taskPage, "playStory", "Play the story", "Off: the story stays where it is; only quests done before are repeated, for money")
 keep(taskPage, "newTrainers", "Fight new trainers", "Off: only trainers you have beaten before")
