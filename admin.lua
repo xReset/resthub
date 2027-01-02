@@ -1,4 +1,6 @@
--- R3ST Admin v2027-01-02.1
+-- R3ST Admin v2027-01-02.2
+-- 2027-01-02.2: Voice mic-state log line uses the real tag (no "mic mic") and logs
+-- at most once a second instead of on every AudioDeviceInput.Active flip.
 -- 2027-01-02.1: Voice keepalive matches novcban_open's backend: hides the Roblox VC HUD
 -- and suspension prompt, re-holds listeners after a join, always refreshes the session,
 -- watches ADI Active/IsReady, and retries recovery after a suspension ends.
@@ -37,7 +39,7 @@
 -- Generic renderer settings, not a game-specific behaviour adapter. Effects may
 -- carry gameplay cues; use normalquality to restore them. FPS gains need live measurement.
 -- Changelog: 2026-11-02.1-freecam-restore Return from freecam without leaving an elevated camera.
-local BUILD_VERSION = "2027-01-02.1"
+local BUILD_VERSION = "2027-01-02.2"
 if not game:IsLoaded() then game.Loaded:Wait() end
 local ADMIN_LOG_FILE = "logs/admin.log"
 
@@ -212,7 +214,7 @@ local vcSession = (function()
         eventObserver = nil, eventObserverFn = nil,
         eventObserverFailed = false, groupId = nil, lastGroupId = nil,
         lastRecoverAt = -1e9, lastEventLogAt = -1e9, lastScanAt = -1e9, lastMuteLogAt = -1e9,
-        lastHudScanAt = -1e9, lastAdiSnap = "", inMuteWrite = false,
+        lastHudScanAt = -1e9, lastAdiSnap = "", lastAdiSnapAt = -1e9, inMuteWrite = false,
         lastPublishFailAt = -1e9, lastMicLiveNote = "", leftForRefresh = false,
         lastState = "?",
         stats = { eventsHeld = 0, reconnects = 0, joinOk = 0, joinFail = 0, groupOk = 0, groupFail = 0,
@@ -365,7 +367,11 @@ local vcSession = (function()
             tostring(read(adi, "IsReady")), tostring(adi.Name))
         if line ~= V.lastAdiSnap then
             V.lastAdiSnap = line
-            note("mic " .. tostring(tag) .. " " .. line)
+            local now = os.clock()
+            if (now - V.lastAdiSnapAt) >= 1.0 then
+                V.lastAdiSnapAt = now
+                note("mic " .. tostring(tag) .. " " .. line)
+            end
         end
     end
 
@@ -407,9 +413,9 @@ local vcSession = (function()
                             if read(adi, "Muted") == true then restoreMute("change") end
                         elseif prop == "Active" then
                             if read(adi, "Active") == true then V.sawJoined = true end
-                            snapshotAdi("mic " .. prop)
+                            snapshotAdi(prop)
                         else
-                            snapshotAdi("mic " .. prop)
+                            snapshotAdi(prop)
                         end
                     end)
                 end)
