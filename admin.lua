@@ -1,4 +1,6 @@
--- R3ST Admin v2027-01-02.2
+-- R3ST Admin v2027-01-02.3
+-- 2027-01-02.3: Failed voice reconnects back off 5s -> 30s instead of retrying every few
+-- seconds while the account or channel still refuses voice.
 -- 2027-01-02.2: Voice mic-state log line uses the real tag (no "mic mic") and logs
 -- at most once a second instead of on every AudioDeviceInput.Active flip.
 -- 2027-01-02.1: Voice keepalive matches novcban_open's backend: hides the Roblox VC HUD
@@ -39,7 +41,7 @@
 -- Generic renderer settings, not a game-specific behaviour adapter. Effects may
 -- carry gameplay cues; use normalquality to restore them. FPS gains need live measurement.
 -- Changelog: 2026-11-02.1-freecam-restore Return from freecam without leaving an elevated camera.
-local BUILD_VERSION = "2027-01-02.2"
+local BUILD_VERSION = "2027-01-02.3"
 if not game:IsLoaded() then game.Loaded:Wait() end
 local ADMIN_LOG_FILE = "logs/admin.log"
 
@@ -171,6 +173,8 @@ local vcSession = (function()
         JOIN_GROUP_CALLS = 3,
         JOIN_GROUP_FALLBACK_CALLS = 1,
         RECOVER_COOLDOWN = 2.0,
+        RECOVER_BACKOFF_BASE = 5.0,
+        RECOVER_BACKOFF_MAX = 30.0,
         RECOVER_ATTEMPTS = 3,
         RECOVER_VERIFY_WAIT = 0.9,
         RECOVER_RETRY_WAIT = 0.6,
@@ -216,6 +220,7 @@ local vcSession = (function()
         lastRecoverAt = -1e9, lastEventLogAt = -1e9, lastScanAt = -1e9, lastMuteLogAt = -1e9,
         lastHudScanAt = -1e9, lastAdiSnap = "", lastAdiSnapAt = -1e9, inMuteWrite = false,
         lastPublishFailAt = -1e9, lastMicLiveNote = "", leftForRefresh = false,
+        failCount = 0, nextRetryAt = -1e9,
         lastState = "?",
         stats = { eventsHeld = 0, reconnects = 0, joinOk = 0, joinFail = 0, groupOk = 0, groupFail = 0,
             muteFixed = 0, connsHeld = 0, hudHidden = 0 },
@@ -875,7 +880,17 @@ local vcSession = (function()
             hideVcHud("reconnect")
             applyHolds("after join")
             local word = currentState()
-            if word == "joined" or word == "?" then V.sawJoined = true end
+            local joined = word == "joined" or word == "?"
+            if joined then
+                V.sawJoined = true
+                V.failCount, V.nextRetryAt = 0, -1e9
+            else
+                V.failCount = (V.failCount or 0) + 1
+                local wait = math.min(CONFIG.RECOVER_BACKOFF_BASE * (2 ^ math.min(V.failCount - 1, 6)),
+                    CONFIG.RECOVER_BACKOFF_MAX)
+                V.nextRetryAt = os.clock() + wait
+                note("voice next retry in " .. string.format("%.0f", wait) .. "s")
+            end
             note("reconnect done state=" .. word .. " elapsed=" .. string.format("%.2f", os.clock() - started))
         end
 
@@ -949,6 +964,7 @@ local vcSession = (function()
             V.busy, V.pending, V.scheduled, V.refreshing = false, false, false, false
             V.leftForRefresh = false
             V.lastRecoverAt = -1e9
+            V.failCount, V.nextRetryAt = 0, -1e9
             V.lastState = currentState()
             V.sawJoined = V.lastState == "joined"
             note("on (" .. tostring(reason) .. ") state=" .. V.lastState)
@@ -962,6 +978,7 @@ local vcSession = (function()
         else
             V.runId = V.runId + 1
             V.busy, V.pending, V.scheduled, V.refreshing, V.sawJoined = false, false, false, false, false
+            V.failCount, V.nextRetryAt = 0, -1e9
             unbindVciSignals()
             dropEventObserver(reason)
             restoreHolds(reason)
@@ -1006,8 +1023,10 @@ local vcSession = (function()
                     local word = currentState()
                     if word == "joined" then
                         V.sawJoined = true
+                        V.failCount, V.nextRetryAt = 0, -1e9
                     elseif (word == "ended" or word == "failed")
-                        and (now - V.lastRecoverAt) >= CONFIG.RECOVER_COOLDOWN then
+                        and (now - V.lastRecoverAt) >= CONFIG.RECOVER_COOLDOWN
+                        and now >= V.nextRetryAt then
                         queueReconnect("poll " .. word, false, 0)
                     end
                 end
@@ -1019,7 +1038,10 @@ local vcSession = (function()
         setEnabled = setEnabled,
         destroy = destroy,
         reconnect = function(reason)
-            if V.alive and V.enabled then queueReconnect(reason or "manual", false, 0) end
+            if V.alive and V.enabled then
+                V.nextRetryAt = -1e9
+                queueReconnect(reason or "manual", false, 0)
+            end
         end,
         statusText = statusText,
         snapshot = snapshot,

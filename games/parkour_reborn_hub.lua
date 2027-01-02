@@ -1,5 +1,7 @@
--- PARKOUR Reborn Hub v2027-01-02.5 (2027-01-02)
--- Changelog: 2027-01-02.5 Wall Climb Boost trial: every climb boosts by itself, endless climbs no longer pass the checkpoint without one. Perfect rolls stay on in a trial that does not count your moves.
+-- PARKOUR Reborn Hub v2027-01-02.6 (2027-01-02)
+-- Changelog: 2027-01-02.6 Auto collect sees the whole map first, then collects in order; clears each area at once and leaves before the answer comes.
+--   Bag places are kept for all rare loot seen. Loot found far from every known place adds a new place to look at.
+-- 2027-01-02.5 Wall Climb Boost trial: every climb boosts by itself, endless climbs no longer pass the checkpoint without one. Perfect rolls stay on in a trial that does not count your moves.
 --   A trial has to refuse your moves twice before the switches turn off.
 -- 2027-01-02.4 Auto quests runs ability trials along the game's own recorded runs instead of teleporting between checkpoints,
 --   does a needed earlier trial first, and takes quests like Leg Day and Learn Powerslide.
@@ -53,7 +55,7 @@
 -- grappler 0422:227-275,2358,3100,3383-4130; rope swing 0548:15-80; velocity 0540:83; race mode 0328:237;
 -- walk speed curve 0305:1642-1660,3935-4026.
 -- Re-inject safe: self-teardown on load; F8 = all OFF; End = unload.
-local BUILD_VERSION = "2027-01-02.5"
+local BUILD_VERSION = "2027-01-02.6"
 local EXPECTED_GAME, EXPECTED_PLACE = 4126908979, 11639495622
 if game.GameId ~= EXPECTED_GAME and game.PlaceId ~= EXPECTED_PLACE then return end
 local G, GKEY = getgenv(), "__PARKOUR_REBORN_HUB"
@@ -1782,8 +1784,9 @@ local function findTargets()
     glowNearest()
 end
 -- Auto collect. Loot exists only in loaded areas. Standing somewhere loads 350 studs or more, but asking for a far
--- area loads about 64 and blocks when the queue is full (live 2026-12-27). So it explores by teleport and collects
--- on the way. Order: gear, permanent unlocks, Rare and up in turn with new places, then the rest by rarity.
+-- area loads about 64 and blocks when the queue is full (live 2026-12-27). So it first teleports over the whole map
+-- to see all loot (never by many requests: after about 200 of them all later ones hang until you rejoin, live
+-- 2027-01-02), then collects: gear, permanent unlocks, Epic and up, Rare, the rest. Loot close by goes along.
 local STOPS = "" -- 1,300 loot spots seen live, thinned to places at most 300 studs away from each of them.
     .. "4754,515,132 1787,574,2680 3536,354,550 4669,373,-121 3864,244,-1309 3814,355,-138 4335,348,-557 2705,325,-304 2017,240,1012 "
     .. "2752,413,913 2055,276,-1153 3421,227,-1033 4182,246,210 4276,272,-950 1353,413,1094 1836,424,663 2279,524,2450 4508,708,-130 "
@@ -1843,19 +1846,27 @@ local function readHave()
     return true
 end
 local collectNote, collecting, tripId, collected = "Off", false, 0, 0
-local loot, skip = {}, {}
+local loot, skip, pending = {}, {}, {} -- pending: pressed, answer not seen yet.
 local function wantsLoot() return CFG.AutoCollect and not M.closed end
 local GEAR_RANK, PERMANENT_RANK, RARE_RANK = 10, 8, 2 -- Loot itself ranks 0 to 5.
--- The bag holds 500 valuables (0492:393-410). The last places are kept for Rare loot.
+-- The bag holds 500 valuables (0492:393-410). Places are kept for all Rare loot seen, and never less than 50.
 local BAG_LIMIT, BAG_RESERVE = 500, 50
+local rareLeft, valuablesLeft = 0, 0
 local function bagRoom(rank)
     local count = bridge and bridge:GetAttribute("Bag") or 0
-    return (rank >= RARE_RANK and BAG_LIMIT or BAG_LIMIT - BAG_RESERVE) - count
+    return (rank >= RARE_RANK and BAG_LIMIT or BAG_LIMIT - math.max(BAG_RESERVE, rareLeft)) - count
+end
+-- Loot far from every stop means a part of the map no stop shows, so it becomes a stop itself.
+local function coverPlace(place)
+    local near = math.huge
+    for _, stop in ipairs(stops) do near = math.min(near, (stop.place - place).Magnitude) end
+    if near > 310 and near < math.huge and #stops < 200 then table.insert(stops, {place = place}) end
 end
 local function noteLoot()
     for _, item in pairs(loot) do item.live = nil end
     local function add(id, live, place, name, rank, valuable)
-        if (skip[id] or 0) > os.clock() then return end
+        if pending[id] or (skip[id] or 0) > os.clock() then return end
+        if live and not loot[id] then coverPlace(place) end
         loot[id] = {live = live, place = place, name = name, rank = rank, valuable = valuable}
     end
     learnSpots(); readHave()
@@ -1894,22 +1905,42 @@ local function noteLoot()
                 GIFTS[tier] and GIFTS[tier][1] or "Gift", ({0, 2, 4})[tier] or 0)
         end
     end
+    rareLeft, valuablesLeft = 0, 0
+    for _, item in pairs(loot) do
+        if item.valuable then
+            valuablesLeft += 1
+            if item.rank >= RARE_RANK then rareLeft += 1 end
+        end
+    end
 end
 local function myPlace()
     local character = Players.LocalPlayer.Character
     local root = character and character:FindFirstChild("HumanoidRootPart")
     return root and root.Position
 end
+local function groupOf(rank)
+    return rank >= GEAR_RANK and 5 or rank >= PERMANENT_RANK and 4 or rank >= 3 and 3 or rank >= RARE_RANK and 2 or 1
+end
+-- The nearest of the best group. But coming back to an area means loading it again, so what is loaded within
+-- CLEAR_RANGE goes first, unless gear is waiting. Common loot only joins that when the bag can hold all loot seen.
+local CLEAR_RANGE, clearing = 200, false -- clearing: the last press was here.
 local function bestLoot()
-    local from, bestId, best, bestFar = myPlace(), nil, nil, nil
+    local from = myPlace()
+    local lowest = bagRoom(RARE_RANK) >= valuablesLeft and 0 or RARE_RANK
+    local bestId, best, bestGroup, bestFar, nearId, near, nearFar = nil, nil, 0, 0, nil, nil, CLEAR_RANGE
+    local later = false -- Something refused a moment ago gets another try soon.
     for id, item in pairs(loot) do
-        local far = from and (item.place - from).Magnitude or 0
-        if (not item.valuable or bagRoom(item.rank) > 0)
-            and (not best or item.rank > best.rank or (item.rank == best.rank and far < bestFar)) then
-            bestId, best, bestFar = id, item, far
+        if (skip[id] or 0) > os.clock() then later = later or not item.valuable or bagRoom(item.rank) > 0
+        elseif not item.valuable or bagRoom(item.rank) > 0 then
+            local far, group = from and (item.place - from).Magnitude or 0, groupOf(item.rank)
+            if not best or group > bestGroup or group == bestGroup and far < bestFar then
+                bestId, best, bestGroup, bestFar = id, item, group, far
+            end
+            if item.live and item.rank >= lowest and far < nearFar then nearId, near, nearFar = id, item, far end
         end
     end
-    return bestId, best
+    if near and clearing and bestGroup < 5 then return nearId, near end
+    return bestId, best, later
 end
 -- Returns true at the spot, or what it is waiting for.
 local function goTo(place, keepGoing)
@@ -1934,7 +1965,9 @@ local function waitFor(seconds, check, step) -- Without a step it checks every f
 end
 -- Live 2026-12-27: the server answers a pickup in about 60 ms, and 66 of 69 loaded items had another within 9 studs.
 -- `settle` is how long the server gets to see you arrive. It and `batchLimit` back off when a pickup is refused.
-local settle, batchLimit = 0.15, 10
+-- `careful` counts the pickups that still wait for their answer before moving on, after a refusal.
+local SETTLE, REACH = 0.1, 7
+local settle, batchLimit, careful, hasty, failures = SETTLE, 10, 0, 0, 0
 local function tierName(rank)
     return rank >= GEAR_RANK and "[gear]" or rank >= PERMANENT_RANK and "[permanent]" or rank >= RARE_RANK and "[rare]" or "[common]"
 end
@@ -1942,26 +1975,89 @@ local function took(id, item)
     loot[id] = nil; skip[id] = os.clock() + (item.rank >= PERMANENT_RANK and 300 or 60); collected += 1
     Log.info("collected " .. tierName(item.rank) .. " " .. item.name)
 end
--- "got", "gone" (nothing there any more), "failed" or "wait". Also takes other loot in reach, from `lowest` rank up.
+local function failed(id, item, waited, answer) -- `waited` is the settle time this press had; several can fail together.
+    Log.info(string.format("pickup failed %s %s after %.2f s, %s, bag %s", tierName(item.rank), item.name, waited,
+        answer or "no answer", tostring(bridge and bridge:GetAttribute("Bag"))))
+    local slow = waited >= 0.45
+    loot[id] = not slow and item or nil; skip[id] = os.clock() + (slow and 300 or 2) -- Too soon is worth another try.
+    clearing = false
+    settle = math.min(0.5, math.max(settle, waited + 0.1)); careful = 10
+    -- An unlock can have its own conditions and a full bag refuses loot, so those do not count.
+    if slow and (item.rank < PERMANENT_RANK or item.rank >= GEAR_RANK) and bagRoom(RARE_RANK) > 5 then failures += 1 end
+end
+-- Looks at the answers to what was pressed. A used prompt disappears, an XP router only switches off (0367:876-905).
+local function confirm()
+    local waiting = 0
+    for id, sent in pairs(pending) do
+        local item, age, live = sent.item, os.clock() - sent.at, sent.live
+        local gone, done = not live:IsDescendantOf(workspace), nil
+        if sent.switch then
+            if gone or age > 0.5 and not live.Enabled then done = true elseif age > 1 then done = false end
+        elseif gone then done = true
+        elseif not live.Enabled then sent.off = true; if age > 1.5 then done = false end
+        elseif sent.off or age > 1.5 then done = false end -- The game switches it back on when refused (0532:487).
+        if done == nil then waiting += 1
+        else
+            pending[id] = nil
+            if done then
+                took(id, item); failures = 0; careful = math.max(0, careful - 1)
+                settle = math.max(0.06, settle - 0.002)
+            else
+                if sent.hasty then hasty += 1 end
+                if sent.extra then
+                    loot[id] = item; skip[id] = os.clock() + 5; batchLimit = math.max(1, batchLimit // 2); careful = 10
+                    Log.info("batch refused, now at most " .. batchLimit)
+                else failed(id, item, sent.settle, sent.off and live.Enabled and "refused by the server" or nil) end
+            end
+        end
+    end
+    return waiting == 0
+end
+-- Where to stand for an item so that the most other loot is in reach too.
+local function standFor(item, usable)
+    local best, most = item.place, 0
+    local function try(place)
+        local root, count = place + Vector3.new(0, 2.5, 0), 0
+        if (item.place - root).Magnitude > 5.5 then return end
+        for _, other in ipairs(usable) do if (other.place - root).Magnitude <= 5.5 then count += 1 end end
+        if count > most then best, most = place, count end
+    end
+    try(item.place)
+    for _, other in ipairs(usable) do try((item.place + other.place) / 2) end
+    return best
+end
+-- "sent" (confirm reads the answer), "got", "gone" (nothing there any more), "failed" or "wait".
+-- Also takes other loot in reach, from `lowest` rank up.
 local function grab(id, item, lowest)
-    collectNote = string.format("Going to %s. %d collected", item.name, collected)
-    local there = goTo(item.place)
+    collectNote = string.format("%d left on the map. Going to %s. %d collected", valuablesLeft, item.name, collected)
+    local function batchable(other)
+        return other.rank >= lowest and (other.rank < PERMANENT_RANK or other.rank >= GEAR_RANK)
+    end
+    local usable = {}
+    if batchable(item) then
+        for otherId, other in pairs(loot) do
+            if otherId ~= id and other.live and batchable(other) and (other.place - item.place).Magnitude <= 12 then table.insert(usable, other) end
+        end
+    end
+    local stand = standFor(item, usable)
+    local there = goTo(stand)
     if there ~= true then collectNote = "Waiting for " .. there; return "wait" end
     local arrivedAt = os.clock()
     local function loaded() return item.live and item.live:IsDescendantOf(workspace) end
-    if not loaded() and not waitFor(item.rank >= PERMANENT_RANK and 4 or 2.5, function()
+    if not loaded() and not waitFor(item.rank >= PERMANENT_RANK and 2.5 or 1.5, function()
         noteLoot(); item = loot[id] or item
         return loaded()
-    end, 0.1) then return "gone" end
+    end, 0.03) then return "gone" end
     task.wait(math.max(settle - (os.clock() - arrivedAt), 0))
     if not wantsLoot() then return "wait" end
     local live, here = item.live, myPlace()
     if not loaded() then return "gone" end
-    if here and (here - item.place).Magnitude > 7 then
+    if here and (here - item.place).Magnitude > REACH then
         if goTo(item.place) ~= true then return "wait" end
         task.wait(settle)
     end
-    if item.rank >= PERMANENT_RANK and item.rank < GEAR_RANK then -- The game switches it off, and on again if refused.
+    local router = item.rank == PERMANENT_RANK
+    if item.rank > PERMANENT_RANK and item.rank < GEAR_RANK then -- The game switches it off, and on again if refused.
         local function used() return not live:IsDescendantOf(workspace) or not live.Enabled end
         fireproximityprompt(live)
         if not waitFor(4, used) then return "failed" end
@@ -1973,29 +2069,27 @@ local function grab(id, item, lowest)
     end
     noteLoot()
     here = myPlace() or item.place
+    local waiting = 0
+    for _ in pairs(pending) do waiting += 1 end
+    local quick = careful == 0 and hasty < 3 and waiting < 4 -- No more blind presses while answers are late.
     local batch, count, room = {}, 1, item.valuable and bagRoom(item.rank) - 1 or math.huge
-    for otherId, other in pairs(loot) do
-        if otherId ~= id and count < batchLimit and other.live and other.live:IsA("ProximityPrompt") and other.rank >= lowest
-            and (other.rank < PERMANENT_RANK or other.rank >= GEAR_RANK) and (other.place - here).Magnitude <= 7
+    for otherId, other in pairs(router and {} or loot) do
+        if otherId ~= id and count < batchLimit and (skip[otherId] or 0) <= os.clock() and other.live and other.live:IsA("ProximityPrompt") and batchable(other)
+            and (other.place - here).Magnitude <= REACH
             and (not other.valuable or room > 0 and bagRoom(other.rank) > count) then
             batch[otherId] = other; count += 1
             if other.valuable then room -= 1 end
         end
     end
-    fireproximityprompt(live)
-    for _, other in pairs(batch) do fireproximityprompt(other.live) end
-    waitFor(1.5, function()
-        if live:IsDescendantOf(workspace) then return false end
-        for _, other in pairs(batch) do if other.live:IsDescendantOf(workspace) then return false end end
-        return true
-    end)
-    local refused = false
-    for otherId, other in pairs(batch) do
-        if other.live:IsDescendantOf(workspace) then refused = true; skip[otherId] = os.clock() + 5; loot[otherId] = nil
-        else took(otherId, other) end
+    local function press(pressId, target, prompt, extra)
+        fireproximityprompt(prompt)
+        loot[pressId] = nil; pending[pressId] = {item = target, live = prompt, at = os.clock(), extra = extra, switch = router, hasty = quick, settle = settle}
     end
-    if refused then batchLimit = math.max(1, batchLimit // 2); Log.info("batch refused, now at most " .. batchLimit) end
-    return live:IsDescendantOf(workspace) and "failed" or "got"
+    clearing = true; press(id, item, live)
+    for otherId, other in pairs(batch) do press(otherId, other, other.live, true) end
+    -- The pickup call leaves before the next teleport does, so the answer may come while already on the way.
+    if quick then task.wait(0.05) else waitFor(1.6, confirm) end
+    return "sent"
 end
 local function nextStop()
     local from, best, bestFar, seen = myPlace(), nil, nil, 0
@@ -2006,61 +2100,59 @@ local function nextStop()
     return best, seen
 end
 local function explore(stop, seen)
-    collectNote = string.format("Exploring, %d of %d places seen. %d collected", seen, #stops, collected)
+    collectNote = string.format("Looking at the whole map first, %d of %d places. %d loot seen", seen, #stops, valuablesLeft)
     local there = goTo(stop.place)
     if there ~= true then collectNote = "Waiting for " .. there; return false end
     local count, changed, started = -1, os.clock(), os.clock()
-    waitFor(2.5, function() -- Until nothing new has loaded for a moment.
-        local now = #Tags:GetTagged("CollectItemPrompt") + #Tags:GetTagged("ItemSpawn")
+    -- Live 2027-01-02, 50 s: loot starts to load after about 0.1 s and the last comes after 0.3-0.9 s.
+    waitFor(1.5, function() -- Until nothing new has loaded for a moment.
+        local now = #Tags:GetTagged("CollectItemPrompt") + #Tags:GetTagged("ItemSpawn") + #Tags:GetTagged("RouterPrompt")
         if now ~= count then count = now; changed = os.clock() end
-        return os.clock() - changed > 0.4 and os.clock() - started > 0.8
-    end, 0.05)
+        return os.clock() - changed > 0.2 and os.clock() - started > 0.4
+    end)
     stop.seen = true
     return true
 end
 local function collectLoop()
-    local failures, explored, wasFull = 0, false, false
-    settle, batchLimit = 0.15, 10
+    local wasFull, started, scanned = false, os.clock(), false
+    clearing = false; settle, batchLimit, careful, hasty, failures = SETTLE, 10, 0, 0, 0
     for _, stop in ipairs(stops) do stop.seen = nil end
-    collected = 0; table.clear(loot); table.clear(skip)
+    collected = 0; table.clear(loot); table.clear(skip); table.clear(pending)
     waitFor(3, readHave)
     while wantsLoot() do
-        noteLoot()
-        local id, item = bestLoot()
+        confirm(); noteLoot()
+        if failures >= 5 then
+            CFG.AutoCollect = false; writer.save()
+            collectNote = "Stopped: 5 pickups in a row failed. Your bag may be full, or the game refused them"
+            Log.info(collectNote); return
+        end
         local stop, seen = nextStop()
-        if not wantsLoot() then break end
         local full = bagRoom(RARE_RANK) <= 0
         if full ~= wasFull then wasFull = full; Log.info(full and "bag full, only gear and unlocks now" or "bag has room again") end
-        if stop and not (item and (item.rank >= PERMANENT_RANK or explored and item.rank >= RARE_RANK)) then
-            explored = explore(stop, seen)
-            if not explored then task.wait(1) end
-        elseif not item then
-            collectNote = collected .. " collected. " .. (full and "Bag full: sell your valuables at a shop" or "Whole map seen, going round again in 10 s")
-            waitFor(10, function() return false end, 0.1)
-            for _, old in ipairs(stops) do old.seen = nil end
+        if stop then
+            if not explore(stop, seen) then task.wait(1) end
         else
-            explored = false
-            local result = grab(id, item, stop and RARE_RANK or 0)
-            if result == "wait" then task.wait(1)
+            if not scanned then
+                scanned = true
+                Log.info(string.format("map seen in %.0f s: %d places, %d loot, %d of it rare or better", os.clock() - started, #stops, valuablesLeft, rareLeft))
+            end
+            local id, item, later = bestLoot()
+            if not item then
+                if later or next(pending) then task.wait()
+                else
+                    Log.info(string.format("round done in %.0f s, %d collected", os.clock() - started, collected))
+                    collectNote = collected .. " collected. " .. (full and "Bag full: sell your valuables at a shop" or "Whole map done, going round again in 10 s")
+                    waitFor(10, function() return false end, 0.1)
+                    for _, old in ipairs(stops) do old.seen = nil end
+                    scanned = false; started = os.clock()
+                end
             else
-                local here = myPlace()
-                for _, near in ipairs(stops) do if here and (near.place - here).Magnitude < 120 then near.seen = true end end
-                if result == "got" then took(id, item); failures = 0
-                elseif result == "gone" then loot[id] = nil; skip[id] = os.clock() + (item.rank >= PERMANENT_RANK and 300 or 60)
-                elseif wantsLoot() then
-                    Log.info(string.format("pickup failed %s %s after %.2f s", tierName(item.rank), item.name, settle))
-                    local slow = settle >= 0.45
-                    loot[id] = nil; skip[id] = os.clock() + (slow and 300 or 5) -- Too soon is worth another try.
-                    settle = math.min(0.5, settle + 0.1)
-                    -- An unlock can have its own conditions and a full bag refuses loot, so those do not count.
-                    if slow and (item.rank < PERMANENT_RANK or item.rank >= GEAR_RANK) and bagRoom(RARE_RANK) > 5 then failures += 1 end
-                end
-                if failures >= 5 then
-                    CFG.AutoCollect = false; writer.save()
-                    collectNote = "Stopped: 5 pickups in a row failed. Your bag may be full, or the game refused them"
-                    Log.info(collectNote); return
-                end
-                task.wait()
+                local result = grab(id, item, 0)
+                if result == "wait" then task.wait(1)
+                elseif result == "got" then took(id, item); failures = 0; clearing = true
+                elseif result == "gone" then
+                    loot[id] = nil; skip[id] = os.clock() + (item.rank >= PERMANENT_RANK and 300 or 60)
+                elseif result == "failed" and wantsLoot() then failed(id, item, settle) end
             end
         end
     end
@@ -2256,9 +2348,9 @@ local function boot()
     toggle(esp, "Hide accessory effects", "HideVFX", "Stops particles, trails and lights from your own accessories. Only you see the difference.")
     local collect = Shell.page("Collect")
     W.section(collect, "Collect")
-    toggle(collect, "Auto collect", "AutoCollect", "Teleports to loot while it explores the map. Gear, then permanent unlocks, then rare loot, then the rest.")
+    toggle(collect, "Auto collect", "AutoCollect", "Looks at the whole map first, then teleports to everything: gear, permanent unlocks, rare loot, then the rest.")
     W.statusRow(collect, function() return collectNote end)
-    W.note(collect, "Each gear spot works once per account, so used ones are skipped. Common loot waits until the whole map is seen, and leaves 50 bag places for rare loot.")
+    W.note(collect, "Each gear spot works once per account, so used ones are skipped. Common loot leaves bag places for all rare loot seen, at least 50.")
     W.note(collect, "Other players and staff can see you teleport. This is the riskiest switch here.")
     W.section(collect, "Craft")
     toggle(collect, "Auto craft", "AutoCraft", "Builds gear from your parts, then upgrades it. New gear comes first.")
