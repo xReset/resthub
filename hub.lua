@@ -1,4 +1,5 @@
--- R3ST Hub v2027-01-01.2 (2027-01-01)
+-- R3ST Hub v2027-01-01.3 (2027-01-01)
+-- 2027-01-01.3: The update question also comes after a server change, and stays until you answer it.
 -- 2027-01-01.2: register ABA fight assists, a learning Auto Bot and autoplay.
 -- 2027-01-01.1: Servers page: your last 5 public servers, each with Rejoin and Copy link.
 -- 2026-12-31.2: Admin gains Voice session keepalive (bundled, no extra script).
@@ -45,7 +46,7 @@
 -- Development history: docs/HUB_CHANGELOG.md.
 -- HOST-MOUNT CONTRACT (hub skill S6, migration step)
 --!nocheck
-local BUILD_VERSION = "2027-01-01.2"
+local BUILD_VERSION = "2027-01-01.3"
 -- First, so a failure anywhere below is recorded. Missing or broken never blocks the Hub.
 for _, path in ipairs({ "../scripts/r3st_errors.lua", "r3st_errors.lua", "scripts/r3st_errors.lua" }) do
 	local found, source = pcall(readfile, path)
@@ -250,6 +251,7 @@ state = {
 	teleportRecovery = false, -- opt-in: queue one Hub reload for match/server transfers
 	navHidden = false, -- Ctrl+B or the header menu button slides the sidebar away
 	hideKey = "RightShift", unloadKey = "K", -- KeyCode names; "" means no key
+	updateLater = "", -- the release "Later" was pressed for; only a newer one asks again
 	seenBuild = "", -- last build whose "What's new" was announced
 }
 function shared.keyCode(name)
@@ -620,6 +622,7 @@ local function loadConfig()
 	if shared.keyCode(saved.hideKey) then state.hideKey = saved.hideKey end -- always one way back in
 	if saved.unloadKey == "" or shared.keyCode(saved.unloadKey) then state.unloadKey = saved.unloadKey end
 	if type(saved.seenBuild) == "string" then state.seenBuild = saved.seenBuild end
+	if type(saved.updateLater) == "string" then state.updateLater = saved.updateLater end
 	if type(saved.favorites) == "table" then
 		local migrated, changed = {}, false
 		local byName = {}
@@ -2581,7 +2584,11 @@ function shared.updateCard(mode, text)
 		c.later = button(box, "Later", UDim2.fromOffset(76, 32), UDim2.new(1, -212, 0, 88))
 		c.go = primaryButton(box, "Reload", UDim2.fromOffset(112, 32), UDim2.new(1, -128, 0, 88))
 		c.later.Name, c.go.Name = "R3ST_UpdateLater", "R3ST_UpdateReload"
-		connect(c.later.Activated, function() shared.updateCard("hide") end)
+		connect(c.later.Activated, function()
+			state.updateLater = tostring(shared.updateShown or "")
+			saveConfig(true)
+			shared.updateCard("hide")
+		end)
 		connect(c.go.Activated, function() shared.reloadLatest() end)
 		shared.corner = c
 	end
@@ -2611,6 +2618,36 @@ end
 -- runs those files (Wave cannot read ../scripts, so tools/ship.py leaves a marker file there). Everyone else gets the latest public release; the
 -- loader verifies it before it replaces anything, and this Hub stays if it cannot.
 local LOADER_URL = "https://raw.githubusercontent.com/xReset/resthub/main/loader.lua"
+-- This PC has the Hub's own files: it never takes a release.
+function shared.ownFiles() return pcall(readfile, "../scripts/hub.lua") or pcall(readfile, "r3st_local.txt") end
+-- The loader looks for new releases, but after a server change only hub.lua is started, without the loader: a friend
+-- who changes servers all the time was never told (2027-01-01). So the Hub looks by itself. It reads the same public
+-- file the loader reads and sends nothing.
+shared.MANIFEST_URL = "https://raw.githubusercontent.com/xReset/resthub/main/manifest.json"
+shared.RELEASE_FILE = "r3st_release.txt"
+function shared.watchReleases(api)
+	if type(httpget) ~= "function" or shared.ownFiles() then return end
+	local loader = G.__RESTHUB_LOADER
+	-- A loader that failed knows the new release but did not install it.
+	if type(loader) == "table" and type(loader.release) == "string" and not loader.error then
+		shared.release = loader.release
+		pcall(writefile, shared.RELEASE_FILE, shared.release)
+	else
+		local found, text = pcall(readfile, shared.RELEASE_FILE)
+		shared.release = found and type(text) == "string" and #text > 0 and #text <= 80 and text or nil
+	end
+	if not shared.release then return end
+	task.wait(handoffBoot and 15 or 300)
+	while alive do
+		local ok, latest = pcall(function()
+			local raw = httpget(shared.MANIFEST_URL)
+			return #raw <= 131072 and HttpService:JSONDecode(raw).release
+		end)
+		if not alive then return end
+		if ok and type(latest) == "string" and #latest <= 80 and latest ~= shared.release then api.updateReady(latest) end
+		task.wait(300)
+	end
+end
 function shared.reloadPressed(source, entry)
 	-- With an update waiting the button says Update, and pressing it is no complaint.
 	if not shared.updateShown and shared.errors and shared.errors.notice then
@@ -2627,8 +2664,7 @@ function shared.reloadLatest(source)
 	local hidden = not root.Visible
 	task.spawn(function()
 		local before, result, stale = G[GKEY], nil, false
-		local own = pcall(readfile, "../scripts/hub.lua") or pcall(readfile, "r3st_local.txt")
-		if own or type(httpget) ~= "function" then
+		if shared.ownFiles() or type(httpget) ~= "function" then
 			result = reloadHub()
 		else
 			local ok, why = pcall(function() assert(loadstring(httpget(LOADER_URL), "=resthub"))() end)
@@ -2766,13 +2802,16 @@ local api = {
 	reloadLatest = shared.reloadLatest, updateReady = function(release)
 		-- Called by the public loader when a newer release appears while playing.
 		if not alive or shared.updateShown == release then return end
+		-- GitHub may still hand out the previous list for some minutes: never offer something older.
+		local known, stamp = shared.updateShown or shared.release, "^%d%d%d%d%-%d%d%-%d%d%.%d%d%d%d$"
+		if known and known:match(stamp) and tostring(release):match(stamp) and release <= known then return end
 		shared.updateShown = release
 		-- Nothing to interrupt when the game's page never loaded: get the fix right away.
 		if shared.gameFailed then hubLog("info", "updating by itself: this game did not load"); shared.reloadLatest(); return end
 		for _, record in pairs(hostPages) do
 			record.reload.Text, record.reload.TextColor3 = "Update", C.accentText
 		end
-		if not shared.reloading then shared.updateCard("ask") end
+		if not shared.reloading and state.updateLater ~= release then shared.updateCard("ask") end
 	end, handoff = function() return handoff.status(state.teleportRecovery) end,
 }
 do
@@ -3117,7 +3156,7 @@ function scope.afterTakeover()
 	local Lighting = game:GetService("Lighting")
 	for _, parent in ipairs({ core, CoreGui }) do
 		for _, child in ipairs(parent and parent:GetChildren() or {}) do
-			if child ~= screen and child:IsA("ScreenGui")
+			if child ~= screen and not (shared.corner and child == shared.corner.gui) and child:IsA("ScreenGui")
 				and (child:GetAttribute("R3STHubScreen") ~= nil or child.Name:match("^RBXH_%d+$")) then
 				local ok = pcall(function() child:Destroy() end)
 				hubLog(ok and "info" or "warn", "removed orphaned Hub window " .. child.Name)
@@ -3129,6 +3168,7 @@ function scope.afterTakeover()
 end
 api.ready = true
 task.spawn(shared.noteServer)
+task.spawn(shared.watchReleases, api)
 -- If the swap still fails, release gives the queued loader back to the resident Hub.
 if state.teleportRecovery and armHandoff() then scope.own(handoff.release) end
 if handoffBoot then

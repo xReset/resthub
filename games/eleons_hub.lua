@@ -1,4 +1,4 @@
--- Eleons Hub v2027-01-01.1 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
+-- Eleons Hub v2027-01-01.2 -- Quest autoplay, tasks (level, money, quests, craft, farm), auto battle, ESP
 --
 -- Rung 6 (submits battle input, walks the character, sends claim requests).
 -- Automation comes back as the user last left it, for the same account only (user decision 2026-12-23, an
@@ -56,7 +56,7 @@
 -- workspace/eleons_engine; without it the built-in damage picker plays.
 -- Re-inject safe: self-teardown on load; K = unload/panic.
 
-local BUILD_VERSION = "2027-01-01.1"
+local BUILD_VERSION = "2027-01-01.2"
 local EXPECTED_PLACE = 135338626509366
 local EXPECTED_GAME = 10066492989
 local GKEY = "__ELEONS_HUB"
@@ -144,6 +144,8 @@ local CFG = {
 	eggs = true, release = false, releaseFrom = 0, autoCraft = true,
 	-- "Craft an item" goes on until the bag holds no more of it
 	craftFull = false,
+	-- "How many" is made in rounds when the bag cannot take it all: what is still to come
+	craftLeft = 0,
 	-- no plate left: gather what plates are made of, craft a stock, go on
 	farmPlates = false,
 	-- off: the party, its order and its held items stay as the user set them
@@ -154,13 +156,13 @@ local CFG = {
 local LIMITS = {
 	battleSpeed = { 1, 20 }, thinkDelay = { 0.1, 3 }, engineMs = { 50, 1500 },
 	healAt = { 5, 95 }, catchAt = { 5, 100 }, extractAt = { 0, 90 },
-	goalLevel = { 2, 60 }, goalMoney = { 0, 10000000 }, craftCount = { 1, 99 },
+	goalLevel = { 2, 60 }, goalMoney = { 0, 10000000 }, craftCount = { 1, 99 }, craftLeft = { 0, 99 },
 }
 -- What the pages still show, plus what the module remembers by itself. Everything else in CFG is fixed: a value saved by
 -- an older build must not go on working after its switch is gone.
 local KEPT = { autoOn = true, autoUser = true, draft = true, huntFor = true, huntHad = true, huntBefore = true, huntHidden = true, huntShiny = true, huntRelease = true, huntFrom = true, watch = true, catchUncaught = true, shinyOnly = true, healAfter = true,
 	catchRare = true, espRare = true, espAll = true, espPlaces = true, battleSpeed = true, antiAfk = true,
-	mode = true, goalLevel = true, goalMoney = true, craftItem = true, craftCount = true, craftFull = true, farmNpc = true, alsoQuests = true, playStory = true, newTrainers = true,
+	mode = true, goalLevel = true, goalMoney = true, craftItem = true, craftCount = true, craftFull = true, craftLeft = true, farmNpc = true, alsoQuests = true, playStory = true, newTrainers = true,
 	stopAt = true, eggs = true, release = true, releaseFrom = true, autoCraft = true, farmPlates = true, autoTeam = true, bossLog = true }
 pcall(function()
 	if not isfile(CONFIG_PATH) then return end
@@ -1404,16 +1406,42 @@ do
 			end
 			return false
 		end
+		-- What the foe loses by itself at the end of the turn, at most (2780: an eighth for most, more with every turn of envenom).
+		function B.ticking(req, foe, marks)
+			local part = foe.status == "envenom" and 4 or foe.status == "poison" and 8 or (foe.status == "burn" or foe.status == "freeze") and 16 or marks and 8
+			local sum = part and math.ceil(foe.max / part) or 0
+			for _, mark in ipairs(req.foe.active[2] == nil and req.foe.marks or {}) do if mark.name ~= "mend" then sum = sum + math.ceil(foe.max / 8) end end
+			return sum
+		end
+		-- The most a passive or held item can add to a hit, whether or not its condition is met.
+		function B.boost(mon)
+			local by = 1
+			for _, row in ipairs(mon.mods or {}) do
+				local n = tonumber(row.Amount) or 1
+				if row.When == "ModifyStab" then by = by * math.max(1, n / 1.5)
+				elseif row.Do == "Multiply" and (row.When == "ModifyOutgoingDamage" or row.When == "ModifyPower" or row.When == "ModifyStat" and (row.What == "ATK" or row.What == "MATK")) then by = by * math.max(1, n) end
+			end
+			return by
+		end
+		-- Moves whose power grows with the fight (Ravage, Torment) hit harder than their sheet says.
+		function B.swings(row)
+			for _, effect in ipairs(row.effects or {}) do
+				if effect.When == "ModifyPower" and (effect.Do == "Set" or effect.Do == "Multiply") then return true end
+			end
+			return false
+		end
 		-- The hardest hit that cannot knock it out, or nil when none takes at least 8 %.
 		function B.soften(req, options, target, foe, clean)
 			local me, best, bestHit = req.me.mons[req.me.active + 1], nil, 0
+			local boost = B.boost(me)
 			for _, option in ipairs(options) do
 				local row = option.Kind == "Skill" and (option.Target == nil or option.Target == target) and req.skills[option.Skill]
-				if row and not (clean and foe.hp <= foe.max * 0.6 and B.marking(row)) then
-					local most = B.damage(req, me, foe, option.Skill, 1, true) * hitsOf(row, true)
-					if B.HOLD[B.called(option.Skill)] then most = math.min(most, foe.hp - 1) end
+				local hold = row and B.HOLD[B.called(option.Skill)]
+				if row and (hold or not B.swings(row)) and not (clean and foe.hp <= foe.max * 0.6 and B.marking(row)) then
+					local most = B.damage(req, me, foe, option.Skill, 1, true) * hitsOf(row, true) * boost
+					if hold then most = math.min(most, foe.hp - 1) end
 					local worth = clean and B.marking(row) and most * 0.5 or most
-					if worth > bestHit and most < foe.hp then best, bestHit = option, worth end
+					if worth > bestHit and foe.hp - most > B.ticking(req, foe, B.marking(row)) then best, bestHit = option, worth end
 				end
 			end
 			return best and bestHit >= foe.max * 0.08 and best or nil
@@ -1426,7 +1454,9 @@ do
 			local foe
 			for _, mon in ipairs(req.foe.mons) do if mon.id == tostring(target) then foe = mon end end
 			if not foe then return nil end
-			local seat = battle.Seats[view.Seat] or {}
+			-- 0392:1580: the game reads these from the player's own seat.
+			local mine = battle.Eleons[req.me.mons[req.me.active + 1].id]
+			local seat = mine and battle.Seats[mine.Seat] or {}
 			if seat.CaptureRefused or seat.StorageFull then return nil end
 			local context = { TurnsElapsed = battle.Turn, TargetTypes = foe.types, TargetLevel = foe.lvl, CatchValueMultiplier = seat.CatchValueMultiplier }
 			local plates, mood = {}, B.mood(view)
@@ -1870,10 +1900,11 @@ local function chooseFor(session, battle, options)
 		elseif not current.trainer then current.trainer = true; pcall(Story.caught) end
 	end
 	-- Only the server knows what may be caught (an Apex may not): with plates in the bag and none offered, just fight.
-	if target and #B.foesOnField(battle, seat) == 1 and #options > 1 and not (battle.Seats[seat] or {}).StorageFull and Story.plates() > 0 then
+	local owner = target and battle.Seats[battle.Eleons[target].Seat] or {}
+	-- An ambush brings several at once, and none of them is ever offered.
+	if target and #options > 1 and (owner.EnragedOrAlert or #B.foesOnField(battle, seat) == 1 and not (battle.Seats[seat] or {}).StorageFull and Story.plates() > 0) then
 		local offered = false
 		for _, option in ipairs(options) do offered = offered or option.Kind == "Capture" and option.Target == target end
-		local owner = battle.Seats[battle.Eleons[target].Seat] or {}
 		-- A true rare is never risked on a guess: it still waits for the user unless it is clearly not ours to catch.
 		if not offered and (questOnly or owner.BossEleon or owner.EnragedOrAlert or (battle.Seats[seat] or {}).CaptureRefused) then
 			if not current.uncatchable then current.uncatchable = true; Log.info("cannot be caught: " .. tostring(battle.Eleons[target].Species)) end
@@ -1977,7 +2008,8 @@ local function chooseFor(session, battle, options)
 			if current.trainer and S.autoHeal and CFG.usePotions and not Story.sinking() and not (Story.need and Story.need.noBag) and (current.potions or 0) < 6 then
 				local potion = B.potion(battle, req, options, current.win)
 				if potion then
-					current.potions = (current.potions or 0) + 1
+					local mine = current
+					Story.once(function() mine.potions = (mine.potions or 0) + 1 end)
 					S.battleStatus = "Using " .. potion.Item
 					Log.info(string.format("battle potion %s on %s", potion.Item, tostring(potion.Target)))
 					return potion
@@ -1985,7 +2017,8 @@ local function chooseFor(session, battle, options)
 			end
 			local run = CFG.fleeLosing and not Story.sinking() and not target and (current.flees or 0) < 3 and B.flee(battle, seat, options, current.win)
 			if run then
-				current.flees = (current.flees or 0) + 1
+				local mine = current
+				Story.once(function() mine.flees = (mine.flees or 0) + 1 end)
 				S.battleStatus = "Losing fight: running"
 				Log.info("fleeing a losing wild battle")
 				return run
@@ -2241,7 +2274,10 @@ local function battleTick()
 			end
 			mine.tries[key] = (mine.tries[key] or 0) + 1
 			mine.retryAt = os.clock() + 1
-			if mine.potions then mine.potions = math.huge end
+			-- A refused potion is not tried again in this fight; a refused move says nothing about potions.
+			for _, choice in ipairs(refusal ~= nil and refusal ~= "Throttled" and type(input) == "table" and input.Choices or {}) do
+				if choice.Kind == "Item" then mine.potions = math.huge end
+			end
 			Log.warn(string.format("input refused window=%s reason=%s try=%d", key, tostring(refusal), mine.tries[key]))
 			if mine.tries[key] >= 4 and S.autoStory then mine.retryAt = os.clock() + 20
 			elseif mine.tries[key] >= 4 then mine.done = key; S.battleStatus = "Move refused: choose this turn yourself" end
@@ -3088,11 +3124,11 @@ local function plan(job, here)
 			if due("path-error", 60) then Log.err("path", points) end
 			points = nil
 		end
-		if points and #points > 0 then
+		if points and (reached or #points > 0) then
 			if reached then
 				job.misses = 0
 				if ((job.goal - here) * FLAT).Magnitude > 60 then Nav.trap = nil end
-				if job.arrive <= 3 then points[#points + 1] = { p = Vector3.new(job.goal.X, job.floor, job.goal.Z) } end
+				if job.arrive <= 3 or #points == 0 then points[#points + 1] = { p = Vector3.new(job.goal.X, job.floor, job.goal.Z) } end
 			end
 			if not reached then
 				-- Partial routes must keep getting closer, or this goal is not reachable.
@@ -3102,7 +3138,7 @@ local function plan(job, here)
 			job.path, job.index, job.prev = points, 1, here
 			if job.route then job.route = points end
 			job.peril = Nav.perilous(here, points, job.goal) or nil
-		elseif not (points and reached) then job.misses = job.misses + 1 end
+		else job.misses = job.misses + 1 end
 		if due("path-log", 15) then
 			Log.info(string.format((job.wild and "scramble " or "") .. "path %s points=%d searched=%s ms=%d away=%d up=%d", reached and "full" or points and "partial" or "none", points and #points or 0,
 				tostring(tried), (os.clock() - began) * 1000, ((job.goal - here) * FLAT).Magnitude, (job.floor or job.goal.Y) - here.Y + 3))
@@ -3260,6 +3296,8 @@ local function walkTo(goal, arrive, seek)
 	if not Walk.goal or (Walk.goal - goal).Magnitude > 6 then
 		Walk = { goal = goal, arrive = arrive, since = now, at = here, movedAt = now, jams = 0, misses = 0 }
 	end
+	-- A goal that moved a little counts from the next plan on.
+	if not Walk.path and not Walk.finding and Walk.goal ~= goal then Walk.goal, Walk.floor = goal, nil end
 	-- Live 22:36 to 22:40: the way to his post was good at 20 studs, the talk needs 6, and the old 20 made every new plan "arrived".
 	if arrive < Walk.arrive then Walk.arrive = arrive end
 	Walk.seen, Walk.seek = now, seek
@@ -3804,7 +3842,7 @@ local function healTick(root)
 		return false
 	end
 	if not goal then
-		if worst >= math.max(CFG.healAt, 70) then S.healing = false; Log.info("party healed with items") return false end
+		if worst >= math.max(CFG.healAt, 70) then S.healing, S.healFrom, S.healHold = false, nil, os.clock() + 120; Log.info("party healed with items") return false end
 		S.healFrom = S.healFrom or os.clock()
 		local bad = health < 75 or not able
 		if S.autoStory and bad and (Story.otherHealer() or Story.seekHealer()) then S.healFrom = nil return true end
@@ -3834,7 +3872,18 @@ local function healTick(root)
 		healerFails[source] = (healerFails[source] or 0) + 1
 		badHealer[source] = os.clock() + math.min(1200, 60 * 5 ^ (healerFails[source] - 1))
 		Log.warn("healer unreachable, trying another")
-	elseif there and prompt and due("heal", 4) then pcall(fireproximityprompt, prompt) end
+	elseif there then
+		local try = S.healTry
+		if not try or try.source ~= source or worst > try.worst or os.clock() - try.seen > 10 then
+			try = { source = source, worst = worst, at = os.clock() }
+			S.healTry = try
+		end
+		try.seen = os.clock()
+		if try.seen - try.at > 20 then
+			S.healTry, badHealer[source] = nil, try.seen + 300
+			Log.warn("this healer does not heal: trying another")
+		elseif prompt and due("heal", 4) then pcall(fireproximityprompt, prompt) end
+	end
 	return true
 end
 
@@ -4296,7 +4345,11 @@ local function bestTeam()
 			if trainee and not table.find(order, trainee) then order[order[6] == hold and hold and 5 or math.min(#order + 1, 6)] = trainee end
 			-- The hunt needs the one that puts rares to sleep.
 			local sleeper = Story.hunting() and Story.sleeper()
-			if sleeper and not table.find(order, sleeper) then order[order[6] == trainee and trainee and 5 or math.min(#order + 1, 6)] = sleeper end
+			if sleeper and not table.find(order, sleeper) then
+				for slot = math.min(#order + 1, 6), 1, -1 do
+					if order[slot] == nil or order[slot] ~= trainee and order[slot] ~= hold then order[slot] = sleeper break end
+				end
+			end
 			local melder = Story.melder()
 			if melder and not table.find(order, melder) then
 				for slot = math.min(#order + 1, 6), 1, -1 do
@@ -4415,9 +4468,9 @@ function Story.shop()
 			if offer.Qualified and price and #offer.Price == 1 and price.ItemId == "Credits" and price.Amount > 0 and read.award(offer.Award, offer.OfferId).itemId == want[1] then
 				local count = math.min(want[2] - (have[want[1]] or 0), math.floor((credits - want[3]) / price.Amount), offer.StockAmount and offer.StockAmount - (offer.Claimed or 0) or 99)
 				if count > 0 then
-					local done, why = Exchange.acceptOfferAsync("RegularShop", offer.OfferId, count)
+					local done, no = Exchange.acceptOfferAsync("RegularShop", offer.OfferId, count)
 					identity(2)
-					Log.info(string.format("bought %dx %s for %d ok=%s %s", count, want[1], count * price.Amount, tostring(done), done and "" or tostring(why)))
+					Log.info(string.format("bought %dx %s for %d ok=%s %s", count, want[1], count * price.Amount, tostring(done), done and "" or tostring(no)))
 					if not done then return end
 					credits = credits - count * price.Amount
 					why = {}
@@ -4529,7 +4582,8 @@ function Story.gear()
 	for name, count in have do if count > (held[name] or 0) and not spare[name] and useful(name) then items[#items + 1] = name end end
 	-- What the bag's materials make right away counts too: 8 amulets and capes lay unmade while a boss won 4 times.
 	local craft = {}
-	for name in Story.recipes().item do
+	-- Materials gathered for a task or a quest are not for held items.
+	for name in (Job.is("money", "craft") or Story.need and Story.need.plan) and {} or Story.recipes().item do
 		if useful(name) and not spare[name] and (have[name] or 0) <= (held[name] or 0) then
 			local plan = Story.planCraft({ { item = name, n = 1 } })
 			if not plan.blocked and not plan.short and #plan.steps == 1 and plan.credits <= (have.Credits or 0) - 500 then
@@ -4656,6 +4710,8 @@ function Story.upgrade()
 	end
 	for name, count in have do
 		local use, item = rows[name], lib("Items")[name]
+		-- What is being crafted is not used up on the side.
+		if Job.is("craft") and name == CFG.craftItem then use, item = nil, nil end
 		if count > 0 and use and use.XPGain then
 			for _, member in ipairs(members) do
 				if not fainted(member.record) and member.record.Level < 45 and try(name, member, "BAG_USE_ITEM", false) then return end
@@ -4743,6 +4799,10 @@ local function grindTick(root, questPatch)
 	if shaking and Sweep.at(root, goal) then return true end
 	local there = walkTo(goal, 1.5, 60)
 	if there then S.roam = nil; Sweep.lost = 0 end
+	-- The 90 s count from the patch, not from the far end of the route.
+	if Sweep.dry and not Sweep.dry.here then
+		if there == nil and ((goal - root.Position) * FLAT).Magnitude > 60 then Sweep.dry.at = now else Sweep.dry.here = true end
+	end
 	local vines = there == false and Story.behindVines(root.Position, goal)
 	if there == false and not vines and (Sweep.lost or 0) < 3 then
 		-- One spot out of reach says nothing about the rest: a whole Lv 24-26 patch was dropped for a Lv 14-16 one (live 16:58:40).
@@ -6070,9 +6130,11 @@ function Story.keeperFight(root)
 	if lib("Rematch").getState(id) ~= "rematch" or Story.outmatched(id) then return false end
 	if Story.map() ~= "G1_Town_Gym" and not Story.open("G1_Town_Gym") then return false end
 	if Story.map() ~= "G1_Town_Gym" then
+		if (Story.keeperTrips or 0) >= 3 then Story.keeperTrips, Story.bad[key] = 0, os.clock() + 7200 return false end
+		-- Only a trip that was made counts.
+		if not Story.travel("G1_Town_Gym", "Marin pays 840 credits") then return false end
 		Story.keeperTrips = (Story.keeperTrips or 0) + 1
-		if Story.keeperTrips > 3 then Story.keeperTrips, Story.bad[key] = 0, os.clock() + 7200 return false end
-		return Story.travel("G1_Town_Gym", "Marin pays 840 credits")
+		return true
 	end
 	for _, spot in ipairs(CollectionService:GetTagged("NpcObjective")) do
 		if spot:GetAttribute("NPC_ID") == id and spot:IsDescendantOf(workspace) then
@@ -6179,6 +6241,7 @@ function Story.farm(root, duel)
 		Story.farmDry = Story.farmDry or os.clock()
 		if os.clock() - Story.farmDry > 20 then Story.bad["farm:" .. here], Story.farmDry = os.clock() + 600, nil end
 	end
+	if not mine then Story.farmDry = nil end
 	local best, most = nil, 0
 	for map, row in farms do
 		if map ~= here and row.scrap > most and os.clock() > math.max(Story.bad["farm:" .. map] or 0, Story.bad["travel:" .. map] or 0) then best, most = map, row.scrap end
@@ -6226,14 +6289,14 @@ function Story.huntTick(root)
 		Story.wantRun = nil
 		-- Rares cannot be caught without plates: stop collecting boosts and make some.
 		-- Not for a hidden passive: it looks with few plates too, and Job.refill leaves when they are gone.
-		if odds < 0.2 and not Story.sifting() and not (Story.shinyHunt() and stage.need) and Story.scrapWanted() > 0 and not Story.sinking() and not Story.seekSleeper() then
+		if odds < 0.2 and not Story.sifting() and not (Story.shinyHunt() and stage.need and Story.plates() >= 3) and Story.scrapWanted() > 0 and not Story.sinking() and not Story.seekSleeper() then
 			for map, row in Story.farms() do
 				if map ~= Story.map() and row.scrap >= 10 and Story.travel(map, "out of plates") then return true end
 			end
 		end
 		-- What this route was for is caught: go on to the next one, unless the boosts are already worth keeping.
 		local to = stage.route or stage.need and (stage.need.routes[Story.map()] and Story.map() or next(stage.need.routes))
-		if to and to ~= Story.map() and (tonumber(Story.run.Rank) or 0) < 10 and not Story.sinking() and Story.travel(to, "next hunt") then return true end
+		if to and to ~= Story.map() and (S.autoHunt or (tonumber(Story.run.Rank) or 0) < 10) and not Story.sinking() and Story.travel(to, "next hunt") then return true end
 		S.goal = string.format("Rare hunt: rank %s, %s", tostring(Story.run.Rank), stage.text)
 		return grindTick(root)
 	end
@@ -6251,7 +6314,7 @@ function Story.huntTick(root)
 		-- The cards of a run make hidden passives more common, and its fights follow each other faster. No plates is no reason to
 		-- stay out: this asked for 3, and with one or two left (too many for Job.refill) no run ever began (session 1E7E40DB, 2026-12-30).
 		local map = Story.map()
-		local run = (Story.sifting() or Story.shinyHunt()) and stage.kind == "Catch" and stage.need.routes[map] and Story.canRun(map)
+		local run = (Story.sifting() or Story.shinyHunt() and Story.plates() >= 3) and stage.kind == "Catch" and stage.need.routes[map] and Story.canRun(map)
 		if run and partyHealth() < 75 then
 			if now > (S.healHold or 0) then S.healing = true end
 			run = false
@@ -6355,6 +6418,10 @@ function Story.wildLevels(name)
 	local range = Story.grassLevels[name]
 	return range and range[2] >= 10 and range or nil
 end
+-- A route that just refused us would be picked again and again.
+function Story.shunned(name)
+	return os.clock() < math.max(Story.bad["travel:" .. name] or 0, Story.bad["cross:" .. name] or 0)
+end
 -- Moves to the unlocked route on this server whose wild levels suit the team best.
 function Story.betterRoute(level)
 	local here = Story.map()
@@ -6366,7 +6433,7 @@ function Story.betterRoute(level)
 	local prefix = row and not wild and "home:" or "grind:"
 	for _, name in lib("Data").getRouteNames() do
 		local range = Story.wildLevels(name)
-		if name ~= here and Story.open(name) and range and range[1] <= level + 2 and range[1] > bestMin and (Story.sameServer(name) or Trip.can(prefix .. name)) then
+		if name ~= here and Story.open(name) and not Story.shunned(name) and range and range[1] <= level + 2 and range[1] > bestMin and (Story.sameServer(name) or Trip.can(prefix .. name)) then
 			local ok, allowed = pcall(lib("MapAccess").canFastTravel, playerData(), name)
 			if ok and allowed then best, bestMin = name, range[1] end
 		end
@@ -6387,7 +6454,7 @@ function Story.goBack(level)
 	if not Story.route(Story.map()) or Story.open(Story.map()) or not due("go-back", 20) then return false end
 	local best, top, first = nil, -1, 999
 	for _, name in lib("Data").getRouteNames() do
-		local range = Story.open(name) and Story.reach(name) and Story.wildLevels(name)
+		local range = Story.open(name) and Story.reach(name) and not Story.shunned(name) and Story.wildLevels(name)
 		-- The hardest one the team can take, else the easiest there is.
 		local score = range and (range[1] <= level + 2 and range[1] or -range[1])
 		if score and (score > top or top < 0 and -score < first) then best, top, first = name, math.max(top, score), range[1] end
@@ -6412,11 +6479,13 @@ function Job.timed(kind, seconds)
 end
 function Job.reset()
 	Job.pick, Job.need, Job.plan, Job.meterFrom, S.jobNote, S.jobRate = nil, nil, nil, nil, nil, nil
-	Job.tracked, Job.workNeed, Job.offered, Job.openAt = nil, nil, nil, nil
+	Job.tracked, Job.workNeed, Job.offered, Job.openAt, Job.runAt = nil, nil, nil, nil, nil
 	Story.need, Story.cache, Story.catch, Story.wantRun, S.patch, S.goal = nil, nil, nil, nil, nil, nil
 end
 function Job.finish(text)
 	Log.info("task done: " .. text)
+	CFG.craftLeft = 0
+	saveConfig()
 	S.fullAutoplay(false)
 	Job.reset()
 	S.jobNote = text
@@ -6663,7 +6732,7 @@ function Job.apexWait(apex)
 	end
 	if apex.level > leadLevel() + 4 then return "is too strong: Lv " .. apex.level end
 	if apex.night and Lighting.ClockTime >= 6 and Lighting.ClockTime < 18 then return "only comes out at night" end
-	if resting > 0 then return (Job.apexWhy or {})[apex.id] .. ", next try in " .. Job.clock(resting) end
+	if resting > 0 then return ((Job.apexWhy or {})[apex.id] or "was set aside") .. ", next try in " .. Job.clock(resting) end
 	return nil
 end
 function Job.apexRest(apex, seconds, why)
@@ -6735,10 +6804,13 @@ end
 
 -- ------------------------------ the tasks
 Job.modes = {}
+function Job.best(who)
+	return Job.choose("level:" .. who, function(row) return Job.trainerXp(row.id, who) end, function(species, level) return Job.xp(species, level, false, who) end)
+end
 function Job.level(root, who, why)
-	local pick = Job.choose("level:" .. who, function(row) return Job.trainerXp(row.id, who) end, function(species, level) return Job.xp(species, level, false, who) end)
+	local pick = Job.best(who)
 	-- No trainer is worth going to now: an Apex close by comes before the grass.
-	if not (pick and pick.id) and S.autoApex and (CFG.mode == "trainer" or CFG.mode == "team" or CFG.mode == "quests") and apexTick(root) then
+	if not (pick and pick.id) and S.autoApex and not Story.running() and (CFG.mode == "trainer" or CFG.mode == "team" or CFG.mode == "quests") and apexTick(root) then
 		S.goal = (why or "Levelling") .. ": Apex"
 		return true
 	end
@@ -7045,7 +7117,7 @@ function Job.work(root, id, label)
 			if need.use then return false end
 			if next(need.seek) then return Job.wild(root, id, routes, label) end
 			if need.lead then
-				local busy = Job.level(root, "team", label)
+				local busy = Job.level(root, "all", label)
 				Story.wantRun = nil
 				return busy
 			end
@@ -7141,7 +7213,7 @@ function Job.survive(root, rank)
 	local now = os.clock()
 	if now < (Story.bad["task:run"] or 0) then return false end
 	if Story.running() then
-		Story.wantRun = nil
+		Story.wantRun, Job.runAt = nil, nil
 		S.goal = string.format("Quest: Route Survival, rank %s of %d", tostring(Story.run.Rank), rank)
 		if (tonumber(Story.run.Rank) or 0) >= rank then
 			if Job.leaveRun() then return true end
@@ -7292,43 +7364,67 @@ function Job.cap(item)
 	local ok, cap = pcall(function() return caps.of(item) end)
 	return ok and tonumber(cap) or nil
 end
--- "Keep crafting until full": how many to make this round. No more than fit, 99 at once (1377), and no more than the
--- materials for it fit into the bag, or the gathering would never end.
-function Job.round(item, room)
-	local n = math.min(CFG.craftCount, room, 99)
-	for _, part in ipairs(Story.recipes(true).item[item].price) do
-		local cap = part.item ~= "Credits" and Job.cap(part.item)
-		if cap and part.n > 0 then n = math.min(n, math.floor(cap / part.n)) end
+-- How many to make this round: no more than fit, 99 crafts at once (1377), and no more than the materials and the parts made
+-- on the way fit into the bag, or the gathering would never end. 0 when not even one craft fits.
+function Job.round(item, want, room)
+	local yield = Story.recipes(true).item[item].yield
+	local n = math.min(math.ceil(want / yield), math.floor(room / yield), 99)
+	if n < 1 then return 0 end
+	local key, memo = item .. "/" .. n, Job.rounds
+	if memo and memo.key == key and os.clock() - memo.at < 30 then return memo.n end
+	local function fits(crafts)
+		local plan = Story.planCraft({ { item = item, n = crafts * yield } }, true, {})
+		for part, count in plan.missing do
+			if part ~= "Credits" and count > (Job.cap(part) or math.huge) then return false end
+		end
+		for i, step in ipairs(plan.steps) do
+			if i < #plan.steps and step.vendor == "Crafting" and step.n * step.yield > (Job.cap(step.item) or math.huge) then return false end
+		end
+		return true
 	end
-	return math.max(1, n)
+	while n > 1 and not fits(n) do n = n - 1 end
+	Job.rounds = { key = key, at = os.clock(), n = n * yield }
+	return n * yield
+end
+-- A new choice on the Task page starts the count again and forgets an old refusal.
+function Job.recraft()
+	CFG.craftLeft, Job.plan, Job.craftedAt, Job.rounds, Story.bad["task:craft"] = 0, nil, nil, nil, nil
 end
 function Job.modes.craft(root)
 	local item = CFG.craftItem
-	if item == "" or not Story.recipes(true).item[item] then S.jobNote = "Pick something to craft on the Task page" return false end
-	local count, label = CFG.craftCount, nil
-	if CFG.craftFull then
-		-- The bag needs a moment to show the last round; counting too early would make too many.
-		if os.clock() < (Job.craftedAt or 0) then stopWalk() return true end
-		local have, cap = bag()[item] or 0, Job.cap(item)
-		if not cap then S.jobNote = "Cannot read how many " .. Job.itemName(item) .. " fit in the bag" return false end
-		if have >= cap then Job.finish(string.format("Bag is full of %s: %d of %d", Job.itemName(item), have, cap)) return true end
-		count = Job.round(item, cap - have)
-		label = string.format("%d %s (%d of %d)", count, Job.itemName(item), have, cap)
-	end
+	local recipe = Story.recipes(true).item[item]
+	if item == "" or not recipe then S.jobNote = "Pick something to craft on the Task page" return false end
+	-- The bag needs a moment to show the last round; counting too early would make too many.
+	if os.clock() < (Job.craftedAt or 0) then stopWalk() return true end
+	local have, cap, full = bag()[item] or 0, Job.cap(item), CFG.craftFull
+	if full and not cap then S.jobNote = "Cannot read how many " .. Job.itemName(item) .. " fit in the bag" return false end
+	-- More than the bag takes at once is made in several rounds; `craftLeft` is what is still to come.
+	local left = full and CFG.craftCount or CFG.craftLeft > 0 and CFG.craftLeft or CFG.craftCount
+	local count = Job.round(item, left, cap and cap - have or math.huge)
+	if count < 1 then Job.finish(string.format("Bag is full of %s: %d of %d", Job.itemName(item), have, cap)) return true end
+	local label = full and string.format("%d %s (%d of %d)", count, Job.itemName(item), have, cap)
+		or string.format("%d %s", count, Job.itemName(item)) .. (left > count and string.format(" (%d to go)", left) or "")
 	local plan = Job.planFor(item, count, true)
-	label = label or string.format("%d %s", count, Job.itemName(item))
 	if plan.blocked then Job.finish("The recipe for " .. Job.itemName(item) .. " is not unlocked yet") return true end
 	if next(plan.missing) then
 		S.jobNote = label .. ": " .. string.gsub(tostring(plan.short), "^Gathering", "still needs")
 		return Job.gather(root, plan)
 	end
+	if os.clock() < (Story.bad["task:craft"] or 0) then S.jobNote = Job.refused return false end
 	S.goal, S.jobNote = "Crafting " .. label, "Crafting " .. label
-	if os.clock() < (Story.bad["task:craft"] or 0) then return false end
 	stopWalk()
 	if due("task-craft", 4) then
+		local asked = CFG.craftCount
 		local done, why = Job.make(plan)
-		if done and CFG.craftFull then Job.craftedAt, Job.pick, Job.need = os.clock() + 5, nil, nil
-		elseif done then Job.finish("Crafted " .. label) else Story.bad["task:craft"] = os.clock() + 300; S.jobNote = "Crafting was refused: " .. tostring(why) end
+		-- The server takes a moment: the user may have picked something else meanwhile.
+		if not Job.is("craft") or CFG.craftItem ~= item or CFG.craftCount ~= asked or CFG.craftFull ~= full then return true end
+		if not done then
+			Story.bad["task:craft"], Job.refused = os.clock() + 300, "Crafting was refused: " .. tostring(why)
+			S.jobNote = Job.refused
+		elseif full or left > count then
+			if not full then CFG.craftLeft = left - count; saveConfig() end
+			Job.craftedAt, Job.pick, Job.need = os.clock() + 5, nil, nil
+		else Job.finish("Crafted " .. label) end
 	end
 	return true
 end
@@ -7381,6 +7477,11 @@ function Job.tick(root, level)
 		-- Leaving the route ends a run; only the survival quest wants one.
 		local pvp = (CFG.mode == "quests" or CFG.mode == "money" and CFG.alsoQuests) and Job.open().Pvp
 		if pvp and Job.survive(root, pvp.n == 2 and 10 or 5) then return true end
+		-- Levelling goes on in the run it started, as long as nothing pays more than this grass.
+		if Job.is("trainer", "team") and Job.runs(Story.map()) then
+			local pick = Job.best(CFG.mode)
+			if pick and not pick.id and pick.map == Story.map() then return Job.modes[CFG.mode](root, level) or grindTick(root) end
+		end
 		return due("task-leave", 20) and Job.leaveRun() or grindTick(root)
 	end
 	if Job.eggTrip(root) then return true end
@@ -7393,7 +7494,7 @@ function Job.tick(root, level)
 	-- Nothing to do for the task itself right now: experience is never wasted.
 	local busy = Job.level(root, "all", "Levelling meanwhile")
 	-- A run would only be left again for the next thing that pays.
-	if CFG.mode == "money" then Story.wantRun = nil end
+	if not Job.is("trainer", "team") then Story.wantRun = nil end
 	return busy or Story.betterRoute(level) or grindTick(root)
 end
 
@@ -7590,17 +7691,23 @@ function Story.recipes(asked)
 				local name, count = string.match(part, "^(.-)%*(%d+)$")
 				price[#price + 1] = { item = name or part, n = tonumber(count) or 1 }
 			end
-			local entry = { offer = row.OfferID or id, vendor = vendor, price = price, tags = row.RequiredTags or {}, item = vendor == "Crafting" and row.Award or id }
-			if vendor == "Crafting" then if row.Award then book.item[row.Award] = book.item[row.Award] or entry end
+			-- One craft can make several: "Shiny Charm*3".
+			local award, yield = row.Award, 1
+			if type(award) == "string" and string.find(award, "%*%d+$") then
+				local name, count = string.match(award, "^(.-)%*(%d+)$")
+				award, yield = name, math.max(1, tonumber(count) or 1)
+			end
+			local entry = { offer = row.OfferID or id, vendor = vendor, price = price, tags = row.RequiredTags or {}, item = vendor == "Crafting" and award or id, yield = vendor == "Crafting" and yield or 1 }
+			if vendor == "Crafting" then if award then book.item[award] = book.item[award] or entry end
 			else book.tag["HasEverClaimedOffer_" .. entry.offer] = entry end
 		end
 	end
 	Story.book = book
 	return book
 end
--- Works a list of crafts down to raw materials. `steps` is the order to make them in.
-function Story.planCraft(crafts, asked)
-	local book, have, data = Story.recipes(asked), bag(), playerData()
+-- Works a list of crafts down to raw materials. `steps` is the order to make them in; a step's `n` counts crafts, not items.
+function Story.planCraft(crafts, asked, from)
+	local book, have, data = Story.recipes(asked), from or bag(), playerData()
 	local plan = { steps = {}, missing = {}, credits = 0 }
 	local seen, make = {}, nil
 	local function take(item, n, depth)
@@ -7612,7 +7719,8 @@ function Story.planCraft(crafts, asked)
 		local recipe = book.item[item]
 		if recipe and depth < 5 then make(recipe, n, depth) else plan.missing[item] = (plan.missing[item] or 0) + n end
 	end
-	make = function(recipe, n, depth)
+	make = function(recipe, items, depth)
+		local n = math.ceil(items / recipe.yield)
 		for _, tag in recipe.tags do
 			if not seen[tag] and not lib("Tags").GetAnyTag(data, tag) then
 				seen[tag] = true
@@ -7620,7 +7728,9 @@ function Story.planCraft(crafts, asked)
 			end
 		end
 		for _, part in ipairs(recipe.price) do take(part.item, part.n * n, depth + 1) end
-		plan.steps[#plan.steps + 1] = { vendor = recipe.vendor, offer = recipe.offer, item = recipe.item, n = n, asked = asked }
+		plan.steps[#plan.steps + 1] = { vendor = recipe.vendor, offer = recipe.offer, item = recipe.item, n = n, yield = recipe.yield, asked = asked }
+		local over = n * recipe.yield - items
+		if over > 0 then have[recipe.item] = (have[recipe.item] or 0) + over end
 	end
 	for _, craft in ipairs(crafts) do
 		if book.item[craft.item] then
@@ -8209,8 +8319,11 @@ function Story.go(root, target)
 	local pos = goalPosition(target)
 	if not pos then return false end
 	-- A battle or dialogue in between restarts the waiting time.
-	if Story.key ~= key then Story.key, Story.since, Story.hereAt = key, now, nil
+	local step = Story.need and Story.need.mark
+	if Story.key ~= key then Story.key, Story.since, Story.hereAt, Story.emptyAt = key, now, nil, nil
+	elseif now - (Story.seenAt or now) > 120 then Story.since, Story.hereAt, Story.emptyAt = now, nil, nil
 	elseif now - (Story.seenAt or now) > 2 then Story.hereAt = nil end
+	if Story.sinceMark ~= step then Story.sinceMark, Story.since = step, now end
 	Story.seenAt = now
 	S.goal = tostring(target.Label or marker.questDisplayName or marker.name)
 	-- After the talk there may be a scene and then nothing: the fight starts by walking up to him (live 19:37:29 to 19:38:03).
@@ -8328,6 +8441,10 @@ function Story.watchdog(level)
 		Story.visitMap = map
 	end
 	Story.visits[map] = now
+	-- Time in which something else was going on is no standstill.
+	local gap = now - (Story.watchAt or now)
+	if gap > 30 and Story.gainAt then Story.gainAt = Story.gainAt + gap end
+	Story.watchAt = now
 	local mark = table.concat({ S.battles, S.claims, S.caught, level, Story.visitMark or 0 }, "/")
 	if mark ~= Story.gain or S.healing then Story.gain, Story.gainAt = mark, now; if not S.healing then Story.stalls = 0 end return end
 	if now - Story.gainAt < 240 then return end
@@ -9129,6 +9246,7 @@ function S.setTask(mode)
 	if mode ~= "all" and S.autoHunt then S.stopHunt() end
 	if mode ~= CFG.mode then Log.info("task -> " .. mode) end
 	CFG.mode = mode
+	Job.recraft()
 	Job.reset()
 	S.aimAt, dueAt.study = 0, nil
 	saveConfig()
@@ -9202,11 +9320,12 @@ W.toggle(taskPage, { label = "Farm plates when I run out", desc = "During a hunt
 W.toggle(taskPage, { label = "Keep crafting until full", desc = "For the item picked below: gathers and crafts again and again until your bag holds no more of it", key = "craftFull", fullRow = true, stateText = true,
 	get = function() return CFG.craftFull end,
 	set = function(value)
-		CFG.craftFull, Job.plan, Job.craftedAt = value, nil, nil
+		CFG.craftFull = value
+		Job.recraft()
 		saveConfig()
 		Log.info("keep crafting until full -> " .. tostring(value))
 	end })
-W.number(taskPage, { label = "How many", key = "craftCount", min = 1, max = 99, get = function() return CFG.craftCount end, set = function(value) CFG.craftCount = math.floor(value); Job.plan = nil; saveConfig() end })
+W.number(taskPage, { label = "How many", key = "craftCount", min = 1, max = 99, get = function() return CFG.craftCount end, set = function(value) CFG.craftCount = math.floor(value); Job.recraft(); saveConfig() end })
 W.picker(taskPage, { placeholder = "Search items...", height = 260, refresh = 10, empty = "Waiting for the game",
 	items = function()
 		local list = asGame(function()
@@ -9214,7 +9333,7 @@ W.picker(taskPage, { placeholder = "Search items...", height = 260, refresh = 10
 			for item, entry in playerData() and Story.recipes(true).item or {} do
 				local price = {}
 				for _, part in ipairs(entry.price) do price[#price + 1] = part.n .. " " .. Job.itemName(part.item) end
-				out[#out + 1] = { id = item, label = Job.itemName(item), desc = table.concat(price, ", ") }
+				out[#out + 1] = { id = item, label = Job.itemName(item), desc = (entry.yield > 1 and "Makes " .. entry.yield .. ": " or "") .. table.concat(price, ", ") }
 			end
 			return out
 		end) or {}
@@ -9222,7 +9341,7 @@ W.picker(taskPage, { placeholder = "Search items...", height = 260, refresh = 10
 		return list
 	end,
 	get = function() return CFG.craftItem end,
-	set = function(item) CFG.craftItem, Job.plan, Job.pick = item, nil, nil; S.setTask("craft") end })
+	set = function(item) CFG.craftItem, Job.pick = item, nil; S.setTask("craft") end })
 W.section(taskPage, "Trainer or Apex to farm")
 keep(taskPage, "healAfter", "Heal after every battle", "While farming the one picked here: back to full health before the next fight, in town if no healer is near")
 W.picker(taskPage, { placeholder = "Search trainers and Apexes...", height = 260, refresh = 10, empty = "Waiting for the game",
